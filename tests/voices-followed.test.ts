@@ -83,9 +83,12 @@ describe('the Voices list kept for a day', () => {
     const profile = readFileSync('src/components/social/useFediProfile.ts', 'utf8');
     expect(profile).toContain('mutationFn: ({ ownerId, targetAcct, targetActor, on }: FollowRequest)');
     expect(profile).toContain('onSuccess: (r, { ownerId, targetAcct, targetActor, on })');
+    expect(profile).toContain('m.variables?.ownerId === id');
     const activity = readFileSync('src/components/social/useFollowBack.ts', 'utf8');
     expect(activity).toContain('mutationFn: ({ ownerId, accountId, on }: FollowBackRequest)');
     expect(activity).toContain('visibleTarget.current.ownerId === ownerId');
+    expect(activity).toContain('state?.ownerId === user?.id');
+    expect(activity).toContain('m.variables?.ownerId === user?.id');
     expect(activity).toContain('voiceExclusionKey(ownerId)');
   });
   test('reconnecting a different Fedizen account never reuses the prior identity\'s follows cache', () => {
