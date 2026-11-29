@@ -35,7 +35,7 @@ const str = (v: unknown) => (typeof v === 'string' ? v : undefined);
 const list = (v: unknown): unknown[] => (Array.isArray(v) ? v : v == null ? [] : [v]);
 const num = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : undefined);
 
-const PLAYABLE = /^(video\/(mp4|webm|ogg)|audio\/mp4)$/i;
+const PLAYABLE = /^video\/(mp4|webm|ogg)$/i; // Never treat an audio-only MP4 as video.
 const HLS = /^application\/(x-mpegurl|vnd\.apple\.mpegurl)$/i;
 
 /** PeerTube watch/embed URLs: /w/:shortUUID, /videos/watch/:uuid, /videos/embed/:id (also /w/p/ playlists aren't videos). */
@@ -94,7 +94,7 @@ export function videoFromNote(obj: unknown): FediVideo | null {
     const w = num(doc.width), h = num(doc.height);
     if (!ratio && w && h && w / h >= 0.2 && w / h <= 5) ratio = w / h;
     if (HLS.test(mediaType)) { hls ??= link; continue; }
-    if (PLAYABLE.test(mediaType) && mediaType !== 'audio/mp4' && !sources.some(s => s.src === link))
+    if (PLAYABLE.test(mediaType) && !sources.some(s => s.src === link))
       sources.push({ src: link, type: mediaType });
     if (sources.length >= 4) break;
   }
