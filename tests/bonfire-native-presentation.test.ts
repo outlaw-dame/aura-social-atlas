@@ -105,6 +105,26 @@ describe('Native Home cursor and account-scoped pagination', () => {
     expect(nextNativeHomeCursor([native, second], [null, 'cursor'])).toBe('cursor-2');
   });
 
+  test('deduplicates a boost and its original across pages by provider status ID', () => {
+    const boosted = { ...native, posts: [{ ...native.posts[0], id: 'boost-activity', statusId: 'shared-status', boostedBy: 'Friend' }] };
+    const original = { ...native, posts: [{ ...native.posts[0], id: 'create-activity', statusId: 'shared-status' }], homeEndCursor: 'next', homeHasNextPage: false };
+    const result = mergeNativeBonfirePages(rest, [boosted, original]);
+    expect(result?.posts.map(p => p.id)).toEqual(['boost-activity']);
+    expect(result?.posts[0]?.boostedBy).toBe('Friend');
+  });
+
+  test('matches an unhydrated native statusRef with its later REST status ID', () => {
+    const first = { ...native, posts: [{ ...native.posts[0], id: 'activity-1', statusRef: 'original-status' }] };
+    const second = { ...native, posts: [{ ...native.posts[0], id: 'activity-2', statusId: 'original-status' }], homeEndCursor: 'next' };
+    expect(mergeNativeBonfirePages(rest, [first, second])?.posts.map(p => p.id)).toEqual(['activity-1']);
+  });
+
+  test('different posts sharing a link URL remain separate native activities', () => {
+    const first = { ...native, posts: [{ ...native.posts[0], id: 'a', statusId: 'a', url: 'https://news.example.org/story' }] };
+    const second = { ...native, posts: [{ ...native.posts[0], id: 'b', statusId: 'b', url: 'https://news.example.org/story' }], homeEndCursor: 'next' };
+    expect(mergeNativeBonfirePages(rest, [first, second])?.posts.map(p => p.id)).toEqual(['a', 'b']);
+  });
+
   test('does not serve a page if the user, REST handle, or session connection changed', () => {
     const other = next('other', null, false);
     expect(mergeNativeBonfirePages(rest, [native, { ...other, restAccountHandle: 'bob' }])).toBeUndefined();
