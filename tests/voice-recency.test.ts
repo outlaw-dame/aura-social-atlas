@@ -79,7 +79,27 @@ describe('public origin verification and hostile data rejection', () => {
       object: { ...creation.object, to: ['https://mastodon.social/users/artist/followers'], cc: [PUBLIC] } };
     expect(recentOutboxPublicDate({ orderedItems: [unlisted] }, actor, NOW)).toBeNull();
     expect(recentOutboxPublicDate({ orderedItems: [{ ...creation, object: { ...creation.object, attributedTo: 'https://evil.example/users/x' } }] }, actor, NOW)).toBeNull();
+    expect(recentOutboxPublicDate({ orderedItems: [{ ...creation, object: { ...creation.object, type: 'Like' } }] }, actor, NOW)).toBeNull();
     expect(recentOutboxPublicDate({ orderedItems: [{ ...creation, object: { ...creation.object, id: 'https://evil.example/post' } }] }, actor, NOW)).toBeNull();
+  });
+  test('public, owner-verified ActivityPub outbox works; locked and opted-out actors cannot qualify', async () => {
+    const id = 'https://mastodon.social/users/artist';
+    const published = iso(-4 * 86400_000);
+    const note = { id: `${id}/statuses/21`, type: 'Note', attributedTo: id, to: [PUBLIC], published };
+    const create = { type: 'Create', actor: id, to: [PUBLIC], object: note };
+    const makeFetcher = (actorFlags: Record<string, unknown> = {}) => (async (url: string) => {
+      const path = String(url);
+      if (path.includes('/.well-known/webfinger?')) return json({
+        subject: 'acct:artist@mastodon.social',
+        links: [{ rel: 'self', type: 'application/activity+json', href: id }],
+      }, 'application/jrd+json');
+      if (path === id) return json({ type: 'Person', id, outbox: `${id}/outbox`, ...actorFlags }, 'application/activity+json');
+      if (path === `${id}/outbox`) return json({ type: 'OrderedCollection', orderedItems: [create] }, 'application/activity+json');
+      return new Response('missing', { status: 404 });
+    }) as typeof fetch;
+    expect(await checkVoiceActivity('@artist@mastodon.social', makeFetcher(), dns, NOW, true)).toBe(published);
+    expect(await checkVoiceActivity('@artist@mastodon.social', makeFetcher({ manuallyApprovesFollowers: true }), dns, NOW, true)).toBeNull();
+    expect(await checkVoiceActivity('@artist@mastodon.social', makeFetcher({ discoverable: false }), dns, NOW, true)).toBeNull();
   });
   test('origin Mastodon transport reads only two fixed safe public paths, without credentials', async () => {
     const asked: { url: string; options: RequestInit | undefined }[] = [];
