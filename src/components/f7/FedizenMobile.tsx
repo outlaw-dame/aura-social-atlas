@@ -36,6 +36,8 @@ import { useReadingPosition } from '@/components/social/useReadingPosition';
 import { savedNote } from '@/lib/home-timeline';
 import { MobileOlderFooter } from './MobileOlderFooter';
 import { PostBody } from '@/components/social/PostBody';
+import { ViewableMedia } from '@/components/social/ViewableMedia';
+import { viewerItems } from '@/lib/post-media';
 
 const when = (d?: string) => d ? new Date(d).toLocaleDateString(undefined, { month: 'short', day: 'numeric' }) : '';
 
@@ -213,7 +215,7 @@ export function MobilePublicFedizen() {
         <CardContent>
           <div style={{ display: 'flex', gap: 8, alignItems: 'center', fontSize: 13 }}>{p.avatar && <img src={p.avatar} alt="" width={32} height={32} className="atlas-avatar" style={{ objectFit: 'cover' }} referrerPolicy="no-referrer" />}<span><b>{p.author}</b> <span style={{ opacity: .6 }}>{p.handle}</span></span></div>
           <AuthorWarning cw={p.cw} article={p.longform} credits={foldCredits(p).length ? <div className="atlas-article"><AuthorRows authors={foldCredits(p)} /></div> : null} after={p.credits?.length ? <div className="atlas-article"><AuthorRows authors={p.credits} /></div> : null} phone><PostBody post={p} onTag={openTag} limit={5} pStyle={{ lineHeight: 1.5, overflowWrap: 'anywhere' }} />
-          <SensitiveMedia sensitive={p.sensitive} cta="Tap to view">{p.image && <img src={p.image} alt="" loading="lazy" style={{ width: '100%', borderRadius: 12 }} referrerPolicy="no-referrer" />}</SensitiveMedia></AuthorWarning>
+          <SensitiveMedia sensitive={p.sensitive} cta="Tap to view">{p.image && <ViewableMedia items={viewerItems(p)}><img src={p.image} alt="" loading="lazy" style={{ width: '100%', borderRadius: 12 }} referrerPolicy="no-referrer" /></ViewableMedia>}</SensitiveMedia></AuthorWarning>
         </CardContent>
         <CardFooter><span style={{ fontSize: 12, opacity: .6 }}>{when(p.date)}</span><Link external target="_blank" href={p.url}>Open</Link></CardFooter>
       </Card></MobileFilterGate>)}</FilterPlaceProvider>}

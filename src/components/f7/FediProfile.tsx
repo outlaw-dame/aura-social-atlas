@@ -21,6 +21,8 @@ import { useModerationActions } from './useModerationActions';
 import { PostBody } from '@/components/social/PostBody';
 import { MobileOlderFooter } from './MobileOlderFooter';
 import { useLoadMoreSentinel } from '@/components/social/useOlderPages';
+import { ViewableMedia } from '@/components/social/ViewableMedia';
+import { viewerItems } from '@/lib/post-media';
 
 /**
  * Phone: a fediverse account opened inside Atlas from an author tag — read from the account's own server
@@ -132,7 +134,7 @@ function OriginPost({ post, host, onTag }: { post: FediProfilePost; host: string
   return <MobileFilterGate post={post}><Block strong inset className="atlas-fedi-post">
     {post.title && <h2>{post.title}</h2>}
     <AuthorWarning cw={post.cw} phone><PostBody post={post} onTag={onTag} />
-    <SensitiveMedia sensitive={post.sensitive} cta="Tap to view">{post.video ? <VideoPlayer video={post.video} /> : post.image && <img src={post.image} alt="" loading="lazy" referrerPolicy="no-referrer" />}</SensitiveMedia></AuthorWarning>
+    <SensitiveMedia sensitive={post.sensitive} cta="Tap to view">{post.video ? <VideoPlayer video={post.video} /> : post.image && <ViewableMedia items={viewerItems(post)}><img src={post.image} alt="" loading="lazy" referrerPolicy="no-referrer" /></ViewableMedia>}</SensitiveMedia></AuthorWarning>
     <p className="atlas-fedi-note">{[day(post.date), counts].filter(Boolean).join(' · ')}</p>
     <p className="atlas-fedi-note">Not on Fedizen yet · <Link external target="_blank" href={post.url}>Open on {host}</Link></p>
   </Block></MobileFilterGate>;

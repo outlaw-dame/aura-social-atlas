@@ -27,6 +27,8 @@ import type { CardMode } from '@/components/social/FeedPostCard';
 import { isPostClick, isStatusId, openPost } from '@/lib/open-post';
 import { PostBody } from '@/components/social/PostBody';
 import { useLiveAvatar } from '@/components/social/useLiveAvatar';
+import { ViewableMedia } from '@/components/social/ViewableMedia';
+import { viewerItems } from '@/lib/post-media';
 
 /** A group's avatar in a reason chip: its picture, else its initial, as a rounded square (groups are squares). */
 function ChipGroupFace({ name, avatar }: { name: string; avatar?: string }) {
@@ -90,7 +92,7 @@ export function MobilePostContent({ post: original }: { post: FedizenPost }) {
       <AuthorWarning cw={p.cw} article={p.longform} credits={foldCredits(p).length ? <div className="atlas-article"><AuthorRows authors={foldCredits(p)} /></div> : null} after={p.credits?.length ? <div className="atlas-article"><AuthorRows authors={p.credits} /></div> : null} phone>
     <PostBody post={p} onTag={openTag} pClassName="atlas-post-text" />
     <TranslationLineView line={tr.line} onSettings={() => pushPage('/intelligence/')} className="is-phone" />
-    <SensitiveMedia sensitive={p.sensitive} cta="Tap to view">{p.video ? <VideoPlayer video={p.video} /> : p.image && <><img className="atlas-post-image" src={p.image} alt={selectedImageAlt(p) ?? ''} loading="lazy" referrerPolicy="no-referrer" {...(p.imageSize ? { width: p.imageSize.w, height: p.imageSize.h, style: { aspectRatio: `${p.imageSize.w} / ${p.imageSize.h}` } } : {})} /><AltText text={selectedImageAlt(p)} phone /></>}</SensitiveMedia>
+    <SensitiveMedia sensitive={p.sensitive} cta="Tap to view">{p.video ? <VideoPlayer video={p.video} /> : p.image && <><ViewableMedia items={viewerItems(p)}><img className="atlas-post-image" src={p.image} alt={viewerItems(p)[0]?.alt ?? ''} loading="lazy" referrerPolicy="no-referrer" {...(p.imageSize ? { width: p.imageSize.w, height: p.imageSize.h, style: { aspectRatio: `${p.imageSize.w} / ${p.imageSize.h}` } } : {})} /></ViewableMedia><AltText text={viewerItems(p)[0]?.alt} phone /></>}</SensitiveMedia>
     {p.pollState && <PollView poll={p.pollState} mine={mine} phone />}
     {p.collections?.map(link => <button key={link} type="button" className="atlas-coll-link" onClick={() => openCollection(link)}>
       <Icon ios="f7:square_stack_3d_up" md="material:collections_bookmark" /><span><b>Collection</b><small>{new URL(link).hostname}</small></span><Icon ios="f7:chevron_right" md="material:chevron_right" />
