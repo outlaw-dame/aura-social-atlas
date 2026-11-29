@@ -171,10 +171,18 @@ export function EmbedStage() {
   // only what changed. When no slot is shown, place the dock.
   useEffect(() => {
     if (!now) return;
-    let raf = 0, last = '', settle = 0;
+    let raf = 0, idleTimer = 0, last = '', settle = 0, movingUntil = 0, stopped = false;
     const reduce = matchMedia('(prefers-reduced-motion: reduce)').matches;
+    // Geometry is expensive: DOM hit-testing, computed styles, clip and stack
+    // measurements. Only follow every animation frame while the layout is
+    // actually changing. At rest, a bounded low-frequency check also catches
+    // unobservable cross-frame geometry changes without burning 60 fps.
     const tick = () => {
-      raf = requestAnimationFrame(tick);
+      raf = 0;
+      if (document.hidden) {
+        idleTimer = window.setTimeout(() => schedule(false), 1500);
+        return;
+      }
       const el = frame.current;
       if (!el) return;
       let box: Box | null = null, clip = 'none', z = DOCK_Z;
@@ -207,17 +215,58 @@ export function EmbedStage() {
       }
       if (!box) return;
       const key = `${box.left}|${box.top}|${box.width}|${box.height}|${clip}|${z}`;
-      if (key === last && !dirty.current) return;
-      last = key;
-      dirty.current = false;
-      el.style.transform = `translate3d(${Math.round(box.left)}px, ${Math.round(box.top)}px, 0)`;
-      el.style.width = `${Math.round(box.width)}px`;
-      el.style.height = `${Math.round(box.height)}px`;
-      el.style.clipPath = clip;
-      el.style.zIndex = String(z);
+      if (key !== last || dirty.current) {
+        last = key;
+        dirty.current = false;
+        el.style.transform = `translate3d(${Math.round(box.left)}px, ${Math.round(box.top)}px, 0)`;
+        el.style.width = `${Math.round(box.width)}px`;
+        el.style.height = `${Math.round(box.height)}px`;
+        el.style.clipPath = clip;
+        el.style.zIndex = String(z);
+      }
+      if (performance.now() < movingUntil) schedule(false);
+      else idleTimer = window.setTimeout(() => schedule(false), 500);
     };
-    raf = requestAnimationFrame(tick);
-    return () => { cancelAnimationFrame(raf); clearTimeout(settle); };
+    const schedule = (moving = true) => {
+      if (stopped) return;
+      if (moving) movingUntil = performance.now() + 350;
+      if (idleTimer) { clearTimeout(idleTimer); idleTimer = 0; }
+      if (!raf) raf = requestAnimationFrame(tick);
+    };
+    const onMove = () => schedule(true);
+    window.addEventListener('scroll', onMove, true);
+    window.addEventListener('resize', onMove);
+    window.visualViewport?.addEventListener('scroll', onMove);
+    window.visualViewport?.addEventListener('resize', onMove);
+    document.addEventListener('transitionrun', onMove, true);
+    document.addEventListener('transitionend', onMove, true);
+    document.addEventListener('animationstart', onMove, true);
+    document.addEventListener('animationend', onMove, true);
+    document.addEventListener('visibilitychange', onMove);
+    // Modal visibility, active tab, and dynamic post-slot registration can
+    // change without scrolling. Ignore mutations caused by this stage itself.
+    const changes = new MutationObserver(records => {
+      if (records.some(record => !frame.current?.contains(record.target))) schedule(true);
+    });
+    changes.observe(document.body, { childList: true, subtree: true, attributes: true,
+      attributeFilter: ['class', 'hidden', 'aria-hidden', 'open'] });
+    schedule(true);
+    return () => {
+      stopped = true;
+      cancelAnimationFrame(raf);
+      clearTimeout(idleTimer);
+      clearTimeout(settle);
+      changes.disconnect();
+      window.removeEventListener('scroll', onMove, true);
+      window.removeEventListener('resize', onMove);
+      window.visualViewport?.removeEventListener('scroll', onMove);
+      window.visualViewport?.removeEventListener('resize', onMove);
+      document.removeEventListener('transitionrun', onMove, true);
+      document.removeEventListener('transitionend', onMove, true);
+      document.removeEventListener('animationstart', onMove, true);
+      document.removeEventListener('animationend', onMove, true);
+      document.removeEventListener('visibilitychange', onMove);
+    };
   }, [now]);
 
   if (!now || typeof document === 'undefined') return null;
