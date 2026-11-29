@@ -209,6 +209,10 @@ describe('desktop/mobile and consent are shared, not duplicated', () => {
     expect(v).toContain('targetLocaleOf(targetOf(prefs, browserLanguages(browsers)), browsers)');
     expect(v).toContain("addEventListener('languagechange', refresh)");
     expect(v).toContain('target: deeplTarget(target, target)');
+    expect(v).toContain('needs && service.enabled && !service.hasEngine');
+    expect(v).toContain('Translation needs a service in Settings → Intelligence.');
+    expect(desktop).not.toContain('translation.enabled && !translation.hasEngine');
+    expect(mobile).not.toContain('v.translation.enabled && !v.translation.hasEngine');
     expect(v).toContain("(!manual && !prefs.autoCloud)");
     expect(v).toContain('useVoiceTranslationService');
     expect(v).toContain('getVoiceCopy(input)');
