@@ -1,7 +1,16 @@
 import { describe, expect, test } from 'bun:test';
-import { clearOf, clipArea, defaultCorner, inlineClip, insetWithin, intersect, nearestCorner, shownFraction, stayInline } from '../src/lib/embed-geometry';
+import {clearOf, clipArea, defaultCorner, inlineClip, insetWithin, intersect, nearestCorner, shownFraction, stayInline, embedFramePace } from '../src/lib/embed-geometry';
 
 const vp = { width: 400, height: 800 };
+
+describe('mini-player idle frame budget', () => {
+  test('static or hidden players do not schedule perpetual animation frames', () => {
+    expect(embedFramePace(1000, 1300, false)).toBe('active');
+    expect(embedFramePace(1300, 1300, false)).toBe('idle');
+    expect(embedFramePace(2000, 1300, false)).toBe('idle');
+    expect(embedFramePace(1000, 1300, true)).toBe('hidden');
+  });
+});
 
 describe('Where the playing service player belongs', () => {
   test("the page's own scrolling box, less the space kept for its bars, inside the viewport", () => {
