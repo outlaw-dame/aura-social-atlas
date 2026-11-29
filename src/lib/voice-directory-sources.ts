@@ -19,7 +19,7 @@ const name = (v: unknown, fallback: string) => {
 };
 const bio = (v: unknown) => (string(v, 6000) ?? '').replace(/<br\s*\/?>|<\/p>/gi, ' ')
   .replace(/<[^>]*>/g, '').replace(/&(?:amp|lt|gt|quot|#39);/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 180);
-const creator = /(?:writ|blogg|author|journal|report|illustrat|artist|draw|paint|design|photograph|comic|musician|music|sing|song|film|video|stream|podcast|maker|creator|poet|fiction|editor|photog|book|\btech\b|\bfoto\b|絵|漫画|音楽|写真|歌|配信|小説|イラスト|動画|作家)/i;
+const creator = /(?:writ|blogg|author|journal|report|illustrat|artist|draw|paint|design|photograph|comic|musician|music|sing|song|film|video|stream|podcast|maker|creator|poet|fiction|editor|photog|book|\btech\b|\bfoto\b|escritor|escritora|jornalista|artista|fot[oó]graf|fot[oó]grafa|m[uú]sic[ao]|cantor|cantora|desenhista|ilustrador|illustrateur|auteur|journaliste|musicien|photographe|k[uü]nstler|fotograf|絵|漫画|音楽|写真|歌|配信|小説|イラスト|動画|作家)/i;
 const username = (v: unknown): v is string => typeof v === 'string' && /^[a-z0-9_.-]{1,64}$/i.test(v);
 const safeAvatar = (v: unknown): string | undefined => typeof v === 'string' && isPublicHttpsUrl(v) ? v : undefined;
 
@@ -79,6 +79,37 @@ export function loopsDirectoryVoices(raw: unknown): Voice[] {
       category: 'video', avatar: safeAvatar(item.avatar),
     }];
   }).slice(0, 5);
+}
+
+/** Pixelfed's documented anonymous profile directory. Unlike the token-
+ * gated popular accounts endpoint, GET /api/landing/v1/directory returns
+ * public profile cards without an OAuth token. Parse only the first page;
+ * do not blindly follow provider-supplied opaque cursor URLs. */
+export const PIXELFED_DIRECTORY_HOST = 'pixelfed.social';
+export function pixelfedDirectoryVoices(raw: unknown): Voice[] {
+  if (!obj(raw) || !Array.isArray(raw.data)) return [];
+  const out: Voice[] = [];
+  for (const item of raw.data.slice(0, 40)) {
+    if (!obj(item) || !username(item.username)) continue;
+    const url = string(item.url, 2048);
+    if (!isPublicHttpsUrl(url) || new URL(url).hostname.toLowerCase() !== PIXELFED_DIRECTORY_HOST ||
+      new URL(url).pathname.replace(/\/$/, '') !== `/${item.username}`) continue;
+    const followers = natural(item.followers_count);
+    const posts = natural(item.statuses_count);
+    if ((followers ?? 0) < 25 || (posts ?? 0) < 3) continue;
+    const description = bio(item.bio);
+    if (!description || !creator.test(description)) continue;
+    const handle = `@${item.username}@${PIXELFED_DIRECTORY_HOST}`;
+    out.push({
+      id: `pixelfed-${item.username}`.toLowerCase(),
+      name: name(item.name, item.username), handle,
+      network: 'Pixelfed', topic: 'Photography and visual art',
+      bio: description, url, category: 'popular', followers,
+      avatar: safeAvatar(item.avatar),
+    });
+    if (out.length >= 10) break;
+  }
+  return out;
 }
 
 export type MastodonDirectory = { host: string; category: VoiceCategory };
