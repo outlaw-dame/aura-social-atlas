@@ -226,6 +226,10 @@ export const followFedizenAccount = createServerFn({ method: 'POST' }).middlewar
     const { fedizenSend } = await import('./fedizen.server');
     const r = await fedizenSend(c.token, 'POST', `/api/v1/accounts/${id}/${data.on ? 'follow' : 'unfollow'}`);
     if (r.status < 200 || r.status >= 300) return { ok: false, error: problem(r.status) };
+    // Every successful Follow/Unfollow path must invalidate the per-owner
+    // cached full following list; otherwise Voices can recommend a person
+    // followed from Activity notifications for another ten minutes.
+    (await import('./fedibuzz-follows.server')).forgetRelayFollows(context.userId);
     const rel = r.data as { following?: boolean | null; requested?: boolean | null } | null;
     return { ok: true, state: rel?.following ? 'following' : rel?.requested ? 'requested' : data.on ? 'requested' : 'none' };
   });
