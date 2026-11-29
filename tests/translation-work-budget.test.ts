@@ -1,11 +1,38 @@
 import { describe, expect, test } from 'bun:test';
-import { TranslationQueue, TranslationSessionCache } from '../src/lib/translation/work-budget';
+import { mayDispatchTranslation, TranslationQueue, TranslationSessionCache } from '../src/lib/translation/work-budget';
 
 const deferred = <T>() => {
   let resolve!: (value: T) => void;
   const promise = new Promise<T>(r => { resolve = r; });
   return { promise, resolve };
 };
+
+describe('automatic translation consent', () => {
+  test('disabling ambient auto permission cancels queued requests but retains explicit Translate taps', async () => {
+    const q = new TranslationQueue(1, 2);
+    const first = deferred<string>();
+    let autoEnabled = true;
+    let sent = 0;
+    const initial = q.enqueue(async () => first.promise, () => true);
+    const queuedAuto = q.enqueue(async () => { sent++; return 'should-not-send'; },
+      () => mayDispatchTranslation(true, autoEnabled, false));
+    const queuedManual = q.enqueue(async () => { sent++; return 'manual'; },
+      () => mayDispatchTranslation(true, autoEnabled, true));
+    expect(q.queued).toBe(2);
+    autoEnabled = false;
+    first.resolve('first');
+    expect(await initial).toBe('first');
+    expect(await queuedAuto).toBeUndefined();
+    expect(await queuedManual).toBe('manual');
+    expect(sent).toBe(1);
+  });
+  test('all providers are denied when the core owner/consent fence is revoked', () => {
+    expect(mayDispatchTranslation(false, true, false)).toBe(false);
+    expect(mayDispatchTranslation(false, true, true)).toBe(false);
+    expect(mayDispatchTranslation(true, false, false)).toBe(false);
+    expect(mayDispatchTranslation(true, false, true)).toBe(true);
+  });
+});
 
 describe('bounded translated-content and language-detection memory', () => {
   test('keeps at most the configured number of recent inputs, with LRU eviction', () => {
