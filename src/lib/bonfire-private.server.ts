@@ -1,3 +1,4 @@
+import { PER_ACCOUNT_READS } from './fedizen-read-budget';
 import { z } from 'zod';
 import { fromBonfirePosts, type BonfireActivityNode } from './spotlight';
 import { boostFields, isPlaceholderAvatar, type FediPerson, type FedizenPost } from './fedizen-feed';
@@ -219,7 +220,7 @@ export async function readStatuses(
   ids: readonly string[],
   read: NativeStatusRead,
   budgetMs: number,
-  concurrency = 8,
+  concurrency = PER_ACCOUNT_READS,
 ): Promise<Map<string, FedizenPost>> {
   const todo = [...new Set(ids)].filter(id => STATUS_ID.test(id));
   const found = new Map<string, FedizenPost>();
@@ -293,7 +294,7 @@ export async function hydrateNativeBonfireHome(
   page: NativeBonfirePage,
   read: NativeStatusRead,
   budgetMs = 2500,
-  concurrency = 8,
+  concurrency = PER_ACCOUNT_READS,
 ): Promise<FedizenPost[]> {
   const nodes = distinctNodes(page.nodes);
   const found = await readStatuses(nodes.flatMap(n => (n.object?.id ? [n.object.id] : [])), read, budgetMs, concurrency);

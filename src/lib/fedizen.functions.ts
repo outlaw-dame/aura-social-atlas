@@ -668,10 +668,11 @@ export const getForYou = createServerFn({ method: 'GET' }).middleware([requireSu
         // The REST read also carries what the public feed leaves out: an attached video and the full preview image.
         ...(s.video && !p.video ? { video: s.video } : {}), ...(!p.image && s.image ? { image: s.image } : {}), ...(s.collections && !p.collections ? { collections: s.collections } : {}) } as ForYouPost;
     };
-    // Reading group posts (8 at a time, a new one as soon as one finishes) and the links' credits and players (as on
-    // Following) at the same time; each post then takes its credits, face and booster's face from the second.
-    const { inPool } = await import('./in-pool');
-    const [hydrated, enriched] = await Promise.all([inPool(posts, 8, hydrate), withArticleAuthors(posts)]);
+    // Reading group posts (as many at a time as one account may read, a new one as soon as one finishes; more would
+    // only queue and be refused while Fedizen is slow) and the links' credits and players (as on Following) at the same
+    // time; each post then takes its credits, face and booster's face from the second.
+    const [{ inPool }, { PER_ACCOUNT_READS }] = await Promise.all([import('./in-pool'), import('./fedizen-read-budget')]);
+    const [hydrated, enriched] = await Promise.all([inPool(posts, PER_ACCOUNT_READS, hydrate), withArticleAuthors(posts)]);
     const withAuthors = hydrated.map((h, i) => {
       const e = enriched[i] as ForYouPost | undefined;
       if (!e || e.id !== h.id) return h;

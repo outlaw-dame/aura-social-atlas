@@ -18,7 +18,12 @@ export const FEDIZEN_READ_BUDGET = {
   perAccountWaiting: 8,
   ordinaryWaitMs: 1_500,
   moderationWaitMs: 6_000,
+  /** A strict block/mute read waits out a Retry-After this short instead of failing closed at once (fedizenGet). */
+  moderationHoldMs: 2_000,
 } as const;
+/** How many reads one caller should run at once for one account: more only queue behind this account's own cap and,
+ *  when Fedizen is slower than ordinaryWaitMs, are refused (readStatuses, For You's group posts). */
+export const PER_ACCOUNT_READS = FEDIZEN_READ_BUDGET.perAccountOrdinary;
 
 type Pending = {
   account: string;

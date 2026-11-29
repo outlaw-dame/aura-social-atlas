@@ -1,5 +1,5 @@
 import { forgetMicrocache, microcached, reuseFor } from './fedizen-microcache';
-import { fedizenReadBudget } from './fedizen-read-budget';
+import { FEDIZEN_READ_BUDGET, fedizenReadBudget } from './fedizen-read-budget';
 import { fedizenReadMetrics } from './fedizen-read-telemetry';
 import { BREAKER, mayAskFedizen, noteFedizenAnswered, noteFedizenTimeout, noteFedizenUnreached, reopenFedizenReads } from './fedizen-breaker';
 import { noteFedizenFetch as noteFetch } from './fedizen-request-stages.server';
@@ -785,10 +785,16 @@ export async function fedizenGet(token: string, path: string, opts: { requireCom
   void import('./fedizen-request-stages.server').then(m => m.watchFedizenRequests());
   const account = await accountKey(token);
   const callerEpoch = accountReadEpoch(account);
+  const strictModeration = !!opts.requireCompleteModeration && (path.startsWith('/api/v1/blocks?') || path.startsWith('/api/v1/mutes?'));
   // Reads must not create an unbounded collection of sleeping request
   // handlers during Retry-After; clients can try later. Writes retain
-  // their separate bounded hold policy below.
-  if (waitLeft(account) > 0) return { status: 429, data: [], failure: 'refused' };
+  // their separate bounded hold policy below. The one exception is a
+  // strict block/mute read: failing it closes Spotlight and origin replies
+  // until the hold ends, so a short hold (≤ 2 s) is waited out. These are
+  // few (two lists per person, cached by moderation-cache) and bounded.
+  if (strictModeration ? !(await holdForLimit(account, FEDIZEN_READ_BUDGET.moderationHoldMs)) : waitLeft(account) > 0) {
+    return { status: 429, data: [], failure: 'refused' };
+  }
   const isStatus = STATUS_PATH.test(path);
   if (isStatus) {
     const hit = cachedStatus(account, path);
@@ -799,7 +805,7 @@ export async function fedizenGet(token: string, path: string, opts: { requireCom
   const answer = await microcached(account, `${opts.requireCompleteModeration ? 'strict ' : ''}${path}`, reuseFor(path), () =>
     fedizenReadBudget.schedule(
       account,
-      opts.requireCompleteModeration && (path.startsWith('/api/v1/blocks?') || path.startsWith('/api/v1/mutes?')) ? 'moderation' : 'ordinary',
+      strictModeration ? 'moderation' : 'ordinary',
       () => sendRead(token, path, account, read, isStatus, opts),
       () => waitLeft(account) > 0
         ? { status: 429, data: [], failure: 'refused' as const }
