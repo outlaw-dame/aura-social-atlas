@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, test } from 'bun:test';
+import { readFileSync } from 'node:fs';
 import {
-  cachedModeration, forgetModeration, _resetModerationCache, MODERATION_MS,
+  cachedModeration, forgetModeration, _resetModerationCache, MODERATION_MS, isCurrentModeration,
 } from '../src/lib/moderation-cache.server';
 import type { SpotlightModeration } from '../src/lib/spotlight-curation';
 
@@ -73,6 +74,42 @@ describe('fail-closed moderation cache invalidation', () => {
     deferred.resolve(policy([]));
     expect(await Promise.all([x, y])).toEqual([policy([]), policy([])]);
     expect(reads).toBe(1);
+  });
+
+  test('a cancellation before the read starts never dispatches stale moderation work', async () => {
+    let dispatched = 0;
+    const pending = cachedModeration('owner-a|old', async () => {
+      dispatched++; return policy([]);
+    }, 1);
+    forgetModeration('owner-a');
+    expect(await pending).toBeNull();
+    expect(dispatched).toBe(0);
+    expect(await cachedModeration('owner-a|new', async () => {
+      dispatched++; return policy(['@blocked@sample.example']);
+    }, 2)).toEqual(policy(['@blocked@sample.example']));
+    expect(dispatched).toBe(1);
+  });
+
+  test('an already-resolved snapshot loses authority before asynchronous response assembly completes', async () => {
+    const scope = 'owner-a|token-1';
+    const snapshot = await cachedModeration(scope, async () => policy([]), 1);
+    expect(isCurrentModeration(scope, snapshot)).toBe(true);
+    // Models a block while Spotlight resolves podcast creators or origin replies
+    // await account relationships after the full moderation list has returned.
+    forgetModeration('owner-a');
+    expect(isCurrentModeration(scope, snapshot)).toBe(false);
+    expect(isCurrentModeration(scope, null)).toBe(false);
+    const fresh = await cachedModeration(scope, async () => policy(['@new@sample.example']), 2);
+    expect(isCurrentModeration(scope, fresh)).toBe(true);
+    expect(isCurrentModeration(scope, snapshot)).toBe(false);
+  });
+
+  test('personalized Spotlight and external replies fence on the latest snapshot at response time', () => {
+    const spotlight = readFileSync('src/lib/spotlight.functions.ts', 'utf8');
+    const replies = readFileSync('src/lib/origin-replies.functions.ts', 'utf8');
+    // Both paths have asynchronous enrichment after the initial strict read.
+    expect(spotlight.match(/mc\\.isCurrentModeration\\(moderationScope, restPolicy\\)/g)?.length).toBe(3);
+    expect(replies.match(/mc\\.isCurrentModeration\\(uid, rest\\)/g)?.length).toBe(2);
   });
 
   test('rejected or synchronously throwing upstream reads return null and are retriable', async () => {
