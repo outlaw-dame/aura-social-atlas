@@ -3,7 +3,8 @@ import {
   MISSKEY_PROVIDERS, MASTODON_DIRECTORIES,
   misskeyDirectoryVoices, loopsDirectoryVoices, mastodonDirectoryVoices, pixelfedDirectoryVoices,
 } from '../src/lib/voice-directory-sources';
-import { ghostVoices, voicesPage, VOICES_PER_PAGE } from '../src/lib/voices';
+import { curatedVisualVoices, ghostVoices, videoVoices, voicesPage, VOICES_PER_PAGE } from '../src/lib/voices';
+import { readFileSync } from 'node:fs';
 import { parseHandle } from '../src/lib/article-author';
 import { notFollowed } from '../src/components/social/VoicesToKnow';
 
@@ -97,6 +98,32 @@ describe('directory-listed creator sources, strictly public', () => {
     expect(new Set(ghostVoices.map(x => x.handle.toLowerCase())).size).toBe(ghostVoices.length);
     expect(ghostVoices.some(x => x.topic === 'Music')).toBe(true);
     expect(ghostVoices.some(x => x.topic.includes('journalism'))).toBe(true);
+  });
+});
+
+describe('curated Owncast and Pixelfed candidate coverage', () => {
+  test('documented public creator handles are valid, unique, and carry no fabricated follower count', () => {
+    const owncast = videoVoices.filter(v => v.network === 'Owncast');
+    const candidates = [...curatedVisualVoices, ...owncast];
+    expect(curatedVisualVoices.length).toBeGreaterThanOrEqual(5);
+    expect(owncast.length).toBeGreaterThanOrEqual(5);
+    expect(candidates.every(v => !!parseHandle(v.handle) && v.url.startsWith('https://'))).toBe(true);
+    expect(candidates.every(v => v.followers === undefined)).toBe(true);
+    expect(new Set(candidates.map(v => v.handle.toLowerCase())).size).toBe(candidates.length);
+    expect(candidates.every(v => v.category === 'popular' || v.category === 'video')).toBe(true);
+  });
+  test('a Pixelfed artist and an Owncast streamer disappear as soon as their handles are followed', () => {
+    const selected = [...curatedVisualVoices, ...videoVoices.filter(v => v.network === 'Owncast')];
+    const owncast = videoVoices.find(v => v.network === 'Owncast')!;
+    const filtered = notFollowed(selected, ['theweeowl@pixelfed.art'], [owncast.handle]);
+    expect(filtered).toHaveLength(selected.length - 2);
+    expect(filtered.some(v => v.handle.toLowerCase() === '@theweeowl@pixelfed.art')).toBe(false);
+    expect(filtered.some(v => v.handle === owncast.handle)).toBe(false);
+  });
+  test('both groups are added to the central, public-only pool before user-specific filtering', () => {
+    const source = readFileSync('src/lib/voices.server.ts', 'utf8');
+    expect(source).toContain('...ghostVoices, ...curatedVisualVoices,');
+    expect(source).toContain('...podcastVoices, ...videoVoices,');
   });
 });
 
