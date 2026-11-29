@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, test } from 'bun:test';
+import { readFileSync } from 'node:fs';
 import { mastodonOriginLookup, originAccountAvatar, _clearOriginAvatarForTests } from '../src/lib/origin-avatar.server';
 import {
   _resetFailedAvatarsForTests, failedAvatarUrlsForActor, noteFailedActorAvatar,
@@ -96,6 +97,18 @@ describe('shared browser failure history for federated avatars', () => {
       'https://files.mastodon.social/7.png',
     ]);
     expect(failedAvatarUrlsForActor(actor, 1000 + 7 + FAILED_AVATAR_TTL_MS)).toEqual([]);
+    _resetFailedAvatarsForTests();
+  });
+  test('an actorless feed image failure still triggers a render of the initial', async () => {
+    // useSyncExternalStore has a fixed empty snapshot without an actor; the
+    // component must explicitly rerender after rejecting a broken URL.
+    const source = readFileSync('src/components/social/useLiveAvatar.ts', 'utf8');
+    expect(source).toContain('if (!actor) rerenderWithoutActor(n => n + 1)');
+    _resetFailedAvatarsForTests();
+    const url = 'https://files.mastodon.social/actorless.png';
+    noteFailedActorAvatar(undefined, url, 1000);
+    expect(failedAvatarUrlsForActor(undefined, 1001)).toEqual([]);
+    expect((await import('../src/lib/avatar-health')).avatarUsable(url, 1001)).toBe(false);
     _resetFailedAvatarsForTests();
   });
   test('non-actor avatar failure still informs shared dead URL cache', () => {
