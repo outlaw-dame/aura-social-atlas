@@ -21,7 +21,7 @@ describe('reply parent context', () => {
   });
   test('shows media and poll context without exposing sensitive images', () => {
     expect(replyParentFallback(base({ sensitive: true, image: 'https://lemmy.world/pictrs/image/1.jpg' }))).toContain('Sensitive media');
-    expect(replyParentFallback(base({ image: 'https://lemmy.world/pictrs/image/1.jpg' }))).toBeNull();
+    expect(replyParentFallback(base({ image: 'https://lemmy.world/pictrs/image/1.jpg' }))).toBe('Image attached to the original post');
     expect(replyParentFallback(base({ pollState: { id: 'poll', options: [{title:'Yes'}, {title:'No'}], multiple: false, expired: false, voted: false, ownVotes: [] } }))).toContain('Poll attached');
   });
 });
