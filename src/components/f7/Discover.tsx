@@ -77,7 +77,7 @@ export function MobileVoicesToKnow() {
     <List strong inset dividers mediaList>
       {v.voices.map(x => <ListItem key={x.id} link="#" onClick={() => v.open(x)} title={x.name} subtitle={x.handle}
 >
-        <VoiceAvatar voice={x} phone />
+        <VoiceAvatar voice={x} phone slot="media" />
         <div slot="text">
           <span className="atlas-voice-meta"><NetworkBadge network={x.network} /> · {compactCount(x.followers) ? `${compactCount(x.followers)} followers` : x.topic}{!x.inAtlas && ' · opens their site'}</span>
           {x.bio && <span className="atlas-voice-bio">{x.bio}</span>}
