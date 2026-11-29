@@ -18,6 +18,9 @@ const VERSION = 'v1';
 const SHELL_CACHE = `atlas-shell-${VERSION}`;
 const ASSET_CACHE = `atlas-assets-${VERSION}`;
 const ASSET_LIMIT = 120;
+// The app icon's badge count while the app is closed (see the push handler below).
+const BADGE_CACHE = 'atlas-state';
+const BADGE_KEY = '/__atlas/badge';
 const SHELL_URL = '/app';
 const PRECACHE = [SHELL_URL, '/manifest.webmanifest', '/icon-192.png', '/icon-512.png', '/apple-touch-icon.png', '/favicon.png'];
 
@@ -72,7 +75,7 @@ self.addEventListener('install', (event) => {
 
 self.addEventListener('activate', (event) => {
   event.waitUntil((async () => {
-    const keep = new Set([SHELL_CACHE, ASSET_CACHE]);
+    const keep = new Set([SHELL_CACHE, ASSET_CACHE, BADGE_CACHE]);
     const names = await caches.keys();
     await Promise.all(names.filter((n) => n.startsWith('atlas-') && !keep.has(n)).map((n) => caches.delete(n)));
     if (self.registration.navigationPreload) {
@@ -168,18 +171,62 @@ self.addEventListener('fetch', (event) => {
   if (PRECACHE.includes(url.pathname)) { event.respondWith(staleWhileRevalidate(event)); }
 });
 
-// Push notifications from Atlas's relay (src/lib/push/relay.server.ts): {title, body, kind}, already stripped of
-// anything Fedizen sent that a notification doesn't need. One notification per kind is replaced rather than stacked
-// (tag), and tapping one opens Activity in Atlas: the phone app when it's open or installed, the site otherwise.
+// Push notifications from Atlas's relay (src/lib/push/relay.server.ts), already stripped of anything Fedizen sent that
+// a notification doesn't need. The relay sends a Declarative Web Push message ({web_push: 8030, notification: {…}}),
+// which Safari (iOS and iPadOS 18.4+, macOS 15.5+) can show by itself, with {title, body, kind} beside it; workers
+// from before read only those. Here both are read, and where the browser already parsed the declarative message
+// (event.notification, with no event.data) that is read instead. One notification per kind is replaced rather than
+// stacked (tag), each one adds to the app icon's badge, and tapping one opens Activity in Atlas.
+async function readBadge() {
+  try {
+    const hit = await (await caches.open(BADGE_CACHE)).match(BADGE_KEY);
+    const n = hit ? Number(await hit.text()) : 0;
+    return Number.isFinite(n) && n > 0 ? Math.min(Math.floor(n), 99999) : 0;
+  } catch { return 0; }
+}
+async function setBadge(n) {
+  try { await (await caches.open(BADGE_CACHE)).put(BADGE_KEY, new Response(String(n))); } catch { /* storage full */ }
+  const nav = self.navigator;
+  try {
+    if (n > 0 && nav.setAppBadge) await nav.setAppBadge(n);
+    else if (nav.clearAppBadge) await nav.clearAppBadge();
+  } catch { /* badging not allowed here */ }
+}
+// Pushes can arrive together: each badge change waits for the one before it.
+let badgeQueue = Promise.resolve();
+const changeBadge = (next) => (badgeQueue = badgeQueue.then(async () => setBadge(await next(await readBadge()))).catch(() => undefined));
+
+const text = (v, n) => (typeof v === 'string' ? v.slice(0, n) : '');
+function pushNotice(event) {
+  let data = null;
+  try { data = event.data ? event.data.json() : null; } catch { data = null; }
+  const declared = data && data.web_push === 8030 && data.notification && typeof data.notification === 'object' ? data.notification : null;
+  const proposed = !data && event.notification ? event.notification : null;
+  const from = declared || proposed || data || {};
+  const extra = from.data && typeof from.data === 'object' ? from.data : {};
+  const kindRaw = typeof extra.kind === 'string' ? extra.kind : data && typeof data.kind === 'string' ? data.kind : 'other';
+  return {
+    title: text(from.title, 120) || 'Atlas',
+    body: text(from.body, 240),
+    kind: kindRaw.replace(/[^a-z_]/g, '').slice(0, 30) || 'other',
+  };
+}
+
 self.addEventListener('push', (event) => {
-  let data = {};
-  try { data = event.data ? event.data.json() : {}; } catch { data = {}; }
-  const title = typeof data.title === 'string' && data.title ? data.title.slice(0, 120) : 'Atlas';
-  const body = typeof data.body === 'string' ? data.body.slice(0, 240) : '';
-  const kind = typeof data.kind === 'string' ? data.kind.replace(/[^a-z_]/g, '').slice(0, 30) : 'other';
-  event.waitUntil(self.registration.showNotification(title, {
-    body, tag: `atlas-${kind}`, renotify: kind === 'mention', icon: '/icon-192.png', badge: '/icon-192.png', data: { kind },
-  }));
+  const { title, body, kind } = pushNotice(event);
+  event.waitUntil(Promise.all([
+    self.registration.showNotification(title, {
+      body, tag: `atlas-${kind}`, renotify: kind === 'mention', icon: '/icon-192.png', badge: '/icon-192.png', data: { kind },
+    }),
+    changeBadge((n) => n + 1),
+  ]));
+});
+
+// The open app knows the exact unread count (src/lib/app-badge.ts): pushes count on from it.
+self.addEventListener('message', (event) => {
+  const data = event.data;
+  if (!data || data.type !== 'atlas-badge' || typeof data.count !== 'number') return;
+  event.waitUntil(changeBadge(() => Math.max(0, Math.min(Math.floor(data.count) || 0, 99999))));
 });
 
 self.addEventListener('notificationclick', (event) => {
@@ -192,7 +239,7 @@ self.addEventListener('notificationclick', (event) => {
       app.postMessage({ type: 'atlas-open-activity' });
       return;
     }
-    await self.clients.openWindow('/activity');
+    await self.clients.openWindow('/app?open=activity');
   })());
 });
 

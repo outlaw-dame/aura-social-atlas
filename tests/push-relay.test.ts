@@ -112,8 +112,17 @@ describe('Push relay', () => {
     expect(delivered[0].url).toBe('https://fcm.googleapis.com/fcm/send/abc');
     expect(delivered[0].headers.get('authorization')).toContain(`k=${b64u(atlas.pub)}`);
     const plain = JSON.parse(new TextDecoder().decode(await decryptPush(delivered[0].body, browser.keys!.d, browser.keys!.pub, browser.auth)));
-    expect(plain).toEqual({ title: 'Ann mentioned you', body: '@you hello there', kind: 'mention' });
+    // A Declarative Web Push message, with the older {title, body, kind} beside it for workers installed before.
+    expect(plain).toEqual({
+      web_push: 8030, mutable: true,
+      notification: {
+        title: 'Ann mentioned you', body: '@you hello there', navigate: 'https://atlas.example/app?open=activity', tag: 'atlas-mention',
+        renotify: true, silent: false, icon: 'https://atlas.example/icon-192.png', data: { kind: 'mention' },
+      },
+      title: 'Ann mentioned you', body: '@you hello there', kind: 'mention',
+    });
     expect(JSON.stringify(plain)).not.toContain('FEDIZEN-SECRET-TOKEN');
+    expect(JSON.stringify(plain)).not.toContain('fedizen.net');
   });
 
   test('a browser that went away is forgotten; the last one leaving ends the Fedizen subscription', async () => {
@@ -149,6 +158,23 @@ describe('Push relay', () => {
     const urls = concurrentSubs.map(send => (send.body!.subscription as { endpoint: string }).endpoint);
     expect(new Set(urls).size).toBe(1);
     expect(urls[0]).toContain((tables.atlas_push_relays.find(row => row.user_id === 'u3') as { relay_id: string }).relay_id);
+  });
+
+  test('a long message stays within what push services take, shortening the body', () => {
+    const notice = { title: '😀'.repeat(120), body: '😀'.repeat(240), kind: 'mention' };
+    const out = relayMod.pushMessage(notice, 'https://atlas.example');
+    expect(out.length).toBeLessThanOrEqual(3000);
+    const m = JSON.parse(new TextDecoder().decode(out));
+    expect(m.notification.title).toBe(notice.title);
+    expect(m.notification.body.length).toBeGreaterThan(0);
+    expect(m.notification.body).toBe(m.body);
+    expect(notice.body.startsWith(m.body)).toBe(true);
+  });
+
+  test('without a public https origin the link is a path, resolved against the subscription', () => {
+    const m = JSON.parse(new TextDecoder().decode(relayMod.pushMessage({ title: 'A', body: '', kind: 'follow' }, 'http://10.0.0.5:3000')));
+    expect(m.notification.navigate).toBe('/app?open=activity');
+    expect(m.notification.renotify).toBe(false);
   });
 
   test('only title, body and kind reach a browser', () => {

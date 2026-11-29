@@ -60,13 +60,21 @@ function useMarker() {
 
 /** How many notifications are unread, from All's first page and the marker: the Activity tab's badge. */
 export function useUnreadActivity(): number {
-  const { user } = useAtlasAuth();
+  return useUnreadActivityState().count;
+}
+/**
+ * The unread count and whether it is known: signed out, it is known to be 0; signed in, only once both the marker and
+ * All's first page have answered (the app icon's badge must not drop to 0 while they load, or on an error).
+ */
+export function useUnreadActivityState(): { count: number; known: boolean } {
+  const { user, loading: signingIn } = useAtlasAuth();
   const m = useMarker();
   const g = useNotificationGroups('all', !!user);
   // What Activity leaves out (a filter caught the post) isn't counted either.
   const posts = useMemo(() => g.groups.flatMap(x => (x.status ? [x.status] : [])), [g.groups]);
   const out = useFilteredOut(posts, 'home');
-  return useMemo(() => (m.known ? g.groups.filter(x => isUnreadGroup(x, m.lastRead) && !(x.status && out.has(x.status.id))).reduce((n, x) => n + x.count, 0) : 0), [g.groups, m.known, m.lastRead, out]);
+  const count = useMemo(() => (m.known ? g.groups.filter(x => isUnreadGroup(x, m.lastRead) && !(x.status && out.has(x.status.id))).reduce((n, x) => n + x.count, 0) : 0), [g.groups, m.known, m.lastRead, out]);
+  return { count, known: signingIn ? false : !user ? true : m.known && !g.loading && !g.error };
 }
 /** The badge's words: "30+" past what one page can tell. */
 export const badgeText = (n: number) => (n <= 0 ? '' : n > 30 ? '30+' : String(n));

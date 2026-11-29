@@ -70,6 +70,20 @@ export function applyAppearance(a: Appearance) {
   html.classList.toggle('dark', t.dark);
   if (t.dataTheme) html.dataset.theme = t.dataTheme; else delete html.dataset.theme;
   html.style.colorScheme = t.colorScheme;
+  syncThemeColor();
+}
+
+/**
+ * The browser's own bars follow the colour the page shows behind them. theme-color (Chrome and Android, Safari before
+ * 26, a Mac web app's title bar) is set to <body>'s background, read after the theme changed. Safari 26 on iOS no
+ * longer reads theme-color: it tints the status bar and its toolbars from the page itself (<body>'s background, or a
+ * fixed bar at that edge), which is why the phone app gives <body> its page colour (styles.css, html[data-nav]).
+ */
+export function syncThemeColor() {
+  if (typeof document === 'undefined' || !document.body) return;
+  const bg = getComputedStyle(document.body).backgroundColor;
+  if (!bg || bg === 'transparent' || /^rgba\(.*,\s*0\)$/.test(bg)) return;
+  document.querySelectorAll('meta[name="theme-color"]').forEach(m => { if (m.getAttribute('content') !== bg) m.setAttribute('content', bg); });
 }
 
 /** The appearance in effect now, read outside React (the first render after hydration still sees the server's 'light'). */
