@@ -95,7 +95,7 @@ export function mastodonDirectoryVoices(raw: unknown, source: MastodonDirectory)
   for (const item of raw.slice(0, 50)) {
     if (!obj(item) || !username(item.username) || item.bot === true ||
       item.locked === true || item.discoverable === false || item.group === true) continue;
-    const url = item.url;
+    const url = string(item.url, 2048);
     if (!isPublicHttpsUrl(url) || new URL(url).hostname.toLowerCase() !== source.host) continue;
     const acct = string(item.acct, 320);
     if (!acct || acct.toLowerCase() !== item.username.toLowerCase()) continue; // local only
