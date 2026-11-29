@@ -7,7 +7,7 @@ import type { ViewerItem } from './post-media';
  *
  * It sits on <body> above the phone app and the site, so it keeps the page's gestures and dialogs out of its way:
  * touches and wheel turns stop at it (Framework7's swipe-back and side-panel swipe, a dialog's scroll lock and
- * "click outside to close"), and Esc closes the viewer, not a dialog under it. Images load without sending the page
+ * "click outside to close"), Esc closes the viewer, not a dialog under it, and focus stays in the viewer. Images load without sending the page
  * address (as the posts' own images do).
  */
 type Slide = { src: string; width: number; height: number; alt: string; msrc?: string; element?: HTMLElement; unsized: boolean };
@@ -40,8 +40,6 @@ export async function openMediaViewer(items: ViewerItem[], index: number, from?:
         ...(own ? { msrc: own.currentSrc || own.src, element: own } : {}),
       };
     });
-    // Inside a desktop dialog, the dialog keeps focus to itself: two focus traps would fight.
-    const inDialog = !!from?.closest('[role="dialog"]');
     const pswp = new PhotoSwipe({
       dataSource: slides,
       index: at,
@@ -52,7 +50,7 @@ export async function openMediaViewer(items: ViewerItem[], index: number, from?:
       showAnimationDuration: reduce ? 0 : 300,
       hideAnimationDuration: reduce ? 0 : 260,
       zoomAnimationDuration: reduce ? 0 : 260,
-      trapFocus: !inDialog,
+      trapFocus: true,
       returnFocus: true,
       preload: [1, 2],
       closeTitle: 'Close',
@@ -117,10 +115,20 @@ export async function openMediaViewer(items: ViewerItem[], index: number, from?:
     const stop = (e: Event) => e.stopPropagation();
     const GESTURES = ['pointerdown', 'mousedown', 'touchstart', 'touchmove', 'wheel'] as const;
     const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') { e.stopPropagation(); e.preventDefault(); pswp.close(); } };
+    // A desktop dialog under the viewer traps focus in itself (Radix: focusin on the document, focusout on the dialog)
+    // and would pull it back from the viewer's controls. While the viewer is open, focus moving into it never reaches
+    // the dialog's trap; the viewer traps it instead, and gives it back to the picture on close.
+    const inViewer = (n: EventTarget | null) => n instanceof Node && !!pswp.element?.contains(n);
+    const onFocusIn = (e: FocusEvent) => { if (inViewer(e.target)) e.stopPropagation(); };
+    const onFocusOut = (e: FocusEvent) => { if (inViewer(e.relatedTarget)) e.stopPropagation(); };
     pswp.on('bindEvents', () => { for (const t of GESTURES) pswp.element?.addEventListener(t, stop, { passive: true }); });
     window.addEventListener('keydown', onKey, true);
+    window.addEventListener('focusin', onFocusIn, true);
+    window.addEventListener('focusout', onFocusOut, true);
     pswp.on('destroy', () => {
       window.removeEventListener('keydown', onKey, true);
+      window.removeEventListener('focusin', onFocusIn, true);
+      window.removeEventListener('focusout', onFocusOut, true);
       for (const t of GESTURES) pswp.element?.removeEventListener(t, stop);
       open = false;
     });
