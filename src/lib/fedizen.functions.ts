@@ -97,6 +97,9 @@ export const disconnectFedizen = createServerFn({ method: 'POST' }).middleware([
   assertFedizenSessionIntent(data.expectedAtlasUserId, context.userId);
   const { disconnect } = await import('./fedizen.server');
   const { revoked } = await disconnect(context.userId);
+  // Clear the old Fedizen identity's follow exclusions and relay counts as
+  // well as its Home snapshot; the Atlas user may connect another identity.
+  (await import('./fedibuzz-follows.server')).forgetRelayFollows(context.userId);
   (await import('./home-keep.server')).forgetHome(context.userId);
   return { ok: true, revoked };
 });
