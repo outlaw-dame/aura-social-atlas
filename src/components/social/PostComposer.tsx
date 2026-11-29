@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useId, useRef, useState } from 'react';
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from '@/components/ui/alert-dialog';
 import { missingAlt, useReading } from '@/lib/reading-prefs';
 import { AtSign, BarChart3, CircleDot, Globe2, House, UsersRound, ImagePlus, Loader2, Lock, MoonStar, Plus, Quote, Sparkles, TriangleAlert, X } from 'lucide-react';
@@ -13,8 +13,8 @@ import { MAX_POLL_OPTIONS, usePublish, type Audience } from './usePublish';
 import { QuotedPost } from './QuotedPost';
 import { HashtagSuggestions } from './HashtagSuggestions';
 import { MentionSuggestions } from './MentionSuggestions';
+import { ReplyContext } from './ReplyContext';
 
-const composeField = () => document.getElementById('compose-post') as HTMLTextAreaElement | null;
 
 const AUDIENCE_ICON: Record<Audience, typeof Globe2> = { public: Globe2, unlisted: MoonStar, local: House, private: Lock, circle: CircleDot, saved: UsersRound, direct: AtSign };
 
@@ -25,6 +25,9 @@ const AUDIENCE_ICON: Record<Audience, typeof Globe2> = { public: Globe2, unliste
  */
 export function PostComposer({ publish, onPosted, inputRef }: { publish: ReturnType<typeof usePublish>; onPosted: (posted: { url?: string; id?: string; note?: string }) => void; inputRef?: React.RefObject<HTMLTextAreaElement | null> }) {
   const p = publish;
+  // Its own field id: the main composer and a reply can both be open.
+  const fieldId = `compose-post-${useId().replace(/[^A-Za-z0-9_-]/g, '')}`;
+  const composeField = () => document.getElementById(fieldId) as HTMLTextAreaElement | null;
   const pick = useRef<HTMLInputElement>(null);
   const over = p.length > p.limits.maxChars;
   const prefs = useReading();
@@ -39,13 +42,14 @@ export function PostComposer({ publish, onPosted, inputRef }: { publish: ReturnT
   const words = altReminderText(lacking.length, p.media.length);
   return <div className="flex max-h-[calc(100dvh-12rem)] flex-col">
     <div className="min-h-0 flex-1 space-y-3 overflow-y-auto p-4">
+      {p.replyTo && <ReplyContext post={p.replyTo} />}
       {p.cwOn && <label className="block">
         <span className="sr-only">Content warning</span>
         <input value={p.cw} onChange={e => p.setCw(e.target.value)} maxLength={MAX_CW} placeholder="Content warning: what it’s about" autoFocus
           className="w-full rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-sm outline-none placeholder:text-muted-foreground focus-visible:ring-2 focus-visible:ring-ring" />
       </label>}
-      <label htmlFor="compose-post" className="sr-only">Your post</label>
-      <textarea ref={inputRef} id="compose-post" value={p.text} onChange={e => p.setText(e.target.value)} placeholder={p.quote ? 'Add your thoughts' : 'What’s on your mind?'}
+      <label htmlFor={fieldId} className="sr-only">{p.replyTo ? 'Your reply' : 'Your post'}</label>
+      <textarea ref={inputRef} id={fieldId} value={p.text} onChange={e => p.setText(e.target.value)} placeholder={p.replyTo ? 'Write your reply' : p.quote ? 'Add your thoughts' : 'What’s on your mind?'}
         onKeyDown={e => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); void send(); } }}
         className={`${p.quote ? 'h-20' : 'h-32'} w-full resize-none bg-transparent text-sm leading-relaxed outline-none placeholder:text-muted-foreground`} />
       <MentionSuggestions value={p.text} onChange={p.setText} input={composeField} />
@@ -108,16 +112,17 @@ export function PostComposer({ publish, onPosted, inputRef }: { publish: ReturnT
         <SelectTrigger aria-label="Which saved audience" className="h-8 w-auto max-w-[10rem] gap-1.5 border-0 bg-transparent px-2 text-xs shadow-none"><SelectValue /></SelectTrigger>
         <SelectContent>{p.savedAudiences.map(a => <SelectItem key={a.id} value={a.id}><span className="flex flex-col"><span>{a.label}</span>{a.description && <span className="text-[11px] opacity-70">{a.description}</span>}</span></SelectItem>)}</SelectContent>
       </Select>}
-      {/* Who may quote (lib/quote-policy). Followers-only and mentions-only posts can't be quoted, as on Mastodon. */}
-      <Select value={p.quoteLock === 'private' ? 'nobody' : p.quotePolicy} onValueChange={v => p.setQuotePolicy(v as QuotePolicy)} disabled={p.sending || !!p.quoteLock}>
+      {/* Who may quote (lib/quote-policy). Followers-only and mentions-only posts can't be quoted, as on Mastodon. A reply
+          goes through REST, which sets no quote policy: Fedizen's default applies, so there's nothing to choose. */}
+      {p.quoteLock !== 'reply' && <Select value={p.quoteLock === 'private' ? 'nobody' : p.quotePolicy} onValueChange={v => p.setQuotePolicy(v as QuotePolicy)} disabled={p.sending || !!p.quoteLock}>
         <SelectTrigger aria-label="Who can quote it" title={p.quoteLock === 'private' ? 'Followers, circle, saved-audience and mentions-only posts can’t be quoted' : p.quoteLock === 'poll' ? 'Quoting a poll follows your Fedizen default' : p.quoteLock === 'sensitive' ? 'Can’t be set while media is marked sensitive without a content warning' : 'Who can quote it'}
           className="h-8 w-auto gap-1.5 border-0 bg-transparent px-2 text-xs shadow-none">
           <Quote className="size-3.5" /><span>{p.quoteLock === 'sensitive' || p.quoteLock === 'poll' ? 'Default' : (p.quotePolicies.find(q => q.id === (p.quoteLock === 'private' ? 'nobody' : p.quotePolicy))?.short)}</span>
         </SelectTrigger>
         <SelectContent>{p.quotePolicies.map(q => <SelectItem key={q.id} value={q.id}><span className="flex flex-col"><span>{q.label}</span>{q.note && <span className="text-[11px] opacity-70">{q.note}</span>}</span></SelectItem>)}</SelectContent>
-      </Select>
+      </Select>}
       <span className={`ml-auto px-2 text-xs tabular-nums ${over ? 'text-destructive' : 'text-muted-foreground'}`} aria-live="polite">{p.limits.maxChars - p.length}</span>
-      <Button size="sm" disabled={!p.ready || over} onClick={() => void send()}>{p.sending ? <><Loader2 className="animate-spin" />Posting…</> : 'Post'}</Button>
+      <Button size="sm" disabled={!p.ready || over} onClick={() => void send()}>{p.sending ? <><Loader2 className="animate-spin" />Posting…</> : p.replyTo ? 'Reply' : 'Post'}</Button>
     </div>
     <AlertDialog open={asking} onOpenChange={setAsking}>
       <AlertDialogContent>

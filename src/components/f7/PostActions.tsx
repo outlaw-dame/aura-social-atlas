@@ -1,10 +1,8 @@
 import { useEffect, useState } from 'react';
 import { Block, Button, Link, Sheet, f7 } from 'framework7-react';
-import { MentionField } from '@/components/social/MentionField';
 import type { FedizenPost } from '@/lib/fedizen-feed';
 import type { useSaveToggle } from '@/components/social/useFedizenLibrary';
-import { AUDIENCE_LABEL, replyMention, replyVisibility, sharePost, useReactions, useReply } from '@/components/social/usePostActions';
-import { Icon } from './F7Extras';
+import { sharePost, useReactions } from '@/components/social/usePostActions';
 import { Ellipsis } from 'lucide-react';
 import { PostActionBar } from '@/components/social/PostActionBar';
 import { useAtlasAuth } from '@/components/social/AuthState';
@@ -73,39 +71,6 @@ export function MobilePostActions({ post: p, save, reactions, onReply }: { post:
   </>;
 }
 
-/** Phone: reply to a post, in its audience. Opens with the author's handle, as every Mastodon client does. */
-export function ReplySheet({ post, onClose }: { post: FedizenPost | null; onClose: () => void }) {
-  const r = useReply();
-  const [text, setText] = useState('');
-  const [confirmed, setConfirmed] = useState<string[]>([]);
-  const [cw, setCw] = useState('');
-  useEffect(() => { if (post) { const m = replyMention(post.handle); setText(m); setConfirmed(m ? [m.trim()] : []); setCw(post.cw ?? ''); r.clearError(); } }, [post]); // eslint-disable-line react-hooks/exhaustive-deps
-  const audience = post ? replyVisibility(post) : 'public';
-  const send = async () => {
-    if (!post) return;
-    const done = await r.reply(post, text, cw);
-    if (done) { f7.toast.create({ text: 'Reply posted', closeTimeout: 1500 }).open(); onClose(); }
-  };
-  return <Sheet opened={!!post} onSheetClosed={onClose} swipeToClose backdrop style={{ height: 'auto' }} className="atlas-reply-sheet">
-    {post && <>
-      <Block>
-        <div style={{ fontWeight: 600, fontSize: 17 }}>Reply to {post.author}</div>
-        <p className="atlas-reply-quote">{post.cw ? `Content warning: ${post.cw}` : post.paragraphs.join(' ').slice(0, 160)}</p>
-        <div className="atlas-reply-audience"><Icon ios={audience === 'public' ? 'f7:globe' : audience === 'direct' ? 'f7:at' : 'f7:lock'} md={audience === 'public' ? 'material:public' : audience === 'direct' ? 'material:alternate_email' : 'material:lock'} />{AUDIENCE_LABEL[audience]}, like the post</div>
-      </Block>
-      {post.cw && <Block className="atlas-reply-cw"><label>Content warning<input value={cw} onChange={e => setCw(e.target.value)} maxLength={500} /></label></Block>}
-      <Block className="atlas-reply-field">
-        <MentionField value={text} onChange={setText} confirmed={confirmed} onConfirm={t => setConfirmed(c => [...c, t])} autoFocus
-          people={[{ handle: post.handle, name: post.author, avatar: post.avatar }]} placeholder="Write your reply" label="Your reply" onSubmit={() => void send()} />
-      </Block>
-      {r.error && <Block><p role="alert" style={{ margin: 0 }}>{r.error}</p></Block>}
-      <Block style={{ display: 'flex', gap: 8 }}>
-        <Button tonal style={{ flex: 1 }} onClick={onClose}>Cancel</Button>
-        <Button fill style={{ flex: 1 }} disabled={!text.trim() || text.trim() === replyMention(post.handle).trim() || r.sending} onClick={() => void send()}>{r.sending ? 'Posting…' : 'Reply'}</Button>
-      </Block>
-    </>}
-  </Sheet>;
-}
 
 /** Phone: edit one of your posts (text and content warning, from the post's source), as on desktop. */
 function EditSheet({ statusId, onClose }: { statusId: string; onClose: () => void }) {

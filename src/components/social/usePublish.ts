@@ -11,6 +11,7 @@ import { useAtlasAuth } from './AuthState';
 import { LIBRARY_PROBLEM } from './useFedizenLibrary';
 import { AI_PROBLEM, useAiRunner } from './useIntelligence';
 import { useFedizenAudiences, useFedizenCircles } from './useFedizenLibrary';
+import { AUDIENCE_REACH, replyMentions, replyVisibility } from '@/lib/post-actions';
 
 export type Audience = 'public' | 'unlisted' | 'local' | 'private' | 'circle' | 'saved' | 'direct';
 export const AUDIENCES: { id: Audience; label: string; note: string }[] = [
@@ -29,6 +30,9 @@ export const AUDIENCES: { id: Audience; label: string; note: string }[] = [
 
 /** Audiences a quote can go to, through GraphQL `createPost`; Followers and Mentioned people posts can't quote or be quoted. */
 const QUOTABLE: ReadonlySet<Audience> = new Set(['public', 'unlisted', 'local']);
+/** Audiences a reply can go to: those REST's in_reply_to_id takes, no wider than the post it answers. */
+const REPLYABLE: ReadonlySet<Audience> = new Set(['public', 'unlisted', 'private', 'direct']);
+const reachOf = (a: Audience) => (a in AUDIENCE_REACH ? AUDIENCE_REACH[a as keyof typeof AUDIENCE_REACH] : -1);
 /** Audiences only GraphQL `createPost` can express (REST has no "local" and no circles): no poll, no sensitive mark. */
 const GRAPH_ONLY: ReadonlySet<Audience> = new Set(['local', 'circle', 'saved']);
 export const GRAPH_SENSITIVE = 'On a Fedizen-only, circle or saved-audience post, add a content warning to mark media sensitive.';
@@ -85,8 +89,12 @@ export function usePublish() {
   const [audience, setAudienceRaw] = useState<Audience>('public');
   /** The post being quoted (Boost → Quote), shown under the text; quotes go to Public, Quiet public or Fedizen only. */
   const [quote, setQuoteRaw] = useState<FedizenPost | null>(null);
-  const setQuote = (q: FedizenPost | null) => { setQuoteRaw(q); if (q) setPollRaw(null); if (q && !QUOTABLE.has(audience)) setAudienceRaw('public'); };
-  const setAudience = (a: Audience) => { if ((!quote || QUOTABLE.has(a)) && !(poll && GRAPH_ONLY.has(a))) setAudienceRaw(a); };
+  /** The post this answers (a post's Reply): everything a post can carry, in the post's audience or a narrower one. */
+  const [replyTo, setReplyToRaw] = useState<FedizenPost | null>(null);
+  const replyReach = replyTo ? AUDIENCE_REACH[replyVisibility(replyTo)] : 3;
+  const canReplyTo = (a: Audience) => REPLYABLE.has(a) && reachOf(a) <= replyReach;
+  const setQuote = (q: FedizenPost | null) => { if (q && replyTo) return; setQuoteRaw(q); if (q) setPollRaw(null); if (q && !QUOTABLE.has(audience)) setAudienceRaw('public'); };
+  const setAudience = (a: Audience) => { if ((!quote || QUOTABLE.has(a)) && !(poll && GRAPH_ONLY.has(a)) && (!replyTo || canReplyTo(a))) setAudienceRaw(a); };
   const circlesQ = useFedizenCircles(canPost);
   const circles = circlesQ.data?.circles ?? [];
   const [circleChoice, setCircleId] = useState<string | null>(null);
@@ -118,9 +126,10 @@ export function usePublish() {
   // A poll goes through REST: Fedizen's createPoll takes no quote permissions, so its quoting follows Fedizen's default.
   // Fedizen only exists only in GraphQL (REST's visibilities have no "local"), so such a post always goes that way: it
   // takes no poll, and media marked sensitive needs a content warning (see `send`).
-  const viaGraph = GRAPH_ONLY.has(audience) || (!poll && QUOTABLE.has(audience) && (!!quote || !sensitiveOnly));
+  // A reply always goes through REST, the only way Fedizen takes in_reply_to_id.
+  const viaGraph = !replyTo && (GRAPH_ONLY.has(audience) || (!poll && QUOTABLE.has(audience) && (!!quote || !sensitiveOnly)));
   /** Why who-may-quote can't be chosen for this post, if it can't. Followers-only and mentions-only posts can't be quoted (as on Mastodon). */
-  const quoteLock: 'private' | 'sensitive' | 'poll' | null = audience === 'private' || audience === 'direct' || audience === 'circle' || audience === 'saved' ? 'private' : viaGraph ? null : poll ? 'poll' : 'sensitive';
+  const quoteLock: 'reply' | 'private' | 'sensitive' | 'poll' | null = replyTo ? 'reply' : audience === 'private' || audience === 'direct' || audience === 'circle' || audience === 'saved' ? 'private' : viaGraph ? null : poll ? 'poll' : 'sensitive';
   const pollChoices = poll ? poll.options.map(o => o.trim()) : [];
   const pollValid = !poll || (pollChoices.every(Boolean) && pollChoices.length >= 2 && new Set(pollChoices.map(o => o.toLowerCase())).size === pollChoices.length);
 
@@ -173,14 +182,29 @@ export function usePublish() {
   const busy = media.some(m => m.state === 'preparing' || m.describing);
   const broken = media.some(m => m.state === 'failed');
   const length = [...text].length;
-  const ready = canPost && !sending && !busy && !broken && (text.trim().length > 0 || media.length > 0 || !!poll) && pollValid && length <= limits.maxChars && (!cwOn || warning.length > 0);
+  // A reply that's only the handles it starts with says nothing yet.
+  const replyLead = replyTo ? replyMentions(replyTo, status.data?.handle).trim() : '';
+  const hasText = text.trim().length > 0 && (!replyTo || text.trim() !== replyLead);
+  const ready = canPost && !sending && !busy && !broken && (hasText || media.length > 0 || !!poll) && pollValid && length <= limits.maxChars && (!cwOn || warning.length > 0);
   const startPoll = () => { if (media.length || quote || GRAPH_ONLY.has(audience)) return; setPollRaw({ options: ['', ''], expiresIn: POLL_DURATIONS[5].seconds, multiple: false }); };
   const editPoll = (p: Partial<ComposePoll>) => setPollRaw(cur => (cur ? { ...cur, ...p } : cur));
 
-  const reset = () => { media.forEach(m => { if (m.file) URL.revokeObjectURL(m.url); }); setText(''); setCw(''); setCwOn(false); setSensitive(false); setMedia([]); setNotice(null); setAudienceRaw('public'); setQuoteRaw(null); setPollRaw(null); };
+  const reset = () => { media.forEach(m => { if (m.file) URL.revokeObjectURL(m.url); }); setText(''); setCw(''); setCwOn(false); setSensitive(false); setMedia([]); setNotice(null); setAudienceRaw('public'); setQuoteRaw(null); setPollRaw(null); setReplyToRaw(null); };
+  /** Start a reply to a post, as Mastodon's composer does: its author and the people it mentions first, its content
+   *  warning carried over, and its audience. */
+  const startReply = (p: FedizenPost) => {
+    reset();
+    setReplyToRaw(p);
+    setText(replyMentions(p, status.data?.handle));
+    if (p.cw?.trim()) { setCw(p.cw.trim().slice(0, MAX_CW)); setCwOn(true); }
+    const v = replyVisibility(p);
+    setAudienceRaw(REPLYABLE.has(v as Audience) ? (v as Audience) : 'unlisted');
+  };
 
   const send = async (): Promise<{ url?: string; id?: string; note?: string } | null> => {
     if (!user || !ready) return null;
+    // Never send a reply as a new post: a post Atlas can't answer on Fedizen has no id to answer.
+    if (replyTo && !replyTo.statusId) { setNotice('This post can’t be answered from Atlas.'); return null; }
     if (GRAPH_ONLY.has(audience) && sensitiveOnly) { setNotice(GRAPH_SENSITIVE); return null; }
     if (audience === 'circle' && !circleId) { setNotice('Make a circle first, in Profile → Circles.'); return null; }
     if (audience === 'saved' && !savedAudienceId) { setNotice(NO_AUDIENCE); return null; }
@@ -219,11 +243,14 @@ export function usePublish() {
         : viaGraph && QUOTABLE.has(audience)
         ? await createFn({ data: { expectedAtlasUserId: user.id, ...(quote?.statusId ? { quoteId: quote.statusId } : {}), text: text.trim(), visibility: audience, ...(warning ? { cw: warning.slice(0, MAX_CW) } : {}), mediaIds: ids, quotes: quotePolicy } })
           .catch(() => ({ ok: false as const, error: 'unavailable' as const }))
-        : await post({ data: { expectedAtlasUserId: user.id, text: text.trim(), visibility: audience, ...(warning ? { cw: warning.slice(0, MAX_CW) } : {}), mediaIds: ids, sensitive, ...(poll ? { poll: { options: pollChoices, expiresIn: poll.expiresIn, multiple: poll.multiple } } : {}) } })
+        : await post({ data: { expectedAtlasUserId: user.id, ...(replyTo?.statusId ? { inReplyToId: replyTo.statusId } : {}), text: text.trim(), visibility: audience as 'public' | 'unlisted' | 'private' | 'direct', ...(warning ? { cw: warning.slice(0, MAX_CW) } : {}), mediaIds: ids, sensitive, ...(poll ? { poll: { options: pollChoices, expiresIn: poll.expiresIn, multiple: poll.multiple } } : {}) } })
           .catch(() => ({ ok: false as const, error: 'unavailable' as const }));
       if (!r.ok) { setNotice(r.error === 'no-audience' ? NO_AUDIENCE : LIBRARY_PROBLEM[r.error]); return null; }
+      const wasReply = !!replyTo;
       reset();
       void qc.invalidateQueries({ queryKey: ['fedizen-home', user.id] });
+      // An open conversation shows the new reply.
+      if (wasReply) void qc.invalidateQueries({ queryKey: ['fedizen-thread'] });
       void qc.invalidateQueries({ queryKey: ['fedizen-recent-tags', user.id] });
       const shared = 'shared' in r ? (r.shared as keyof typeof CIRCLE_SHARED_NOTE | 'confirmed') : undefined;
       return { url: r.url, ...('id' in r && r.id ? { id: r.id } : {}), ...(shared && shared !== 'confirmed' ? { note: CIRCLE_SHARED_NOTE[shared] } : {}) };
@@ -232,8 +259,8 @@ export function usePublish() {
 
   return {
     signedIn: !!user, canPost, connected: !!status.data?.connected, limits,
-    text, setText, cw, setCw, cwOn, setCwOn, audience, setAudience, quote, setQuote,
-    audiences: AUDIENCES.filter(a => (!quote || QUOTABLE.has(a.id)) && !(poll && GRAPH_ONLY.has(a.id)) && (a.id !== 'circle' || circles.length > 0 || audience === 'circle') && (a.id !== 'saved' || savedAudiences.length > 0 || audience === 'saved')),
+    text, setText, cw, setCw, cwOn, setCwOn, audience, setAudience, quote, setQuote, replyTo, startReply,
+    audiences: AUDIENCES.filter(a => (!replyTo || canReplyTo(a.id)) && (!quote || QUOTABLE.has(a.id)) && !(poll && GRAPH_ONLY.has(a.id)) && (a.id !== 'circle' || circles.length > 0 || audience === 'circle') && (a.id !== 'saved' || savedAudiences.length > 0 || audience === 'saved')),
     circles, circleId, setCircleId, savedAudiences, savedAudienceId, setSavedAudienceId,
     sensitive, sensitiveLocked: media.length > 0 && warning.length > 0, setSensitive,
     media, add, addGif, gifs: gifsQ.data?.enabled === true, remove, setAlt, generateAlt, canGenerateAlt: ai.ready,

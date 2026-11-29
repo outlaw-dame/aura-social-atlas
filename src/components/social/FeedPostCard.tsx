@@ -1,12 +1,9 @@
 import { useEffect, useState } from 'react';
 import { queueForIndex } from './useSemanticIndex';
 import { Link, useNavigate } from '@tanstack/react-router';
-import { Globe2, Lock, Tag, AtSign } from 'lucide-react';
+import { Tag } from 'lucide-react';
 import { foldCredits, selectedImageAlt, type FedizenPost } from '@/lib/fedizen-feed';
 import { shortAgo, type ForYouReason } from '@/lib/feed-types';
-import { Button } from '@/components/ui/button';
-import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
-import { MentionField } from './MentionField';
 import { PostActionBar } from './PostActionBar';
 import { BoostedBy, canOpen, openAuthor } from './PostPeople';
 import { ProfileHoverCard } from './ProfileHoverCard';
@@ -19,7 +16,7 @@ import { AuthorCards, PostArticleCard } from './ArticleAuthors';
 import { useSaveToggle } from './useFedizenLibrary';
 import { FilterGate } from './FilterGate';
 import { PostMoreMenu } from './FilterLikeThis';
-import { AUDIENCE_LABEL, replyMention, replyVisibility, useReactions, useReply } from './usePostActions';
+import { useReactions } from './usePostActions';
 import { SensitiveMedia } from '@/components/social/SensitiveMedia';
 import { AuthorWarning } from '@/components/social/ContentWarning';
 import { cn } from '@/lib/utils';
@@ -28,6 +25,7 @@ import { PostBody } from './PostBody';
 import { TranslationLineView, TranslationScope, usePostTranslation, usePreviewTranslation } from './useTranslation';
 import { useLiveAvatar } from './useLiveAvatar';
 import { PostMediaView, hasPostMedia } from './PostMedia';
+import { ReplyComposer } from './ReplyComposer';
 
 function ChipGroupFace({ name, avatar }: { name: string; avatar?: string }) {
   const [broken, setBroken] = useState(false);
@@ -64,7 +62,7 @@ export function useFeedPostActions() {
   const save = useSaveToggle();
   const reactions = useReactions();
   const [replying, setReplying] = useState<FedizenPost | null>(null);
-  return { save, reactions, onReply: setReplying, error: save.error ?? reactions.error, dialog: <ReplyDialog post={replying} onClose={() => setReplying(null)} /> };
+  return { save, reactions, onReply: setReplying, error: save.error ?? reactions.error, dialog: <ReplyComposer post={replying} onClose={() => setReplying(null)} /> };
 }
 export type FeedActions = ReturnType<typeof useFeedPostActions>;
 
@@ -169,37 +167,3 @@ function FocusDetails({ post: p }: { post: FedizenPost }) {
 }
 
 
-const AUDIENCE_ICON = { public: Globe2, unlisted: Globe2, private: Lock, direct: AtSign } as const;
-
-/** Desktop: reply to a post, in its audience. Opens with the author's handle. */
-function ReplyDialog({ post, onClose }: { post: FedizenPost | null; onClose: () => void }) {
-  const r = useReply();
-  const [text, setText] = useState('');
-  const [confirmed, setConfirmed] = useState<string[]>([]);
-  const [cw, setCw] = useState('');
-  useEffect(() => { if (post) { const m = replyMention(post.handle); setText(m); setConfirmed(m ? [m.trim()] : []); setCw(post.cw ?? ''); r.clearError(); } }, [post]); // eslint-disable-line react-hooks/exhaustive-deps
-  const audience = post ? replyVisibility(post) : 'public';
-  const Aud = AUDIENCE_ICON[audience];
-  const send = async () => { if (post && (await r.reply(post, text, cw))) onClose(); };
-  return <Dialog open={!!post} onOpenChange={o => { if (!o) onClose(); }}>
-    <DialogContent className="sm:max-w-lg">
-      {post && <>
-        <DialogHeader>
-          <DialogTitle>Reply to {post.author}</DialogTitle>
-          <DialogDescription className="line-clamp-2">{post.cw ? `Content warning: ${post.cw}` : post.paragraphs.join(' ')}</DialogDescription>
-        </DialogHeader>
-        {post.cw && <label className="block text-xs font-medium text-muted-foreground">Content warning
-          <input value={cw} onChange={e => setCw(e.target.value)} maxLength={500} className="mt-1 block w-full rounded-lg border border-input bg-background px-3 py-2 text-sm text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" />
-        </label>}
-        <MentionField value={text} onChange={setText} confirmed={confirmed} onConfirm={t => setConfirmed(c => [...c, t])} autoFocus
-          people={[{ handle: post.handle, name: post.author, avatar: post.avatar }]} placeholder="Write your reply" label="Your reply" onSubmit={() => void send()} />
-        <p className="flex items-center gap-1 text-xs text-muted-foreground"><Aud className="size-3.5" />{AUDIENCE_LABEL[audience]}, like the post</p>
-        {r.error && <p role="alert" className="text-sm text-destructive">{r.error}</p>}
-        <DialogFooter>
-          <Button variant="ghost" onClick={onClose}>Cancel</Button>
-          <Button onClick={() => void send()} disabled={!text.trim() || text.trim() === replyMention(post.handle).trim() || r.sending}>{r.sending ? 'Posting…' : 'Reply'}</Button>
-        </DialogFooter>
-      </>}
-    </DialogContent>
-  </Dialog>;
-}

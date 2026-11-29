@@ -425,25 +425,6 @@ export const searchFedizenPeople = createServerFn({ method: 'GET' }).middleware(
     return { people: fromAccounts(r.data as never).slice(0, 6) };
   });
 
-/** Reply to a Fedizen post. Atlas sends the post's own audience, so a reply to a followers-only post stays followers-only. */
-export const replyOnFedizen = createServerFn({ method: 'POST' }).middleware([requireSupabaseAuth])
-  .inputValidator(d => me.extend({
-    statusId: ulid, text: z.string().trim().min(1).max(5000),
-    /** The reply's content warning: the post's own by default (Mastodon carries it over too). */
-    cw: z.string().trim().max(500).optional(),
-    visibility: z.enum(['public', 'unlisted', 'private', 'direct']),
-  }).parse(d))
-  .handler(async ({ data, context }): Promise<{ ok: true; url?: string } | { ok: false; error: Problem }> => {
-    assertFedizenSessionIntent(data.expectedAtlasUserId, context.userId);
-    const c = await connection(context.userId, true);
-    if ('error' in c) return { ok: false, error: c.error };
-    const { fedizenSend } = await import('./fedizen.server');
-    const r = await fedizenSend(c.token, 'POST', '/api/v1/statuses', { status: data.text, in_reply_to_id: data.statusId, visibility: data.visibility, ...(data.cw ? { spoiler_text: data.cw } : {}) });
-    if (r.status < 200 || r.status >= 300) return { ok: false, error: problem(r.status) };
-    const url = typeof r.data?.url === 'string' && /^https:\/\/fedizen\.net\//.test(r.data.url) ? r.data.url : undefined;
-    return { ok: true, ...(url ? { url } : {}) };
-  });
-
 /**
  * Your circles on Fedizen, with their descriptions when GraphQL `myCircles` answers (`describable`: descriptions can be
  * read and saved). Otherwise REST /api/v1/lists, which has names only.
@@ -928,11 +909,14 @@ export const uploadFedizenMedia = createServerFn({ method: 'POST' }).middleware(
   });
 
 /**
- * Publishes a new post on Fedizen: text, an optional content warning, an audience, and up to 4 uploaded media.
+ * Publishes a new post or a reply on Fedizen: text, an optional content warning, an audience, up to 4 uploaded media
+ * or a poll. Replies go this way too, so they can carry everything a post can.
  * As on Mastodon, a content warning marks the media sensitive.
  */
 export const postOnFedizen = createServerFn({ method: 'POST' }).middleware([requireSupabaseAuth])
   .inputValidator(d => me.extend({
+    /** The post this answers: a reply, with everything a new post can carry. */
+    inReplyToId: ulid.optional(),
     text: z.string().trim().max(MAX_TEXT),
     cw: z.string().trim().max(MAX_CW).optional(),
     visibility: z.enum(['public', 'unlisted', 'private', 'direct']),
@@ -948,6 +932,7 @@ export const postOnFedizen = createServerFn({ method: 'POST' }).middleware([requ
     const media = data.mediaIds.length > 0;
     const r = await fedizenSend(c.token, 'POST', '/api/v1/statuses', {
       status: data.text, visibility: data.visibility,
+      ...(data.inReplyToId ? { in_reply_to_id: data.inReplyToId } : {}),
       ...(data.cw ? { spoiler_text: data.cw } : {}),
       ...(media ? { media_ids: data.mediaIds, sensitive: data.sensitive || !!data.cw } : {}),
       ...(data.poll ? { poll: { options: data.poll.options, expires_in: data.poll.expiresIn, multiple: data.poll.multiple } } : {}),
