@@ -19,8 +19,8 @@ export function useLiveAvatar(avatar: string | undefined, actor: string | undefi
   const [lastFailure, setLastFailure] = useState<{ actor: string; url: string; attempts: number } | null>(null);
   const read = useServerFn(getActorAvatar);
   const source = !isPlaceholderAvatar(avatar) ? avatar : undefined;
-  const attempts = lastFailure?.actor === actor ? lastFailure.attempts : 0;
-  const failedUrl = lastFailure?.actor === actor ? lastFailure.url : undefined;
+  const attempts = lastFailure && lastFailure.actor === actor ? lastFailure.attempts : 0;
+  const failedUrl = lastFailure && lastFailure.actor === actor ? lastFailure.url : undefined;
   const needFresh = !avatarUsable(source) && !!actor && actor.startsWith('https://') && !!user && attempts < 3;
   const fresh = useQuery({
     queryKey: ['actor-avatar', actor, failedUrl],
@@ -34,7 +34,7 @@ export function useLiveAvatar(avatar: string | undefined, actor: string | undefi
     if (!src) return;
     noteFailedAvatar(src);
     setLastFailure(previous => ({ actor: actor ?? '', url: src,
-      attempts: (previous?.actor === actor ? previous.attempts : 0) + 1 }));
+      attempts: (previous && previous.actor === actor ? previous.attempts : 0) + 1 }));
     setFailures(n => n + 1);
   } };
 }
