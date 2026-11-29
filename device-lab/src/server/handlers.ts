@@ -230,9 +230,6 @@ export const fedizen: Impl<typeof Fedizen> = {
     const p = find(d.statusId); return ok({ on: d.on, ...(p ? { count: seen(p).counts?.[d.kind === 'boost' ? 'boosts' : 'likes'] } : {}) });
   },
   searchFedizenPeople: (d: { q?: string }) => ({ people: (Object.keys(PEOPLE) as PersonKey[]).filter(k => `${PEOPLE[k].name} ${PEOPLE[k].acct}`.toLowerCase().includes((d?.q ?? '').toLowerCase().replace(/^@/, ''))).slice(0, 8).map(person) }),
-  replyOnFedizen: (d: { statusId: string; text: string; cw?: string; visibility?: FedizenPost['visibility'] }) => {
-    const r = post(d.text, { by: 'me', min: 0, replyTo: { statusId: d.statusId }, visibility: d.visibility ?? 'public', ...(d.cw ? { cw: d.cw } : {}) }); posted.unshift(r); return ok({ url: r.url });
-  },
   getFedizenCircles: () => ({ circles: circles.map(c => ({ id: c.id, title: c.title, ...(c.summary ? { summary: c.summary } : {}) })), canWrite: true, describable: true }),
   // Sample: Ana and Priya follow you back, so only they would get a circle post.
   getFedizenCircleMembers: (d: { id: string }) => {
@@ -287,7 +284,7 @@ export const fedizen: Impl<typeof Fedizen> = {
   },
   getFedizenComposeLimits: () => DEFAULT_LIMITS,
   uploadFedizenMedia: () => ({ ok: false as const, error: 'unavailable' as const }),
-  postOnFedizen: (d: { text: string; visibility?: FedizenPost['visibility']; cw?: string }) => { const p = post(d.text, { by: 'me', min: 0, visibility: d.visibility ?? 'public', ...(d.cw ? { cw: d.cw } : {}) }); posted.unshift(p); return ok({ url: p.url, id: p.id }); },
+  postOnFedizen: (d: { text: string; visibility?: FedizenPost['visibility']; cw?: string; inReplyToId?: string }) => { const p = post(d.text, { by: 'me', min: 0, visibility: d.visibility ?? 'public', ...(d.cw ? { cw: d.cw } : {}), ...(d.inReplyToId ? { replyTo: { statusId: d.inReplyToId } } : {}) }); posted.unshift(p); return ok({ url: p.url, id: p.id }); },
   // A sample circle post: kept in this page as a followers-only card; the sample circle 'reads' it at once.
   createCirclePostOnFedizen: (d: { text: string; cw?: string }) => { const p = post(d.text, { by: 'me', min: 0, visibility: 'private', ...(d.cw ? { cw: d.cw } : {}) }); posted.unshift(p); return ok({ url: p.url, id: p.id, shared: 'confirmed' as const }); },
   createPostOnFedizen: (d: { text: string; visibility?: FedizenPost['visibility']; cw?: string }) => { const p = post(d.text, { by: 'me', min: 0, visibility: d.visibility ?? 'public', ...(d.cw ? { cw: d.cw } : {}) }); posted.unshift(p); return ok({ url: p.url, id: p.id }); },

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { Block, Button, Icon, List, ListInput, ListItem, Popup, Page, Navbar, NavLeft, NavRight, Link, Sheet, Toggle, f7 } from 'framework7-react';
 import { GifPicker } from '@/components/social/GifPicker';
 import { MAX_ALT, MAX_CW, PICKER_ACCEPT, altReminderText } from '@/lib/compose-media';
@@ -7,8 +7,9 @@ import { MAX_POLL_OPTIONS, usePublish, type Audience } from '@/components/social
 import { QuotedPost } from '@/components/social/QuotedPost';
 import { HashtagSuggestions } from '@/components/social/HashtagSuggestions';
 import { MentionSuggestions } from '@/components/social/MentionSuggestions';
+import { ReplyContext } from '@/components/social/ReplyContext';
+import type { FedizenPost } from '@/lib/fedizen-feed';
 
-const composeField = () => document.querySelector<HTMLTextAreaElement>('.atlas-compose-text textarea');
 import { useComposeIntent } from '@/lib/compose-intent';
 
 const AUDIENCE_ICON: Record<Audience, { ios: string; md: string }> = {
@@ -24,16 +25,34 @@ const AUDIENCE_ICON: Record<Audience, { ios: string; md: string }> = {
  * content warning, up to 4 photos or one video with alt text, whether the media is sensitive, and who can see it.
  * Without a Fedizen connection that can post, it stays a private draft. See usePublish.
  */
-export function ComposeSheet({ opened, onClose }: { opened: boolean; onClose: () => void }) {
+export function ComposeSheet({ opened, onClose, replyTo, onClosed }: {
+  opened: boolean; onClose: () => void;
+  /** A reply: this copy of the composer answers this post (a post's Reply opens one), and takes no quote requests. */
+  replyTo?: FedizenPost | null;
+  /** After it has slid away. */
+  onClosed?: () => void;
+}) {
   const p = usePublish();
+  // Its own field, found within this sheet: the main composer and a reply can both be mounted.
+  const scope = `atlas-compose-${useId().replace(/[^A-Za-z0-9_-]/g, '')}`;
+  const composeField = () => document.querySelector<HTMLTextAreaElement>(`.${scope} .atlas-compose-text textarea`);
   // Boost → Quote on any post: the app opens this sheet; attach the post.
   const intent = useComposeIntent();
-  const lastIntent = useRef(0);
+  const lastIntent = useRef(intent?.n ?? 0);
   useEffect(() => {
-    if (!intent || intent.n === lastIntent.current) return;
+    if (replyTo !== undefined || !intent || intent.n === lastIntent.current) return;
     lastIntent.current = intent.n;
     p.setQuote(intent.quote);
   }, [intent]); // eslint-disable-line react-hooks/exhaustive-deps
+  // A reply starts with the author and the people the post mentions, its content warning and its audience.
+  const started = useRef<string | null>(null);
+  useEffect(() => {
+    if (!replyTo || started.current === replyTo.id) return;
+    started.current = replyTo.id;
+    p.startReply(replyTo);
+  }, [replyTo]); // eslint-disable-line react-hooks/exhaustive-deps
+  // Ready to type after the handles a reply starts with.
+  const focusText = () => { const el = composeField(); if (el && replyTo) { el.focus(); el.setSelectionRange(el.value.length, el.value.length); } };
   const pick = useRef<HTMLInputElement>(null);
   const [draft, setDraft] = useState('');
   const [gifOpen, setGifOpen] = useState(false);
@@ -48,8 +67,9 @@ export function ComposeSheet({ opened, onClose }: { opened: boolean; onClose: ()
   const prefs = useReading();
   const altFields = useRef(new Map<string, HTMLInputElement>());
   const post = async () => {
+    const reply = !!p.replyTo;
     const r = await p.send();
-    if (r) { f7.toast.create({ text: r.note ?? 'Posted', closeTimeout: r.note ? 5000 : 1500 }).open(); onClose(); }
+    if (r) { f7.toast.create({ text: r.note ?? (reply ? 'Reply posted' : 'Posted'), closeTimeout: r.note ? 5000 : 1500 }).open(); onClose(); }
   };
   // Alt text reminder (Settings → Posting), as Ivory asks: Add alt text goes back to the first undescribed one.
   const send = async () => {
@@ -64,25 +84,26 @@ export function ComposeSheet({ opened, onClose }: { opened: boolean; onClose: ()
       ],
     }).open();
   };
-  // A quote is for this time only: closing without posting drops it (the text stays as a draft).
-  const closed = () => { if (p.quote && !p.sending) p.setQuote(null); onClose(); };
-  return <Popup opened={opened} onPopupClosed={closed} swipeToClose="to-bottom" className="atlas-compose" push>
+  // A quote is for this time only: closing without posting drops it (the text stays as a draft). A reply is dropped too.
+  const closed = () => { if (p.quote && !p.sending) p.setQuote(null); if (replyTo && !p.sending) { p.reset(); started.current = null; } onClose(); onClosed?.(); };
+  return <Popup opened={opened} onPopupClosed={closed} onPopupOpened={focusText} swipeToClose="to-bottom" className={`atlas-compose ${scope}`} push>
     <Page>
-      <Navbar title={p.quote ? 'Quote post' : p.canPost ? 'New post' : 'Draft'}>
+      <Navbar title={p.replyTo ? 'Reply' : p.quote ? 'Quote post' : p.canPost ? 'New post' : 'Draft'}>
         <NavLeft><Link onClick={onClose}>Cancel</Link></NavLeft>
         <NavRight>{p.canPost
-          ? <Button fill small round disabled={!p.ready || over} onClick={() => void send()} className="atlas-compose-post">{p.sending ? 'Posting…' : 'Post'}</Button>
+          ? <Button fill small round disabled={!p.ready || over} onClick={() => void send()} className="atlas-compose-post">{p.sending ? 'Posting…' : p.replyTo ? 'Reply' : 'Post'}</Button>
           : <Link onClick={onClose}>Done</Link>}</NavRight>
       </Navbar>
       {!p.canPost ? <>
         <List strong inset><ListInput type="textarea" placeholder="What’s on your mind?" value={draft} onInput={(e: { target: HTMLTextAreaElement }) => setDraft(e.target.value)} resizable /></List>
         <Block><p style={{ margin: 0, fontSize: 13, opacity: 0.6 }}>{p.connected ? 'Reconnect Fedizen so Atlas can post for you.' : 'Connect Fedizen to post. Until then this is a private draft.'}</p></Block>
       </> : <>
+        {p.replyTo && <ReplyContext post={p.replyTo} phone />}
         {p.cwOn && <List strong inset className="atlas-compose-cw">
           <ListInput type="text" label="Content warning" placeholder="What it’s about" value={p.cw} maxlength={MAX_CW} onInput={(e: { target: HTMLInputElement }) => p.setCw(e.target.value)} clearButton />
         </List>}
         <List strong inset className="atlas-compose-text">
-          <ListInput type="textarea" placeholder={p.quote ? 'Add your thoughts' : 'What’s on your mind?'} value={p.text} onInput={(e: { target: HTMLTextAreaElement }) => p.setText(e.target.value)} resizable inputStyle={{ minHeight: 120 }} />
+          <ListInput type="textarea" placeholder={p.replyTo ? 'Write your reply' : p.quote ? 'Add your thoughts' : 'What’s on your mind?'} value={p.text} onInput={(e: { target: HTMLTextAreaElement }) => p.setText(e.target.value)} resizable inputStyle={{ minHeight: 120 }} />
         </List>
         <div className="atlas-compose-tags"><MentionSuggestions value={p.text} onChange={p.setText} input={composeField} /><HashtagSuggestions value={p.text} onChange={p.setText} input={composeField} /></div>
         {p.quote && <div className="atlas-compose-quote"><QuotedPost post={p.quote} onRemove={p.sending ? undefined : () => p.setQuote(null)} /></div>}
@@ -154,13 +175,14 @@ export function ComposeSheet({ opened, onClose }: { opened: boolean; onClose: ()
             </select>
           </ListItem>}
         </List>
-        <List strong inset>
+        {/* A reply goes through REST, which sets no quote policy: Fedizen's default applies. */}
+        {p.quoteLock !== 'reply' && <List strong inset>
           <ListItem link={p.quoteLock ? undefined : '#'} title="Quotes" after={p.quoteLock === 'sensitive' || p.quoteLock === 'poll' ? 'Fedizen’s default' : p.quotePolicies.find(q => q.id === quoteShown)?.short}
             footer={p.quoteLock === 'private' ? 'Followers, circle, saved-audience and mentions-only posts can’t be quoted' : p.quoteLock === 'poll' ? 'Quoting a poll follows your Fedizen default' : p.quoteLock === 'sensitive' ? 'Can’t be set while media is marked sensitive without a content warning' : undefined}
             onClick={p.quoteLock || p.sending ? undefined : chooseQuotes}>
             <Icon slot="media" ios="f7:quote_bubble" md="material:format_quote" />
           </ListItem>
-        </List>
+        </List>}
         <Block className="atlas-compose-foot">
           {p.notice && <p role="alert" className="atlas-compose-error">{p.notice}</p>}
           <span className={over ? 'atlas-compose-error' : ''}>{p.limits.maxChars - p.length} characters left</span>

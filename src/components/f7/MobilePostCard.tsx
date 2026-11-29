@@ -15,7 +15,8 @@ import { VideoPlayer } from '@/components/social/VideoPlayer';
 import { useSaveToggle } from '@/components/social/useFedizenLibrary';
 import { useReactions } from '@/components/social/usePostActions';
 import { ArticleCard, AuthorRows } from './ArticleAuthors';
-import { MobilePostActions, ReplySheet } from './PostActions';
+import { MobilePostActions } from './PostActions';
+import { ComposeSheet } from './ComposeSheet';
 import { Icon } from './F7Extras';
 import { MobileFilterGate } from './FilterGate';
 import { pushPage } from './navigation';
@@ -59,15 +60,17 @@ export function FollowedTagLine({ tags }: { tags: string[] }) {
 }
 
 
-/** Everything a feed of post cards shares: Save, Like and Boost state, and the reply sheet (render `sheet` once). */
+/** Everything a feed of post cards shares: Save, Like and Boost state, and the reply composer (render `sheet` once). */
 export function useMobilePostActions() {
   const save = useSaveToggle();
   const reactions = useReactions();
+  // A post's Reply opens a copy of the main composer for it (ComposeSheet with replyTo): everything a post can carry.
   const [replying, setReplying] = useState<FedizenPost | null>(null);
+  const [open, setOpen] = useState(false);
   return {
-    save, reactions, onReply: setReplying,
+    save, reactions, onReply: (p: FedizenPost) => { setReplying(p); setOpen(true); },
     error: save.error ?? reactions.error,
-    sheet: <ReplySheet post={replying} onClose={() => setReplying(null)} />,
+    sheet: replying && <ComposeSheet opened={open} replyTo={replying} onClose={() => setOpen(false)} onClosed={() => setReplying(null)} />,
   };
 }
 export type MobileActions = ReturnType<typeof useMobilePostActions>;
