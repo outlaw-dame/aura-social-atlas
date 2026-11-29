@@ -68,7 +68,7 @@ export class FedizenReadMetrics {
     if (this.start !== null && now - this.start >= FEDIZEN_READ_METRICS_WINDOW_MS) this.flush(now);
     if (this.start === null) this.start = now;
     const safe = safeRoute(redactedRoute);
-    const route = this.counters.has(safe) || this.counters.size < ROUTE_LIMIT ? safe : OVERFLOW;
+    const route = this.counters.has(safe) || this.counters.size < ROUTE_LIMIT - 1 ? safe : OVERFLOW;
     const counter = this.counters.get(route) ?? empty();
     const ms = Math.min(MAX_LATENCY_MS, Math.max(0, Math.round(elapsedMs)));
     counter.total++;
@@ -76,8 +76,8 @@ export class FedizenReadMetrics {
     if (status === 0 || status >= 500) counter.errors++;
     counter.totalMs += ms;
     counter.maxMs = Math.max(counter.maxMs, ms);
-    counter.histogram[HISTOGRAM_MS.findIndex(bound => ms <= bound) === -1
-      ? HISTOGRAM_MS.length : HISTOGRAM_MS.findIndex(bound => ms <= bound)]++;
+    const slot = HISTOGRAM_MS.findIndex(bound => ms <= bound);
+    counter.histogram[slot < 0 ? HISTOGRAM_MS.length : slot]++;
     this.counters.set(route, counter);
   }
 
@@ -100,7 +100,8 @@ export class FedizenReadMetrics {
     };
     this.counters.clear();
     this.start = null;
-    this.emit(report);
+    // Telemetry must never change whether an authorized application read succeeds.
+    try { this.emit(report); } catch { /* logging is best-effort */ }
     return report;
   }
 }
