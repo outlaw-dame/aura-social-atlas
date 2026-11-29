@@ -111,17 +111,23 @@ export const getActorAvatar = createServerFn({ method: 'GET' }).middleware([requ
   }).strict().parse(d))
   .handler(async ({ data }): Promise<{ avatar: string | null }> => {
     const { actorAvatars } = await import('./feed-enrich.server');
-    // Keep existing guarded ActivityPub fetch/caches as the first choice.
-    const found = await actorAvatars([data.actor], 1900).catch(() => new Map<string, string>());
+    // A browser-confirmed broken source is a reason to look up a replacement
+    // immediately. Start origin metadata in parallel with the existing actor
+    // cache, so neither slow public API nor a signed-fetch refusal is placed
+    // in series on the recovery path.
+    const fallback = data.failedUrl
+      ? import('./origin-avatar.server').then(m => m.originAccountAvatar(data.actor, data.failedUrl)).catch(() => null)
+      : null;
+    const found = await actorAvatars([data.actor], 1700).catch(() => new Map<string, string>());
     const icon = found.get(data.actor);
     if (icon && icon !== data.failedUrl) return { avatar: icon };
-    // Some Mastodon servers require a signed ActivityPub fetch, and their
-    // cached Fedizen image can be stale. An account's own origin REST API can
-    // provide a *verified* current avatar without borrowing the viewer's
-    // credentials or accepting an unverified handle/URL. Fail closed.
-    const { originAccountAvatar } = await import('./origin-avatar.server');
-    const replacement = await originAccountAvatar(data.actor, data.failedUrl ?? icon).catch(() => null);
-    return { avatar: replacement ?? (icon && icon !== data.failedUrl ? icon : null) };
+    // Mastodon and other Mastodon-API-compatible origins can provide a
+    // verified replacement even if their ActivityPub actor requires HTTP
+    // signatures. No viewer token, proxying or cross-origin substitution.
+    const replacement = await (fallback ??
+      import('./origin-avatar.server').then(m => m.originAccountAvatar(data.actor, icon))
+    ).catch(() => null);
+    return { avatar: replacement };
   });
 
 /**
