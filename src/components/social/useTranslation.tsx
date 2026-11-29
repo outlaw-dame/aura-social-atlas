@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { useServerFn } from '@tanstack/react-start';
 import { Languages } from 'lucide-react';
@@ -12,6 +12,7 @@ import { canTranslateOnDevice, detectLanguage, onDeviceStatus, translateOnDevice
 import { PROVIDERS } from '@/lib/intelligence/providers';
 import { useAtlasAuth } from './AuthState';
 import { useAiRunner, useIntelligence } from './useIntelligence';
+import { TranslationQueue, TranslationSessionCache } from '@/lib/translation/work-budget';
 
 /**
  * Translating a post where it's shown (PostContent on desktop, MobilePostContent on the phone): its language (the
@@ -20,11 +21,12 @@ import { useAiRunner, useIntelligence } from './useIntelligence';
  */
 
 type Done = { texts: string[]; mode: Mode; engine: Engine; detected?: string };
-/** Translations already made, this session: a post's id, edit, target and source. */
-const made = new Map<string, Done>();
-const detected = new Map<string, string | null>();
-/** One translation on the device at a time, as Phanpy queues them. */
-let deviceQueue: Promise<unknown> = Promise.resolve();
+/** Session-only, owner-and-source-scoped. Prevent infinite retention of private posts. */
+const made = new TranslationSessionCache<Done>(128, 250_000);
+const detected = new TranslationSessionCache<string | null>(160, 100_000);
+/** Cloud work is bounded across every card in a thread and preview; devices run one automatic job at a time. */
+const cloudQueue = new TranslationQueue(2, 12);
+const deviceQueue = new TranslationQueue(1, 12);
 
 export type PostTranslation = {
   /** Put on the post's element: language detection and automatic translation wait until it's on screen. */
@@ -80,6 +82,9 @@ function useTranslatable(item: Translatable) {
   const cloudReady = prefs.cloud === 'deepl' ? !!keys.data?.deepl : prefs.cloud === 'ai' ? runner.ready : false;
   const via = (e: Engine) => (e === 'device' ? 'on this device' : e === 'deepl' ? 'with DeepL' : `with ${ai?.active ? PROVIDERS[ai.active.provider].product : 'your AI provider'}`);
   const { id, like } = item;
+  // Include viewer, audience and original words: a private reply cannot be
+  // reused by another signed-in account or after an edit missing editedAt.
+  const identity = JSON.stringify([user?.id ?? null, id, item.version ?? null, item.detectText, like.visibility ?? null]);
 
   const [visible, setVisible] = useState(false);
   const observer = useRef<IntersectionObserver | null>(null);
@@ -91,20 +96,21 @@ function useTranslatable(item: Translatable) {
   }, []);
 
   // Its language: as its author set it, else detected here once it's on screen.
-  const [found, setFound] = useState<string | null | undefined>(() => item.language ?? detected.get(id));
+  const [found, setFound] = useState<string | null | undefined>(() => item.language ?? detected.get(identity));
+  useEffect(() => { setFound(item.language ?? detected.get(identity)); }, [identity, item.language]);
   useEffect(() => {
     if (item.language) { setFound(item.language); return; }
-    if (!prefs.enabled || !visible || detected.has(id)) { if (detected.has(id)) setFound(detected.get(id)); return; }
+    if (!prefs.enabled || !visible || detected.has(identity)) { if (detected.has(identity)) setFound(detected.get(identity)); return; }
     let live = true;
-    void detectLanguage(item.detectText).then(l => { detected.set(id, l); if (live) setFound(l); });
+    void detectLanguage(item.detectText).then(l => { if (live) { detected.set(identity, l); setFound(l); } }).catch(() => { if (live) setFound(null); });
     return () => { live = false; };
-  }, [id, item.language, item.detectText, visible, prefs.enabled]);
+  }, [identity, item.language, item.detectText, visible, prefs.enabled]);
 
   const target = targetOf(prefs);
   const [source, setSource] = useState<string | null>(null);
   const lang = source ?? found ?? null;
   const offered = offer(like, lang, prefs);
-  const cacheKey = `${id}|${item.version ?? ''}|${target}|${lang ?? ''}`;
+  const cacheKey = JSON.stringify([identity, target, lang ?? null]);
   // A translation belongs to one version, one target and one source: when any changes (an edit arrives, the target is
   // changed), it's no longer shown, and an answer still on its way for the old one is ignored.
   const [made1, setDone] = useState<(Done & { key: string }) | null>(null);
@@ -115,7 +121,17 @@ function useTranslatable(item: Translatable) {
   const [original, setOriginal] = useState(false);
   /** `waiting`: automatic translation needs a language download, which only a tap may start. */
   const [state, setState] = useState<{ busy?: boolean; problem?: string; download?: boolean; waiting?: 'auto' | 'asked' }>({});
-  useEffect(() => { setState(x => (x.busy ? x : {})); setOriginal(false); }, [cacheKey]);
+  useEffect(() => { setState({}); setOriginal(false); }, [cacheKey]);
+  // Every dispatch must retain the same owner, provider, consent and target.
+  // A stale completion must never launch a fallback request or paint a card.
+  const authorization = JSON.stringify([identity, target, prefs.enabled, prefs.autoCloud,
+    prefs.useDevice, prefs.cloud, cloudReady, runner.where, ai?.active?.provider, ai?.active?.model]);
+  const currentAuth = useRef(authorization);
+  useLayoutEffect(() => {
+    currentAuth.current = authorization;
+    return () => { if (currentAuth.current === authorization) currentAuth.current = ''; };
+  }, [authorization]);
+  useEffect(() => { setState({}); }, [authorization]);
   const device = canTranslateOnDevice();
 
   // A pair whose language pack isn't on this device yet: the button says the tap will download it.
