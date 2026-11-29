@@ -121,7 +121,10 @@ function useTranslatable(item: Translatable) {
   const [original, setOriginal] = useState(false);
   /** `waiting`: automatic translation needs a language download, which only a tap may start. */
   const [state, setState] = useState<{ busy?: boolean; problem?: string; download?: boolean; waiting?: 'auto' | 'asked' }>({});
-  useEffect(() => { setState({}); setOriginal(false); }, [cacheKey]);
+  // A manual source-language correction changes cacheKey before the queued
+  // translation resolves; retain its busy state. Changes to owner, provider,
+  // content or consent are separately reset through authorization below.
+  useEffect(() => { setState(x => (x.busy ? x : {})); setOriginal(false); }, [cacheKey]);
   // Every dispatch must retain the same owner, provider, consent and target.
   // A stale completion must never launch a fallback request or paint a card.
   const authorization = JSON.stringify([identity, target, prefs.enabled, prefs.autoCloud,
