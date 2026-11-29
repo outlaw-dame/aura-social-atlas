@@ -40,9 +40,12 @@ export type FedizenRouteMetric = {
   meanMs: number; maxMs: number; p50UpperMs: number | null;
   p95UpperMs: number | null; p99UpperMs: number | null;
 };
+export type LocalReadRefusal = 'cooldown' | 'capacity' | 'stale';
 export type FedizenReadReport = {
   windowMs: number; requests: number; rateLimited: number;
   errors: number; routes: FedizenRouteMetric[];
+  /** Caller-visible local refusals; never confused with real upstream 429s. */
+  localRefusals: Record<LocalReadRefusal, number>;
 };
 const empty = (): Counter => ({ total: 0, rateLimited: 0, errors: 0,
   totalMs: 0, maxMs: 0, histogram: new Array(HISTOGRAM_MS.length + 1).fill(0) });
@@ -60,6 +63,9 @@ export class FedizenReadMetrics {
   private start: number | null = null;
   private timer: ReturnType<typeof setTimeout> | null = null;
   private readonly counters = new Map<string, Counter>();
+  private localRefusals: Record<LocalReadRefusal, number> = {
+    cooldown: 0, capacity: 0, stale: 0,
+  };
   constructor(
     private readonly emit: (report: FedizenReadReport) => void = report =>
       console.info('Fedizen read metrics (aggregated, redacted)', report),
@@ -77,14 +83,25 @@ export class FedizenReadMetrics {
     (this.timer as unknown as { unref?: () => void }).unref?.();
   }
 
-  /** One call for each real outbound fetch, including failures and 429s. */
-  record(redactedRoute: string, status: number, elapsedMs: number, now = Date.now()): void {
-    if (!Number.isFinite(now) || !Number.isFinite(elapsedMs)) return;
+  private beginWindow(now: number): void {
     if (this.start !== null && now - this.start >= this.windowMs) this.flush(now);
     if (this.start === null) {
       this.start = now;
       this.scheduleFlush();
     }
+  }
+
+  /** Logical requests refused before dispatch or due to invalidated state. */
+  recordRefusal(kind: LocalReadRefusal, now = Date.now()): void {
+    if (!Number.isFinite(now)) return;
+    this.beginWindow(now);
+    this.localRefusals[kind]++;
+  }
+
+  /** One call for each real outbound fetch, including failures and 429s. */
+  record(redactedRoute: string, status: number, elapsedMs: number, now = Date.now()): void {
+    if (!Number.isFinite(now) || !Number.isFinite(elapsedMs)) return;
+    this.beginWindow(now);
     const safe = safeRoute(redactedRoute);
     const route = this.counters.has(safe) || this.counters.size < ROUTE_LIMIT - 1 ? safe : OVERFLOW;
     const counter = this.counters.get(route) ?? empty();
@@ -103,7 +120,9 @@ export class FedizenReadMetrics {
   flush(now = Date.now()): FedizenReadReport | null {
     if (this.timer) clearTimeout(this.timer);
     this.timer = null;
-    if (this.start === null || this.counters.size === 0) return null;
+    if (this.start === null || (
+      this.counters.size === 0 && !Object.values(this.localRefusals).some(Boolean)
+    )) return null;
     const routes = Array.from(this.counters, ([route, c]): FedizenRouteMetric => ({
       route, requests: c.total, rateLimited: c.rateLimited, errors: c.errors,
       meanMs: Math.round(c.totalMs / c.total), maxMs: c.maxMs,
@@ -117,8 +136,10 @@ export class FedizenReadMetrics {
       rateLimited: routes.reduce((n, r) => n + r.rateLimited, 0),
       errors: routes.reduce((n, r) => n + r.errors, 0),
       routes,
+      localRefusals: { ...this.localRefusals },
     };
     this.counters.clear();
+    this.localRefusals = { cooldown: 0, capacity: 0, stale: 0 };
     this.start = null;
     // Telemetry must never change whether an authorized application read succeeds.
     try { this.emit(report); } catch { /* logging is best-effort */ }
