@@ -20,7 +20,8 @@ export const RELATION_MS = 3 * 60_000;
 const MAX_ENTRIES = 20_000;
 
 type Rel = { blocking?: boolean | null; muting?: boolean | null; domain_blocking?: boolean | null };
-const lists = new Map<string, { at: number; value: Promise<SpotlightModeration | null> }>();
+type ModerationEntry = { at: number; value: Promise<SpotlightModeration | null>; result?: SpotlightModeration | null };
+const lists = new Map<string, ModerationEntry>();
 const authors = new Map<string, { at: number; id?: string; unknown: boolean }>();
 const relations = new Map<string, { at: number; rel: Rel }>();
 const key = (scope: string, k: string) => `${scope} ${k}`;
@@ -45,14 +46,20 @@ function trim<V>(m: Map<string, V>) { while (m.size > MAX_ENTRIES) m.delete(m.ke
 export function cachedModeration(scope: string, read: () => Promise<SpotlightModeration | null>, now = Date.now()): Promise<SpotlightModeration | null> {
   const hit = lists.get(scope);
   if (hit && now - hit.at < MODERATION_MS) return hit.value;
-  const entry: { at: number; value: Promise<SpotlightModeration | null> } = {
+  const entry: ModerationEntry = {
     at: now,
     value: Promise.resolve(null),
   };
   // Defer read() to a microtask so entry is registered before it can settle.
   // Errors and superseded reads always fail closed.
-  entry.value = Promise.resolve().then(read).then(
-    result => lists.get(scope) === entry ? result : null,
+  entry.value = Promise.resolve().then(() =>
+    lists.get(scope) === entry ? read() : null,
+  ).then(
+    result => {
+      if (lists.get(scope) !== entry) return null;
+      entry.result = result;
+      return result;
+    },
     () => null,
   );
   lists.set(scope, entry);
@@ -61,6 +68,18 @@ export function cachedModeration(scope: string, read: () => Promise<SpotlightMod
   });
   trim(lists);
   return entry.value;
+}
+
+/**
+ * For an asynchronous response that already obtained complete moderation,
+ * verify it is STILL the current snapshot immediately before returning
+ * personalized content. A block or disconnect can occur after the read
+ * completed but while later profile/relationship/author requests were pending.
+ */
+export function isCurrentModeration(scope: string, snapshot: SpotlightModeration | null): boolean {
+  if (!snapshot) return false;
+  const entry = lists.get(scope);
+  return !!entry && entry.result === snapshot;
 }
 
 /** A reply author as Fedizen knows them, if looked up lately: its id, or `unknown` (Fedizen answered 404). */
