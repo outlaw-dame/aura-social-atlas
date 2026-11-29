@@ -1,5 +1,9 @@
 import { z } from 'zod';
-import { podcastVoices, videoVoices, voices as writerVoices, type Voice, type VoiceCategory } from './voices';
+import { ghostVoices, podcastVoices, videoVoices, voices as writerVoices, type Voice, type VoiceCategory } from './voices';
+import {
+  MISSKEY_PROVIDERS, MASTODON_DIRECTORIES,
+  loopsDirectoryVoices, misskeyDirectoryVoices, mastodonDirectoryVoices,
+} from './voice-directory-sources';
 
 /**
  * Voices to know beyond the curated writers:
@@ -20,14 +24,43 @@ const FEDIDB = 'https://api.fedidb.org/v1';
 const CASTOPOD_INDEX = 'https://index.castopod.org/podcastindex.json';
 const INKWELL = 'https://api.inkwell.social';
 
-async function getJson(url: string, maxBytes: number, timeoutMs = 8000): Promise<unknown> {
-  const res = await fetch(url, { headers: { accept: 'application/json', 'user-agent': 'Atlas/1.0 (Voices to know)' }, redirect: 'manual', signal: AbortSignal.timeout(timeoutMs) });
-  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+async function getJson(
+  url: string, maxBytes: number, timeoutMs = 8000,
+  body?: Record<string, unknown>,
+): Promise<unknown> {
+  // Only fixed, source-owned public directory endpoints reach this helper.
+  // Never pass Atlas/Fedizen OAuth credentials or viewer account state.
+  const res = await fetch(url, {
+    method: body ? 'POST' : 'GET',
+    headers: { accept: 'application/json', 'user-agent': 'Atlas/1.0 (Voices to know)',
+      ...(body ? { 'content-type': 'application/json' } : {}) },
+    ...(body ? { body: JSON.stringify(body) } : {}),
+    credentials: 'omit', redirect: 'manual', signal: AbortSignal.timeout(timeoutMs),
+  });
+  if (!res.ok || res.status >= 300) throw new Error(`HTTP ${res.status}`);
+  if (!/^application\/(?:json|[^;\s]+\+json)(?:;|\s|$)/i.test(res.headers.get('content-type') ?? '')) throw new Error('not JSON');
   const len = Number(res.headers.get('content-length') ?? 0);
-  if (len > maxBytes) throw new Error('too large');
-  const text = await res.text();
-  if (text.length > maxBytes) throw new Error('too large');
-  return JSON.parse(text);
+  if (!Number.isFinite(len) || len > maxBytes) throw new Error('too large');
+  if (!res.body) throw new Error('missing body');
+  const reader = res.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      size += value.byteLength;
+      if (size > maxBytes) throw new Error('too large');
+      chunks.push(value);
+    }
+  } catch (err) {
+    await reader.cancel().catch(() => undefined);
+    throw err;
+  } finally { reader.releaseLock(); }
+  const bytes = new Uint8Array(size);
+  let offset = 0;
+  for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.byteLength; }
+  return JSON.parse(new TextDecoder().decode(bytes));
 }
 
 const https = z.string().url().max(2048).refine(u => u.startsWith('https://'));
