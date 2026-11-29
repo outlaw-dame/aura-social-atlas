@@ -113,10 +113,43 @@ describe('Native Home cursor and account-scoped pagination', () => {
     expect(result?.posts[0]?.boostedBy).toBe('Friend');
   });
 
-  test('matches an unhydrated native statusRef with its later REST status ID', () => {
-    const first = { ...native, posts: [{ ...native.posts[0], id: 'activity-1', statusRef: 'original-status' }] };
-    const second = { ...native, posts: [{ ...native.posts[0], id: 'activity-2', statusId: 'original-status' }], homeEndCursor: 'next' };
-    expect(mergeNativeBonfirePages(rest, [first, second])?.posts.map(p => p.id)).toEqual(['activity-1']);
+  test('upgrades an unhydrated original to later REST details without moving its Activity ID or boost', () => {
+    const first = { ...native, posts: [{
+      ...native.posts[0], id: 'boost-activity', statusRef: 'original-status',
+      boostedBy: 'Friend', booster: { name: 'Friend', acct: 'friend@fedizen.net' },
+      paragraphs: ['GraphQL-only preview'],
+    }] };
+    const second = { ...native, posts: [{
+      ...native.posts[0], id: 'create-activity', statusId: 'original-status',
+      paragraphs: ['Full hydrated REST content'], liked: true,
+      counts: { replies: 8, boosts: 2, likes: 10 },
+    }], homeEndCursor: 'next' };
+    const result = mergeNativeBonfirePages(rest, [first, second]);
+    expect(result?.posts).toHaveLength(1);
+    expect(result?.posts[0]).toMatchObject({
+      id: 'boost-activity',
+      statusId: 'original-status',
+      boostedBy: 'Friend',
+      booster: { name: 'Friend', acct: 'friend@fedizen.net' },
+      paragraphs: ['Full hydrated REST content'],
+      liked: true,
+      counts: { replies: 8, boosts: 2, likes: 10 },
+    });
+    expect(result?.posts[0]?.statusRef).toBeUndefined();
+  });
+
+  test('preserves earlier fully hydrated representation when later duplicate is partial', () => {
+    const first = { ...native, posts: [{
+      ...native.posts[0], id: 'first-activity', statusId: 'same-status', paragraphs: ['Hydrated content'], liked: true,
+    }] };
+    const second = { ...native, posts: [{
+      ...native.posts[0], id: 'later-activity', statusRef: 'same-status', paragraphs: [],
+    }] };
+    const result = mergeNativeBonfirePages(rest, [first, second]);
+    expect(result?.posts).toHaveLength(1);
+    expect(result?.posts[0]?.id).toBe('first-activity');
+    expect(result?.posts[0]?.paragraphs).toEqual(['Hydrated content']);
+    expect(result?.posts[0]?.liked).toBe(true);
   });
 
   test('different posts sharing a link URL remain separate native activities', () => {
