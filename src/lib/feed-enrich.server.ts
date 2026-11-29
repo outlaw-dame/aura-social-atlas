@@ -80,12 +80,13 @@ export async function withActorAvatars(notices: FedizenNotice[], budgetMs = 1200
  * a time budget: one that isn't back in time shows its initial now and its picture on the next load.
  */
 const avatarCache = new Map<string, { at: number; url: string | null }>();
+const AVATAR_MISS_MS = 5 * 60_000; // An unreachable actor is not proof of a missing icon.
 export async function actorAvatars(actors: string[], budgetMs: number): Promise<Map<string, string>> {
   const out = new Map<string, string>();
   const todo: string[] = [];
   for (const a of [...new Set(actors)].slice(0, 24)) {
     const hit = avatarCache.get(a);
-    if (hit && Date.now() - hit.at < (hit.url ? 6 * 3600_000 : 3600_000)) { if (hit.url) out.set(a, hit.url); } else todo.push(a);
+    if (hit && Date.now() - hit.at < (hit.url ? 6 * 3600_000 : AVATAR_MISS_MS)) { if (hit.url) out.set(a, hit.url); } else todo.push(a);
   }
   if (!todo.length) return out;
   // Kept in Supabase from before the server last slept (lookup-cache.server.ts)?
@@ -99,15 +100,13 @@ export async function actorAvatars(actors: string[], budgetMs: number): Promise<
   const unknown = todo.filter(a => !kept.has(a));
   if (!unknown.length) return out;
   const { fetchActor } = await import('./article-author.server');
-  const { isPublicHttpsUrl } = await import('./article-author');
+  const { activityPubImageUrl } = await import('./article-author');
   const work = Promise.all(unknown.map(async a => {
     const actor = await fetchActor(a).catch(() => null);
-    const icon = actor ? [actor.icon].flat()[0] : undefined;
-    const raw = typeof icon === 'string' ? icon : icon && typeof icon === 'object' ? (icon as { url?: unknown }).url : undefined;
-    const url = typeof raw === 'string' && isPublicHttpsUrl(raw) && raw.length <= 2048 ? raw : null;
+    const url = actor ? activityPubImageUrl(actor.icon) ?? null : null;
     if (avatarCache.size >= 1000) avatarCache.delete(avatarCache.keys().next().value as string);
     avatarCache.set(a, { at: Date.now(), url });
-    writeLookup('avatar', a, { url }, url ? 6 * 3600_000 : 3600_000);
+    writeLookup('avatar', a, { url }, url ? 6 * 3600_000 : AVATAR_MISS_MS);
     if (url) out.set(a, url);
   }));
   await Promise.race([work, new Promise(r => setTimeout(r, budgetMs))]);
