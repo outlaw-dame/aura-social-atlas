@@ -32,7 +32,7 @@ let calls: { url: string; init?: RequestInit }[];
 let tokenReply: () => Promise<Record<string, unknown>>;
 let signing: CryptoKeyPair;
 let pub: JsonWebKey;
-const realFetch = checkDeps.fetch, realDb = checkDeps.db, realMint = checkDeps.mintSession, realOidcFetch = oidcDeps.fetch;
+const realFetch = checkDeps.fetch, realDb = checkDeps.db, realMint = checkDeps.mintSession, realHome = checkDeps.readHome, realOidcFetch = oidcDeps.fetch;
 
 beforeEach(async () => {
   tables = { fedizen_oauth_apps: [], fedizen_oauth_states: [], fedizen_connections: [{ user_id: 'u1', account_handle: 'ann@fedizen.net' }] };
@@ -43,19 +43,19 @@ beforeEach(async () => {
   oidcDeps.fetch = async () => new Response(JSON.stringify({ keys: [pub] }));
   checkDeps.db = (async () => ({ from })) as unknown as typeof checkDeps.db;
   checkDeps.mintSession = async () => true;
+  checkDeps.readHome = async token => token === SECRET_ACCESS;
   tokenReply = async () => ({});
   checkDeps.fetch = async (url: string, init?: RequestInit) => {
     calls.push({ url, init });
     if (url.endsWith('/api/v1/apps')) return new Response(JSON.stringify({ client_id: 'cid', client_secret: CLIENT_SECRET }));
     if (url.endsWith('/openid/token')) return new Response(JSON.stringify(await tokenReply()));
     if (url.endsWith('/api/v1/accounts/verify_credentials')) return new Response(JSON.stringify({ id: 'acct-1', username: 'ann', acct: 'ann' }));
-    if (url.includes('/api/v1/timelines/home')) return new Response('[]');
     if (url.endsWith('/api/graphql')) return new Response(JSON.stringify({ data: { me: { accountId: 'acct-1' } } }));
     if (url.endsWith('/oauth/revoke')) return new Response('{}');
     return new Response(null, { status: 404 });
   };
 });
-afterEach(() => { checkDeps.fetch = realFetch; checkDeps.db = realDb; checkDeps.mintSession = realMint; oidcDeps.fetch = realOidcFetch; });
+afterEach(() => { checkDeps.readHome = realHome; checkDeps.fetch = realFetch; checkDeps.db = realDb; checkDeps.mintSession = realMint; oidcDeps.fetch = realOidcFetch; });
 
 async function idToken(claims: Record<string, unknown>) {
   const data = `${part({ alg: 'ES256', kid: 'k1' })}.${part(claims)}`;
@@ -124,6 +124,16 @@ describe('Single-step sign-in check', () => {
     expect(out.ok && out.answers.sameAccountByUsername).toBeNull();
     expect(out.ok && out.answers.sessionMinted).toBeNull();
     expect(out.ok && out.answers.revoked).toBe(true);
+  });
+
+  test("Home counts only when Atlas's own schema-checked read accepts it", async () => {
+    checkDeps.readHome = async () => false;
+    const r = await startSigninCheck('u1', REDIRECT);
+    const state = new URL(r.url!).searchParams.get('state')!;
+    tokenReply = async () => ({ access_token: SECRET_ACCESS });
+    const out = await finishSigninCheck('u1', null, 'c', state);
+    expect(out.ok && out.answers.restHome).toBe(false);
+    expect(out.ok && out.answers.restVerifyCredentials).toBe(true);
   });
 
   test('when /api/v1/apps refuses, RFC 7591 registration is tried', async () => {

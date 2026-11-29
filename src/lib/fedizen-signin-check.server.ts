@@ -20,6 +20,12 @@ export type Registration = 'stored' | 'mastodon-apps' | 'dynamic-registration';
 export const checkDeps = {
   db: async () => (await import('@/integrations/supabase/client.server')).supabaseAdmin,
   fetch: (u: string, i?: RequestInit) => fetch(u, i),
+  /** Home through Atlas's own allowlisted, schema-checked read, so "works" means what the feed itself would accept. */
+  readHome: async (token: string): Promise<boolean> => {
+    const { fedizenGet } = await import('./fedizen.server');
+    const r = await fedizenGet(token, '/api/v1/timelines/home?limit=20');
+    return r.status === 200 && !r.failure && !r.issues?.length;
+  },
   /** Mints and at once signs out one Supabase session for this account (question 6). */
   mintSession: async (email: string): Promise<boolean> => {
     const db = await checkDeps.db();
@@ -162,9 +168,9 @@ export async function finishSigninCheck(
   if (access) {
     const bearer = { authorization: `Bearer ${access}`, accept: 'application/json', 'user-agent': FEDIZEN_USER_AGENT };
     const get = (path: string) => checkDeps.fetch(`${FEDIZEN}${path}`, { headers: bearer, redirect: 'manual', cache: 'no-store', signal: AbortSignal.timeout(10_000) }).catch(() => null);
-    const [me, home, gql] = await Promise.all([
+    const [me, homeOk, gql] = await Promise.all([
       get('/api/v1/accounts/verify_credentials'),
-      get('/api/v1/timelines/home?limit=1'),
+      checkDeps.readHome(access).catch(() => false),
       checkDeps.fetch(`${FEDIZEN}/api/graphql`, {
         method: 'POST', redirect: 'manual', cache: 'no-store', signal: AbortSignal.timeout(10_000),
         headers: { ...bearer, 'content-type': 'application/json' }, body: JSON.stringify({ query: 'query AtlasSigninCheck { me { accountId } }' }),
@@ -172,8 +178,7 @@ export async function finishSigninCheck(
     ]);
     const account = me?.ok ? await json(me, 65_536) : null;
     answers.restVerifyCredentials = !!account && typeof account.id === 'string';
-    answers.restHome = !!home?.ok;
-    await home?.body?.cancel().catch(() => undefined);
+    answers.restHome = homeOk;
     const g = gql?.ok ? await json(gql) : null;
     const meData = g && typeof g.data === 'object' && g.data ? (g.data as { me?: { accountId?: unknown } }).me : null;
     answers.graphqlMe = typeof meData?.accountId === 'string' && !!meData.accountId;
