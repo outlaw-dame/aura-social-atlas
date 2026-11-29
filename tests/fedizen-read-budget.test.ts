@@ -42,6 +42,23 @@ describe('Fedizen REST admission control (no real upstream requests)', () => {
     expect(await b).toBe('second');
   });
 
+  test('strict moderation may take its reserved slot even when ordinary waiting queue is full', async () => {
+    const gate = new FedizenReadBudget({ ...limits, ordinary: 1, maxWaiting: 1 });
+    const ordinary = deferred<string>();
+    const moderation = deferred<string>();
+    const first = gate.schedule('a', 'ordinary', () => ordinary.promise, () => 'refused', () => true);
+    const waiting = gate.schedule('b', 'ordinary', async () => 'queued-read', () => 'refused', () => true);
+    // Existing queue is already at its cap. A moderation request must
+    // still use its reserved capacity rather than fail closed unnecessarily.
+    const mod = gate.schedule('c', 'moderation', () => moderation.promise, () => 'refused', () => true);
+    expect(gate.snapshot).toEqual({ ordinary: 1, moderation: 1, waiting: 1, accounts: 2 });
+    moderation.resolve('complete-moderation');
+    expect(await mod).toBe('complete-moderation');
+    ordinary.resolve('read');
+    expect(await first).toBe('read');
+    expect(await waiting).toBe('queued-read');
+  });
+
   test('an upstream 429 observed while queued prevents any subsequent send', async () => {
     const gate = new FedizenReadBudget({ ...limits, ordinary: 1 });
     const hold = deferred<string>();
