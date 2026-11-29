@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 import {
   MISSKEY_PROVIDERS, MASTODON_DIRECTORIES,
-  misskeyDirectoryVoices, loopsDirectoryVoices, mastodonDirectoryVoices,
+  misskeyDirectoryVoices, loopsDirectoryVoices, mastodonDirectoryVoices, pixelfedDirectoryVoices,
 } from '../src/lib/voice-directory-sources';
 import { ghostVoices, voicesPage, VOICES_PER_PAGE } from '../src/lib/voices';
 import { parseHandle } from '../src/lib/article-author';
@@ -69,6 +69,26 @@ describe('directory-listed creator sources, strictly public', () => {
     expect(mastodonDirectoryVoices(records, dir)[0]).toMatchObject({ category: 'popular',
       followers: 210, network: 'Mastodon' });
     expect(MASTODON_DIRECTORIES.map(x => x.host)).toContain('wandering.shop');
+  });
+
+  test('Pixelfed tokenless public directory selects active photo artists with validated own-origin URLs', () => {
+    const base = { id: 2, username: 'artist', name: 'Artist',
+      url: 'https://pixelfed.social/artist', avatar: 'https://pixelfed.social/media/artist.jpg',
+      followers_count: 530, statuses_count: 54, bio: 'Photographer and visual artist documenting street scenes.' };
+    const result = pixelfedDirectoryVoices({ data: [
+      base,
+      { ...base, username: 'writer', url: 'https://evil.example/writer' },
+      { ...base, username: 'few', url: 'https://pixelfed.social/few', followers_count: 2 },
+      { ...base, username: 'inactive', url: 'https://pixelfed.social/inactive', statuses_count: 0 },
+      { ...base, username: 'no-bio', url: 'https://pixelfed.social/no-bio', bio: '' },
+      { ...base, username: 'sneaky', url: 'https://pixelfed.social/other' },
+      { ...base, username: 'badimage', url: 'https://pixelfed.social/badimage', avatar: 'http://127.0.0.1/image.png' },
+    ] });
+    expect(result.map(v => v.handle)).toEqual(['@artist@pixelfed.social', '@badimage@pixelfed.social']);
+    expect(result[0]).toMatchObject({ category: 'popular', network: 'Pixelfed', followers: 530 });
+    expect(result[1].avatar).toBeUndefined();
+    expect(pixelfedDirectoryVoices([])).toEqual([]);
+    expect(pixelfedDirectoryVoices({ data: {} })).toEqual([]);
   });
 
   test('Ghost candidates are documented ActivityPub handles from its public Social Web directory', () => {
