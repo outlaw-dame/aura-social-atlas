@@ -104,11 +104,24 @@ export const getFediCircles = createServerFn({ method: 'GET' }).middleware([requ
  * server (feed-enrich.server actorAvatars); null when the actor gives none.
  */
 export const getActorAvatar = createServerFn({ method: 'GET' }).middleware([requireSupabaseAuth])
-  .inputValidator(d => z.object({ actor: actorInput }).strict().parse(d))
+  .inputValidator(d => z.object({
+    actor: actorInput,
+    /** Only the URL that the browser actually failed to render. */
+    failedUrl: z.string().url().max(2048).startsWith('https://').optional(),
+  }).strict().parse(d))
   .handler(async ({ data }): Promise<{ avatar: string | null }> => {
     const { actorAvatars } = await import('./feed-enrich.server');
-    const found = await actorAvatars([data.actor], 4000).catch(() => new Map<string, string>());
-    return { avatar: found.get(data.actor) ?? null };
+    // Keep existing guarded ActivityPub fetch/caches as the first choice.
+    const found = await actorAvatars([data.actor], 1900).catch(() => new Map<string, string>());
+    const icon = found.get(data.actor);
+    if (icon && icon !== data.failedUrl) return { avatar: icon };
+    // Some Mastodon servers require a signed ActivityPub fetch, and their
+    // cached Fedizen image can be stale. An account's own origin REST API can
+    // provide a *verified* current avatar without borrowing the viewer's
+    // credentials or accepting an unverified handle/URL. Fail closed.
+    const { originAccountAvatar } = await import('./origin-avatar.server');
+    const replacement = await originAccountAvatar(data.actor, data.failedUrl ?? icon).catch(() => null);
+    return { avatar: replacement ?? (icon && icon !== data.failedUrl ? icon : null) };
   });
 
 /**
