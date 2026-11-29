@@ -32,7 +32,7 @@ export function FedizenFeed() {
   const restSource = !!f.data?.connected && !f.data.error && selectBonfireHome(f.data, f.native).source !== 'native';
   const tl = useHomeTimeline(f.data, restSource, list, f.updatedAt);
   // Opens where the reader left Home, on this device or another (Fedizen's marker); keeps where they are.
-  useReadingPosition(f.userId, 'home', tl.posts, list, restSource, { has: tl.hasOlder, load: tl.loadOlder });
+  useReadingPosition(f.userId, 'home', tl.posts, list, restSource, { has: tl.hasOlder, loading: tl.loadingOlder, load: tl.loadOlder });
   const nativeSource = !!f.data?.connected && !f.data.error && selectBonfireHome(f.data, f.native).source === 'native';
   const nativeEnd = useLoadMoreSentinel(nativeSource && !!f.hasMoreNative && !f.moreNativeError, f.loadMoreNative);
   const nativeNew = useNativeNewPosts(nativeSource, nativeSource ? f.native?.posts ?? [] : [], f.refreshNative, list);

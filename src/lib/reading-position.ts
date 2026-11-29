@@ -47,13 +47,12 @@ export function whereToOpen(local: ReadingPosition | null, marker: { id: string 
 }
 
 /**
- * What to do to bring the post into view: it's loaded (scroll to it), or older than everything loaded and there are
- * older pages (load one more), or it's gone (give up: deleted, filtered, or too far back).
+ * What to do to bring the post into view: it's loaded (scroll to it), or there are older pages left to look in (load
+ * one more), or it's gone (give up: deleted, filtered, or more than `maxLoads` pages back). Dates don't decide it: a
+ * boost carries the date of the post it boosts, so Home isn't in date order.
  */
-export function findStep(ids: string[], target: { id: string; date?: string }, oldestLoaded: string | undefined, canLoadOlder: boolean, loadsSoFar: number, maxLoads = 4): 'scroll' | 'load' | 'stop' {
+export function findStep(ids: string[], target: { id: string }, canLoadOlder: boolean, loadsSoFar: number, maxLoads = 4): 'scroll' | 'load' | 'stop' {
   if (ids.includes(target.id)) return 'scroll';
   if (!canLoadOlder || loadsSoFar >= maxLoads) return 'stop';
-  // Without dates, one more page is worth a try; with them, only when the post is older than what's loaded.
-  if (target.date && oldestLoaded && Date.parse(target.date) > Date.parse(oldestLoaded)) return 'stop';
   return 'load';
 }

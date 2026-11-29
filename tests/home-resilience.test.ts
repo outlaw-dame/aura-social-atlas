@@ -29,12 +29,17 @@ describe('where the reader left Home', () => {
     expect(whereToOpen(null, { id: 'b', at: now - POSITION_MAX_AGE - 1 }, now)).toBeNull();
     expect(whereToOpen(null, { id: null, at: null }, now)).toBeNull();
   });
-  test('finds the post: scroll to it, load older pages (four at most), or stop', () => {
-    expect(findStep(['a', 'b'], { id: 'b' }, undefined, true, 0)).toBe('scroll');
-    expect(findStep(['a', 'b'], { id: 'z', date: '2026-11-01T00:00:00Z' }, '2026-11-20T00:00:00Z', true, 0)).toBe('load');
-    expect(findStep(['a', 'b'], { id: 'z', date: '2026-11-25T00:00:00Z' }, '2026-11-20T00:00:00Z', true, 0)).toBe('stop');
-    expect(findStep(['a'], { id: 'z' }, undefined, true, 4)).toBe('stop');
-    expect(findStep(['a'], { id: 'z' }, undefined, false, 0)).toBe('stop');
+  test('finds the post: scroll to it, load older pages (four at most), or stop; never by date (boosts break date order)', () => {
+    expect(findStep(['a', 'b'], { id: 'b' }, true, 0)).toBe('scroll');
+    expect(findStep(['a', 'b'], { id: 'z' }, true, 0)).toBe('load');
+    expect(findStep(['a'], { id: 'z' }, true, 4)).toBe('stop');
+    expect(findStep(['a'], { id: 'z' }, false, 0)).toBe('stop');
+  });
+  test('a page asked for counts once it arrives; movement only counts in Home, on screen', () => {
+    const src = readFileSync('src/components/social/useReadingPosition.ts', 'utf8');
+    expect(src).toContain('if (askedAt.current !== null && ps.length <= askedAt.current) {');
+    expect(src).toContain('if (!root || !root.getClientRects().length) return;');
+    expect(src).toContain('else if (box && !(e.target instanceof Node && box.contains(e.target))) return;');
   });
   test('Home cards carry their post id, and both Homes keep and restore the place', () => {
     expect(readFileSync('src/components/social/FedizenFeed.tsx', 'utf8')).toContain('data-post-id={p.id}><FeedPostCard');

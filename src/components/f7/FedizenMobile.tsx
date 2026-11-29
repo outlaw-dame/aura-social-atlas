@@ -84,7 +84,7 @@ export function MobileFedizenFeed() {
   const live = !!f.data?.connected && !f.data.error;
   const tl = useHomeTimeline(f.data, live, list, f.updatedAt);
   // Opens where the reader left Home, on this device or another (Fedizen's marker); keeps where they are.
-  useReadingPosition(f.userId, 'home', tl.posts, list, live, { has: tl.hasOlder, load: tl.loadOlder });
+  useReadingPosition(f.userId, 'home', tl.posts, list, live, { has: tl.hasOlder, loading: tl.loadingOlder, load: tl.loadOlder });
   return <>
     <BlockTitle>Your Fedizen feed</BlockTitle>
     {actions.error && <Block strong inset><p role="alert" style={{ margin: 0 }}>{actions.error}</p></Block>}

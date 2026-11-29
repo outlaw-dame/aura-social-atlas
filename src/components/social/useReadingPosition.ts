@@ -23,10 +23,12 @@ const MARKER_AFTER_MS = 60_000;
  * Where they are is kept on this device as they scroll, and on Fedizen a minute after they stop and when the page is
  * hidden. Posts are found by `data-post-id` inside `list`.
  */
-export function useReadingPosition(uid: string | undefined, feed: 'home', posts: Post[], list: RefObject<HTMLElement | null>, enabled: boolean, older: { has: boolean; load: () => unknown }) {
+export function useReadingPosition(uid: string | undefined, feed: 'home', posts: Post[], list: RefObject<HTMLElement | null>, enabled: boolean, older: { has: boolean; loading: boolean; load: () => unknown }) {
   const getMarker = useServerFn(getHomeMarker), setMarker = useServerFn(setHomeMarker);
   const target = useRef<{ id: string; offset: number; date?: string } | null | undefined>(undefined);
   const restored = useRef(false), moved = useRef(false), loads = useRef(0);
+  /** How many posts there were when an older page was asked for: the next is asked for only once it has arrived. */
+  const askedAt = useRef<number | null>(null);
   const sent = useRef<string | null>(null), latest = useRef<string | null>(null);
   const state = useRef({ posts, older }); state.current = { posts, older };
 
@@ -40,7 +42,7 @@ export function useReadingPosition(uid: string | undefined, feed: 'home', posts:
       if (!alive || moved.current || !m || m.error) return;
       sent.current = m.lastRead;
       const next = whereToOpen(local, { id: m.lastRead, at: m.updatedAt });
-      if (next && next.id !== target.current?.id) { target.current = next; restored.current = false; loads.current = 0; tryRestore(); }
+      if (next && next.id !== target.current?.id) { target.current = next; restored.current = false; loads.current = 0; askedAt.current = null; tryRestore(); }
     }).catch(() => {});
     return () => { alive = false; };
     // tryRestore reads refs only.
@@ -57,8 +59,18 @@ export function useReadingPosition(uid: string | undefined, feed: 'home', posts:
     if (!ps.length) return;
     // The post was at the very top: nothing to do (new posts slide in there).
     if (ps[0]!.id === t.id && t.offset >= -8) { restored.current = true; return; }
-    const step = findStep(ps.map(p => p.id), t, ps[ps.length - 1]?.date, o.has, loads.current);
-    if (step === 'load') { loads.current++; void o.load(); return; }
+    const step = findStep(ps.map(p => p.id), t, o.has, loads.current);
+    if (step === 'load') {
+      // A page asked for is still on its way: wait for it, so renders meanwhile don't use up the four.
+      if (askedAt.current !== null && ps.length <= askedAt.current) {
+        if (o.loading) return;
+        restored.current = true; // it came back with nothing (failed): stop looking
+        return;
+      }
+      askedAt.current = ps.length; loads.current++;
+      void o.load();
+      return;
+    }
     if (step === 'stop') { restored.current = true; return; }
     const box = scroller(el);
     const place = () => {
@@ -88,9 +100,14 @@ export function useReadingPosition(uid: string | undefined, feed: 'home', posts:
     if (!uid || !enabled) return;
     const el = list.current;
     const box = scroller(el);
-    // Only the reader scrolling counts (a tap on a tab or a post doesn't): wheel, a finger moving, scrolling keys.
+    // Only the reader scrolling Home counts: wheel or a finger moving in Home's own scroller, or scrolling keys while
+    // Home is on screen. A tap on a tab or a post doesn't, nor does scrolling another tab while Home is hidden.
     const stop = (e: Event) => {
-      if (e.type === 'keydown' && !['ArrowDown', 'ArrowUp', 'PageDown', 'PageUp', 'Home', 'End', ' '].includes((e as KeyboardEvent).key)) return;
+      const root = list.current;
+      if (!root || !root.getClientRects().length) return;
+      if (e.type === 'keydown') {
+        if (!['ArrowDown', 'ArrowUp', 'PageDown', 'PageUp', 'Home', 'End', ' '].includes((e as KeyboardEvent).key)) return;
+      } else if (box && !(e.target instanceof Node && box.contains(e.target))) return;
       moved.current = true;
     };
     let frame = 0, markerTimer: ReturnType<typeof setTimeout> | undefined;
