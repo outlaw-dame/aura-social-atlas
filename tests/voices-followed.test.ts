@@ -73,6 +73,10 @@ describe('the Voices list kept for a day', () => {
     expect(src).toContain('retryFollows');
     expect(src).toContain('voiceExclusionKey(user?.id)');
     expect(readFileSync('src/components/social/useFediProfile.ts', 'utf8')).toContain('qc.setQueryData<string[]>(voiceExclusionKey(id)');
+    expect(readFileSync('src/components/social/useFollowBack.ts', 'utf8')).toContain('qc.setQueryData<string[]>(voiceExclusionKey(user.id)');
+    expect(readFileSync('src/components/social/useFollowBack.ts', 'utf8')).toContain("invalidateQueries({ queryKey: ['fedizen-followed-handles'");
+    expect(readFileSync('src/lib/fedizen.functions.ts', 'utf8')).toContain("if (data.refresh) forgetRelayFollows(context.userId)");
+    expect(readFileSync('src/components/social/VoicesToKnow.tsx', 'utf8')).toContain('forceNextFollowRead.current = true');
     expect(readFileSync('src/components/f7/Discover.tsx', 'utf8')).toContain("v.followStatus === 'unavailable'");
   });
   test('explicit Retry bypasses stale incomplete server following cache for the authenticated reader', () => {
