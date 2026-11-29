@@ -54,9 +54,12 @@ describe("Fedizen's rate limit", () => {
     expect(Date.now() - t2).toBeLessThan(100);
     resetRateLimitState();
   });
-  test('reads, writes and uploads all hold for it; a refusal says Fedizen asked Atlas to slow down', () => {
+  test('reads promptly refuse during Retry-After; writes and uploads retain bounded waits', () => {
     const src = readFileSync('src/lib/fedizen.server.ts', 'utf8');
-    expect(src.match(/holdForLimit\(account\)/g)?.length).toBe(3);
+    expect(src.match(/holdForLimit\(account\)/g)?.length).toBe(2);
+    expect(src).toContain('if (waitLeft(account) > 0) return { status: 429');
+    expect(src).toContain('fedizenReadBudget.schedule(');
+    expect(src).toContain('() => waitLeft(account) <= 0');
     expect(readFileSync('src/lib/fedizen.functions.ts', 'utf8')).toMatch(/status === 429 \? 'rate-limited'/);
   });
 });
