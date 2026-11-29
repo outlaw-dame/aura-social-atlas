@@ -138,6 +138,60 @@ describe('Native Home cursor and account-scoped pagination', () => {
     expect(result?.posts[0]?.statusRef).toBeUndefined();
   });
 
+  test('a later relay cannot replace the first person boost attribution', () => {
+    const first = { ...native, posts: [{
+      ...native.posts[0], id: 'person-boost', statusRef: 'status-x',
+      boostedBy: 'Alice', booster: { name: 'Alice', acct: 'alice@fedizen.net' },
+    }] };
+    const later = { ...native, posts: [{
+      ...native.posts[0], id: 'relay-boost', statusId: 'status-x',
+      relayed: { kind: 'instance' as const, value: 'lemmy.world' },
+      paragraphs: ['Fully hydrated'],
+    }] };
+    const merged = mergeNativeBonfirePages(rest, [first, later])!.posts[0];
+    expect(merged).toMatchObject({
+      id: 'person-boost', statusId: 'status-x', boostedBy: 'Alice',
+      booster: { name: 'Alice', acct: 'alice@fedizen.net' },
+      paragraphs: ['Fully hydrated'],
+    });
+    expect(merged.relayed).toBeUndefined();
+  });
+
+  test('a later person boost cannot fabricate attribution for an earlier original', () => {
+    const first = { ...native, posts: [{
+      ...native.posts[0], id: 'original-create', statusRef: 'status-y',
+      paragraphs: ['Original preview'],
+    }] };
+    const later = { ...native, posts: [{
+      ...native.posts[0], id: 'later-person-boost', statusId: 'status-y',
+      boostedBy: 'Bob', booster: { name: 'Bob', acct: 'bob@fedizen.net' },
+      paragraphs: ['Full original body'],
+    }] };
+    const merged = mergeNativeBonfirePages(rest, [first, later])!.posts[0];
+    expect(merged).toMatchObject({ id: 'original-create', statusId: 'status-y', paragraphs: ['Full original body'] });
+    expect(merged.boostedBy).toBeUndefined();
+    expect(merged.booster).toBeUndefined();
+    expect(merged.relayed).toBeUndefined();
+  });
+
+  test('an earlier relay keeps its source even if a later hydrated person-boost is received', () => {
+    const first = { ...native, posts: [{
+      ...native.posts[0], id: 'relay-first', statusRef: 'status-z',
+      relayed: { kind: 'instance' as const, value: 'lemmy.world' },
+    }] };
+    const later = { ...native, posts: [{
+      ...native.posts[0], id: 'person-later', statusId: 'status-z',
+      boostedBy: 'Charlie', booster: { name: 'Charlie' },
+      paragraphs: ['Rest details'],
+    }] };
+    const merged = mergeNativeBonfirePages(rest, [first, later])!.posts[0];
+    expect(merged.id).toBe('relay-first');
+    expect(merged.relayed).toEqual({ kind: 'instance', value: 'lemmy.world' });
+    expect(merged.boostedBy).toBeUndefined();
+    expect(merged.booster).toBeUndefined();
+    expect(merged.paragraphs).toEqual(['Rest details']);
+  });
+
   test('preserves earlier fully hydrated representation when later duplicate is partial', () => {
     const first = { ...native, posts: [{
       ...native.posts[0], id: 'first-activity', statusId: 'same-status', paragraphs: ['Hydrated content'], liked: true,
