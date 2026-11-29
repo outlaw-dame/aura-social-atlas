@@ -83,7 +83,11 @@ export function recentOutboxPublicDate(page: unknown, actorId: string, now = Dat
     if (!object(item) || !linksTo(item.type, 'Create') || !linksTo(item.actor, actorId) ||
       !publicAudience(item) || !object(item.object)) continue;
     const post = item.object;
-    if (!sameHost(post.id, new URL(actorId).host) ||
+    // A dated object must be an authored public contribution, not merely
+    // an arbitrary attributed ActivityStreams object such as Like/Follow.
+    const publishable = ['Note', 'Article', 'Video', 'Audio', 'Document', 'Question', 'Page', 'PodcastEpisode', 'Event'];
+    if (!publishable.some(kind => linksTo(post.type, kind)) ||
+      !sameHost(post.id, new URL(actorId).host) ||
       !linksTo(post.attributedTo, actorId) || !publicAudience(post)) continue;
     latest = newest(latest, validDate(post.published ?? item.published, now));
   }
@@ -120,7 +124,8 @@ async function outboxRecent(fullHandle: string, f: FetchLike, dns: Lookup, now: 
   const id = await webfingerActor(fullHandle, f, dns).catch(() => null);
   if (!id || !isPublicHttpsUrl(id)) return null;
   const actor = await fetchActor(id, f, dns).catch(() => null);
-  if (!actor || actor.id !== id) return null;
+  if (!actor || actor.id !== id || actor.manuallyApprovesFollowers === true ||
+    actor.discoverable === false) return null;
   const host = new URL(id).host;
   const link = typeof actor.outbox === 'string' ? actor.outbox
     : object(actor.outbox) ? asString(actor.outbox.id) : null;
