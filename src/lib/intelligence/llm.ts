@@ -179,10 +179,17 @@ const shapeOf = (text: string) => ({ length: text.length, starts: text.trimStart
  * One structured answer: a system prompt, the data as JSON, and a JSON Schema for the reply. No temperature is sent:
  * recent Claude and OpenAI reasoning models reject anything but their default.
  */
-export async function completeJson(c: Credential, model: string, task: { system: string; input: unknown; schemaName: string; schema: Record<string, unknown>; maxTokens?: number }): Promise<unknown> {
+/** Recheck authorization before each provider dispatch, including retries. */
+export function requireLivePermission(permitted?: () => boolean) {
+  if (permitted && !permitted()) throw new Error('translation-cancelled');
+}
+
+export async function completeJson(c: Credential, model: string, task: { system: string; input: unknown; schemaName: string; schema: Record<string, unknown>; maxTokens?: number }, permitted?: () => boolean): Promise<unknown> {
+  requireLivePermission(permitted);
   const user = JSON.stringify(task.input);
   const max = task.maxTokens ?? 4000;
   if (c.provider === 'anthropic') {
+    requireLivePermission(permitted);
     const r = await call('https://api.anthropic.com/v1/messages', c, {
       body: { model, max_tokens: max, system: task.system, messages: [{ role: 'user', content: user }], output_config: { format: { type: 'json_schema', schema: task.schema } } },
       timeout: 60_000,
@@ -198,11 +205,15 @@ export async function completeJson(c: Credential, model: string, task: { system:
   const withSchema = { ...base, response_format: { type: 'json_schema', json_schema: { name: task.schemaName, schema: task.schema, strict: true } } };
   let r: { choices?: { message?: { content?: unknown }; finish_reason?: unknown }[] };
   try {
+    requireLivePermission(permitted);
     r = await call(`${openAiBase(c)}/chat/completions`, c, { body: SCHEMA_OUTPUT[c.provider] ? withSchema : base, timeout: 60_000 }) as typeof r;
   } catch (e) {
     // Some models on a provider don't take a schema; ask once more with the format in the prompt only.
     if (!(e instanceof ProviderError) || e.status !== 400 || !SCHEMA_OUTPUT[c.provider]) throw refusedModel(e);
+    // Schema fallback starts a separate request after the first 400 response.
+    requireLivePermission(permitted);
     try {
+      requireLivePermission(permitted);
       r = await call(`${openAiBase(c)}/chat/completions`, c, { body: { ...base, messages: [{ role: 'system', content: `${task.system}\nReply with JSON only, matching this JSON Schema: ${JSON.stringify(task.schema)}` }, base.messages[1]] }, timeout: 60_000 }) as typeof r;
     } catch (e2) { throw refusedModel(e2); }
   }
