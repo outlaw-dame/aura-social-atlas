@@ -1,4 +1,5 @@
 /** Browser-safe Fedizen (Mastodon-compatible) feed types, normalizers and redirect allowlist. */
+import type { PostMedia } from './post-media';
 import { relayFromAcct, type Relayed } from './fedibuzz';
 import { decodeEntities, emojiMap, htmlToRich, type EmojiMap, type RichBlock } from './rich-text';
 import { articleBody, htmlToParagraphs, standfirstText } from './spotlight';
@@ -44,7 +45,7 @@ export type FedizenPost = { /** Deleted, or gone from the conversation, while it
   /** The language its author set (a BCP 47 tag, Mastodon's `language`), for translation (lib/translation). */ language?: string;
   /** What keyword filters read besides the text: content warning, hashtags, image descriptions, link preview, poll
    *  options, the quoted post's words, and the author's account id (for "except people I follow"). */
-  cw?: string; tags?: string[]; alt?: string[]; linkTitle?: string; linkDescription?: string; poll?: string[]; quote?: string; authorId?: string;
+  cw?: string; tags?: string[]; alt?: string[]; /** Every image it carries, for the media viewer (post-media.ts). */ media?: PostMedia[]; linkTitle?: string; linkDescription?: string; poll?: string[]; quote?: string; authorId?: string;
   /** The poll itself: options with counts, and whether the reader voted (Mastodon Poll). */ pollState?: FediPoll;
   /** When its author last edited it. */ editedAt?: string;
   /** A long-form article from another server (longformOf): its title and standfirst, shown before the body opens. */
@@ -124,6 +125,25 @@ const mentionsOf = (o: Status): FediMention[] => (o.mentions ?? []).flatMap(m =>
   return acct ? [{ acct, username: acct.split('@')[0] }] : [];
 });
 
+/**
+ * Every image a status carries, for the media viewer: the full copy Fedizen serves (else the preview), its shape, and
+ * which of the post's descriptions is its own (they're kept in attachment order, without the empty ones: see `alt`).
+ */
+export function mediaOf(list: Status['media_attachments']): PostMedia[] {
+  const out: PostMedia[] = [];
+  let described = 0;
+  for (const m of list ?? []) {
+    const own = m.description?.trim() ? described++ : undefined;
+    if (m.type !== 'image' || out.length >= 20) continue;
+    const url = http(m.url) ?? http(m.preview_url);
+    if (!url) continue;
+    const preview = http(m.preview_url);
+    const size = imageSizeOf(m.meta);
+    out.push({ url, ...(preview ? { preview } : {}), ...(size ? { w: size.w, h: size.h } : {}), ...(own !== undefined ? { altIndex: own } : {}) });
+  }
+  return out;
+}
+
 /** An image's shape from Mastodon-style media meta (original first, then the preview's), if it's sane. */
 export function imageSizeOf(meta: unknown): { w: number; h: number } | undefined {
   const m = meta as { original?: { width?: unknown; height?: unknown } | null; small?: { width?: unknown; height?: unknown } | null } | null | undefined;
@@ -196,6 +216,7 @@ export function fromStatuses(list: Status[]): FedizenPost[] {
       ...(() => { const e = emojiMap(o.emojis); return e ? { emojis: e } : {}; })(),
       image: http(o.media_attachments?.find(m => m.type === 'image')?.preview_url ?? o.media_attachments?.find(m => m.type === 'image')?.url),
       ...(() => { const size = imageSizeOf(o.media_attachments?.find(m => m.type === 'image')?.meta); return size ? { imageSize: size } : {}; })(),
+      ...(() => { const m = mediaOf(o.media_attachments); return m.length ? { media: m } : {}; })(),
       // A FediBuzz relay's boost is where the post came from (a hashtag, a server), not someone who boosted it.
       ...(() => {
         if (!s.reblog) return {};

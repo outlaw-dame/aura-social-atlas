@@ -18,6 +18,8 @@ import { FilterPlaceProvider } from '@/components/social/useIntelligence';
 import { MobileFilterGate } from './FilterGate';
 import { gatedTagPost } from '@/lib/tag-post';
 import { useFeatureTag } from '@/components/social/useFeatureTag';
+import { ViewableMedia } from '@/components/social/ViewableMedia';
+import { viewerItems } from '@/lib/post-media';
 
 /**
  * Phone: a hashtag's feed, opened from a hashtag in a post or a followed-tag line. It's a page pushed onto the main
@@ -132,7 +134,7 @@ function PublicTagPosts({ tag }: { tag: string }) {
             <time dateTime={p.createdAt}>{new Date(p.createdAt).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })}</time>
           </Link>
           <AuthorWarning cw={p.cw}>{p.text.map((t, i) => <p key={i}>{linkifyPost(t, undefined, t2 => openTag(t2))}</p>)}
-            <SensitiveMedia sensitive={p.sensitive}>{p.image && <img src={p.image} alt="" loading="lazy" referrerPolicy="no-referrer" style={{ width: '100%', borderRadius: 12, maxHeight: 384, objectFit: 'cover' }} />}</SensitiveMedia>
+            <SensitiveMedia sensitive={p.sensitive}>{p.image && <ViewableMedia items={viewerItems(p)}><img src={p.image} alt="" loading="lazy" referrerPolicy="no-referrer" style={{ width: '100%', borderRadius: 12, maxHeight: 384, objectFit: 'cover' }} /></ViewableMedia>}</SensitiveMedia>
           </AuthorWarning>
         </CardContent>
         <CardFooter><Link external target="_blank" href={p.url} aria-label="Open original post">↩ {p.replies} · ↻ {p.boosts} · ★ {p.favourites}</Link></CardFooter>
