@@ -96,7 +96,9 @@ export const disconnectFedizen = createServerFn({ method: 'POST' }).middleware([
   .handler(async ({ data, context }) => {
   assertFedizenSessionIntent(data.expectedAtlasUserId, context.userId);
   const { disconnect } = await import('./fedizen.server');
-  const { revoked } = await disconnect(context.userId); return { ok: true, revoked };
+  const { revoked } = await disconnect(context.userId);
+  (await import('./home-keep.server')).forgetHome(context.userId);
+  return { ok: true, revoked };
 });
 
 /** Direct conversations (Mastodon `GET /api/v1/conversations`, which Bonfire v1.1.0-rc.1 serves) for Messages. */
@@ -126,6 +128,11 @@ export type FedizenHome = {
   next?: string;
   notices: FedizenNotice[];
   error?: 'expired' | 'unavailable';
+  /**
+   * When these posts were read, if Fedizen didn't answer just now and this is Home as it was then (kept on Atlas's
+   * server, home-keep.server.ts, or on this device): the page says how old it is and keeps checking for new posts.
+   */
+  savedAt?: number;
 };
 export const getFedizenHome = createServerFn({ method: 'GET' }).middleware([requireSupabaseAuth])
   .inputValidator(d => z.object({ expectedAtlasUserId: z.string().uuid() }).parse(d))
@@ -136,11 +143,18 @@ export const getFedizenHome = createServerFn({ method: 'GET' }).middleware([requ
   if (!t) return { connected: false, accountHandle: null, nativeReadEnabled: false, posts: [], notices: [] };
   const [home, notes] = await Promise.all([fedizenGet(t.access_token, '/api/v1/timelines/home?limit=20'), fedizenGet(t.access_token, '/api/v1/notifications?limit=20')]);
   const error = fedizenReadError(home.status, notes.status);
+  const { keepHome, keptHome } = await import('./home-keep.server');
+  // Fedizen didn't answer Home (it isn't a refusal of access): the Home read last time, marked with when.
+  if (home.status !== 200 && error === 'unavailable') {
+    const kept = keptHome(context.userId);
+    if (kept) return { connected: true, accountHandle: t.account_handle, canWrite: hasScope(t.scope, 'write'), nativeReadEnabled: process.env['ATLAS_BONFIRE_NATIVE_GRAPHQL_READS'] === 'verified', posts: kept.posts, notices: kept.notices, ...(kept.next ? { next: kept.next } : {}), savedAt: kept.at };
+  }
   // Posts' extras and notices' faces at the same time (each has its own time budget).
   const [posts, notices] = await Promise.all([
     withArticleAuthors(fromStatuses(home.data as never), 2000, t.access_token),
     withActorAvatars(fromNotifications(notes.data as never)),
   ]);
+  if (home.status === 200) keepHome(context.userId, { posts, notices, ...(home.next ? { next: home.next } : {}) });
   return {
     connected: true,
     accountHandle: t.account_handle,
@@ -239,6 +253,34 @@ export const setNotificationMarker = createServerFn({ method: 'POST' }).middlewa
     if ('error' in c) return { ok: false, error: c.error };
     const { fedizenSend } = await import('./fedizen.server');
     const r = await fedizenSend(c.token, 'POST', '/api/v1/markers', { notifications: { last_read_id: data.lastRead } });
+    return r.status >= 200 && r.status < 300 ? { ok: true } : { ok: false, error: problem(r.status) };
+  });
+
+/** Where the reader is in Home (Mastodon markers, kept on Fedizen), and when it was saved, to open there on any device. */
+export const getHomeMarker = createServerFn({ method: 'GET' }).middleware([requireSupabaseAuth])
+  .inputValidator(d => me.parse(d))
+  .handler(async ({ data, context }): Promise<{ lastRead: string | null; updatedAt: number | null; error?: Problem }> => {
+    assertFedizenSessionIntent(data.expectedAtlasUserId, context.userId);
+    const c = await connection(context.userId);
+    if ('error' in c) return { lastRead: null, updatedAt: null, error: c.error };
+    const { fedizenGet } = await import('./fedizen.server');
+    const r = await fedizenGet(c.token, '/api/v1/markers?timeline%5B%5D=home').catch(() => null);
+    if (!r || r.status !== 200) return { lastRead: null, updatedAt: null, error: r ? problem(r.status) : 'unavailable' };
+    const m = (r.data[0] as { home?: { last_read_id?: string | null; updated_at?: string | null } | null } | undefined)?.home;
+    const id = m?.last_read_id;
+    const at = m?.updated_at ? Date.parse(m.updated_at) : NaN;
+    return { lastRead: id && statusId.safeParse(id).success ? id : null, updatedAt: Number.isFinite(at) ? at : null };
+  });
+
+/** Save where the reader is in Home (Mastodon markers): Fedizen keeps it for every app, its own web app included. */
+export const setHomeMarker = createServerFn({ method: 'POST' }).middleware([requireSupabaseAuth])
+  .inputValidator(d => me.extend({ lastRead: statusId }).parse(d))
+  .handler(async ({ data, context }): Promise<{ ok: true } | { ok: false; error: Problem }> => {
+    assertFedizenSessionIntent(data.expectedAtlasUserId, context.userId);
+    const c = await connection(context.userId, true);
+    if ('error' in c) return { ok: false, error: c.error };
+    const { fedizenSend } = await import('./fedizen.server');
+    const r = await fedizenSend(c.token, 'POST', '/api/v1/markers', { home: { last_read_id: data.lastRead } });
     return r.status >= 200 && r.status < 300 ? { ok: true } : { ok: false, error: problem(r.status) };
   });
 

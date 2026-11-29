@@ -522,10 +522,10 @@ const groupedSchema = z.object({
     collection: z.object({ url: z.string().max(500).nullish().catch(null) }).nullish().catch(null),
   })).max(80),
 });
-/** Mastodon Marker for notifications: the last one read. Bonfire answers {} when there is none yet. */
-const markersSchema = z.object({
-  notifications: z.object({ last_read_id: z.string().max(64).nullish().catch(null), updated_at: z.string().max(64).nullish().catch(null) }).nullish().catch(null),
-});
+/** Mastodon Markers: where the reader is in notifications and Home. Bonfire answers {} when there is none yet, and
+ *  keeps Home's as a position its own web app resumes from too (bonfire_social markers.ex: last write wins). */
+const marker = z.object({ last_read_id: z.string().max(64).nullish().catch(null), updated_at: z.string().max(64).nullish().catch(null) }).nullish().catch(null);
+const markersSchema = z.object({ notifications: marker, home: marker });
 /** Mastodon Relationship (Bonfire answers it for groups too; members follow their groups). */
 const relationship = z.object({
   id: z.string().min(1).max(64),
@@ -610,6 +610,8 @@ const READS: { match: RegExp; schema: z.ZodType<unknown> ; single?: true }[] = [
   { match: /^\/api\/v2\/notifications\?limit=40(&types%5B%5D=(mention|status|quote|follow|follow_request)){0,5}(&max_id=[A-Za-z0-9_\-.~=%]{1,512})?$/, schema: groupedSchema, single: true },
   // Where the reader stopped reading notifications (Mastodon markers; Bonfire: MarkersController over its Seen edges).
   { match: /^\/api\/v1\/markers\?timeline%5B%5D=notifications$/, schema: markersSchema, single: true },
+  // Where the reader is in Home, kept on Fedizen so another device (or Fedizen's own web app) opens there.
+  { match: /^\/api\/v1\/markers\?timeline%5B%5D=home$/, schema: markersSchema, single: true },
   { match: /^\/api\/v1\/conversations\?limit=30$/, schema: conversationsSchema },
   { match: new RegExp(`^/api/v1/accounts/relationships\\?id%5B%5D=${ID}(&id%5B%5D=${ID}){0,39}$`), schema: relationshipsSchema },
   { match: /^\/api\/v1\/bookmarks\?limit=40$/, schema: bookmarksSchema },
@@ -884,7 +886,11 @@ const WRITES: { method: 'POST' | 'PUT' | 'DELETE'; match: RegExp; body?: z.ZodTy
   { method: 'DELETE', match: new RegExp(`^/api/v1/statuses/${ID}$`) },
   { method: 'PUT', match: new RegExp(`^/api/v1/statuses/${ID}$`), body: edit },
   // Mark notifications read up to one (Mastodon markers), so Fedizen's own unread count and other apps agree.
-  { method: 'POST', match: /^\/api\/v1\/markers$/, body: z.object({ notifications: z.object({ last_read_id: z.string().regex(new RegExp(`^${ID}$`)) }).strict() }).strict() },
+  { method: 'POST', match: /^\/api\/v1\/markers$/, body: z.union([
+    z.object({ notifications: z.object({ last_read_id: z.string().regex(new RegExp(`^${ID}$`)) }).strict() }).strict(),
+    // Where the reader is in Home (a position, not "read up to": Bonfire keeps the last one written).
+    z.object({ home: z.object({ last_read_id: z.string().regex(new RegExp(`^${ID}$`)) }).strict() }).strict(),
+  ]) },
   // Answer someone asking to follow you.
   { method: 'POST', match: new RegExp(`^/api/v1/follow_requests/${ID}/(authorize|reject)$`) },
   // Vote in a poll, by option index (Bonfire: MastoPollController.vote).

@@ -66,3 +66,21 @@ export function writeHomeCache<T>(uid: string, data: T, now = Date.now()) {
 export function clearHomeCache(uid: string) {
   try { localStorage.removeItem(CACHE_KEY(uid)); } catch { /* nothing to clear */ }
 }
+
+/**
+ * Home when Fedizen doesn't answer (stale-if-error): a read that came back unavailable with no posts keeps the Home
+ * already shown (from this session or this device), marked with when it was read; anything else is taken as it is.
+ * An expired connection is never covered up: the person has to reconnect.
+ */
+export function savedHome<H extends { posts: unknown[]; error?: string; savedAt?: number }>(fresh: H, shown: H | undefined, shownAt: number): H {
+  if (fresh.error !== 'unavailable' || fresh.posts.length || !shown?.posts.length || shown.error === 'expired') return fresh;
+  const { error: _error, ...rest } = shown;
+  return { ...rest, savedAt: shown.savedAt ?? shownAt } as H;
+}
+
+/** What the page says over a saved Home: how old it is, in words. */
+export function savedNote(savedAt: number, now = Date.now()): string {
+  const min = Math.max(0, Math.round((now - savedAt) / 60_000));
+  const when = min < 1 ? 'just now' : min === 1 ? '1 minute ago' : min < 60 ? `${min} minutes ago` : min < 120 ? 'an hour ago' : `${Math.round(min / 60)} hours ago`;
+  return `Fedizen isn’t answering right now. This is your timeline as of ${when}; new posts will appear when it’s back.`;
+}

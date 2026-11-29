@@ -88,6 +88,8 @@ export function useHomeTimeline(data: FedizenHome | undefined, enabled: boolean,
     try {
       const r = await latestFn({ data: { expectedAtlasUserId: id } }).catch(() => null);
       if (!r || 'error' in r && r.error) return false;
+      // Fedizen answered: the Home on screen is no longer a saved one.
+      qc.setQueryData<FedizenHome>(key, d => (d?.savedAt ? { ...d, savedAt: undefined } : d));
       if (r.notices) qc.setQueryData<FedizenHome>(key, d => (d ? { ...d, notices: r.notices! } : d));
       const { posts: current, pending: waiting, slowMode: slow } = state.current;
       const { fresh, gap } = newerThan([...waiting.posts, ...current], r.posts);
