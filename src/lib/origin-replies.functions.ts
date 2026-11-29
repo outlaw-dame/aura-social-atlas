@@ -71,6 +71,7 @@ export const getOriginReplies = createServerFn({ method: 'GET' }).middleware([re
       // The servers they block in Atlas (Fedizen gives apps no list of the ones blocked there).
       blockedServersOf(context.userId),
     ]);
+    if (!mc.isCurrentModeration(uid, rest)) return { replies: [] };
     const moderation = withAtlasServers(mergeVerifiedOwnerModeration(rest, native), atlasServers);
     if (!moderation || !looked) return { replies: [] };
 
@@ -95,5 +96,8 @@ export const getOriginReplies = createServerFn({ method: 'GET' }).middleware([re
       return [l.acct, l.unknown ? { state: 'unknown' } : { state: 'unreadable' }];
     }));
     const ids = new Map(known.map(l => [l.acct, l.id] as const));
+    // Author lookups and relationship checks may complete after the person
+    // blocks/mutes or disconnects Fedizen. Do not return a pre-change result.
+    if (!mc.isCurrentModeration(uid, rest)) return { replies: [] };
     return { replies: withFedizenIds(visibleOriginReplies(replies, moderation, checks), ids) };
   });
