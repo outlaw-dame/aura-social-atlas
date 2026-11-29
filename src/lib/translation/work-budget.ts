@@ -78,9 +78,15 @@ export class TranslationQueue {
       const task = this.waiting.shift()!;
       if (!task.allowed()) { task.resolve(undefined); continue; }
       this.active++;
+      const finish = (value: unknown) => {
+        // Release BEFORE waking the caller: a new request in the same
+        // microtask must not see a phantom occupied slot and fail.
+        this.active--;
+        this.drain();
+        task.resolve(value);
+      };
       void Promise.resolve().then(() => task.allowed() ? task.run() : undefined)
-        .then(value => task.resolve(value), () => task.resolve(undefined))
-        .finally(() => { this.active--; this.drain(); });
+        .then(finish, () => finish(undefined));
     }
   }
   get running() { return this.active; }
