@@ -87,9 +87,16 @@ export function useFediFollow(acct: string | undefined, actor: string | undefine
     },
   });
   const state: FollowState | undefined = q.data?.state;
-  const error = m.data && !m.data.ok ? FOLLOW_PROBLEM[m.data.error] : m.isError ? FOLLOW_PROBLEM.unavailable : q.data?.error && q.data.error !== 'not-found' ? FOLLOW_PROBLEM[q.data.error] : null;
+  // A previous user's mutation can finish after an account switch. Do not
+  // display its pending/error state on the new account's profile either.
+  const activeMutation = m.variables?.ownerId === id && m.variables?.targetAcct === acct &&
+    m.variables?.targetActor === actor;
+  const error = activeMutation && m.data && !m.data.ok
+    ? FOLLOW_PROBLEM[m.data.error]
+    : activeMutation && m.isError ? FOLLOW_PROBLEM.unavailable
+      : q.data?.error && q.data.error !== 'not-found' ? FOLLOW_PROBLEM[q.data.error] : null;
   return {
-    signedIn: !!id, state, canFollow: !!q.data?.canWrite && !!state, busy: m.isPending || q.isLoading,
+    signedIn: !!id, state, canFollow: !!q.data?.canWrite && !!state, busy: (activeMutation && m.isPending) || q.isLoading,
     toggle: () => {
       if (id && acct && actor) m.mutate({
         ownerId: id, targetAcct: acct, targetActor: actor,
