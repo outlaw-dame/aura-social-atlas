@@ -1,4 +1,8 @@
-import { describe, expect, test } from 'bun:test';
+import { afterEach, describe, expect, test } from 'bun:test';
+import { translateTexts } from '../src/lib/intelligence/tasks';
+import { requireLivePermission } from '../src/lib/intelligence/llm';
+const realFetch = globalThis.fetch;
+afterEach(() => { globalThis.fetch = realFetch; });
 import { readFileSync } from 'node:fs';
 import {
   VOICE_COPY_CACHE_MS, getVoiceCopy, putVoiceCopy, protectVoiceTokens, acceptVoiceCopy,
@@ -152,6 +156,37 @@ describe('queued cloud translation consent, account and freshness fencing', () =
     expect(aiRunner).toContain('const worker = await tasks();');
     expect(aiRunner).toContain('}, true, permitted)');
     expect(source).toContain('}, permitted).catch(');
+  });
+});
+
+describe('schema-output retries cannot outlive translation consent', () => {
+  test('live permission rejects a revoked request before any dispatch', () => {
+    expect(() => requireLivePermission(() => false)).toThrow('translation-cancelled');
+    expect(() => requireLivePermission(() => true)).not.toThrow();
+    expect(() => requireLivePermission()).not.toThrow();
+  });
+  test('a 400 reply after consent revocation never sends the same biography on plain-format retry', async () => {
+    let allowed = true;
+    let requests = 0;
+    globalThis.fetch = (async () => {
+      requests++;
+      allowed = false;
+      return new Response('{"error":{"code":400}}', { status: 400 });
+    }) as typeof fetch;
+    await expect(translateTexts(
+      { provider: 'google', key: 'test-only-not-a-credential' }, 'gemini-test-model',
+      { target: 'fr', texts: ['Public creator biography in English'] }, () => allowed,
+    )).rejects.toThrow('translation-cancelled');
+    expect(requests).toBe(1);
+  });
+  test('reviewed fallback dispatch and AI-key path both check consent after awaits', () => {
+    const llm = readFileSync('src/lib/intelligence/llm.ts', 'utf8');
+    const tasks = readFileSync('src/lib/intelligence/tasks.ts', 'utf8');
+    const runner = readFileSync('src/components/social/useIntelligence.tsx', 'utf8');
+    expect(llm).toContain('requireLivePermission(permitted);');
+    expect(llm).toContain('Schema fallback starts a separate request after the first 400 response.');
+    expect(tasks).toContain('}, permitted));');
+    expect(runner).toContain('worker.translateTexts(c, model, req, permitted)');
   });
 });
 
