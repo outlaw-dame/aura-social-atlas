@@ -1,4 +1,5 @@
 import { describe, expect, test } from 'bun:test';
+import { readFileSync } from 'node:fs';
 import {
   MISSKEY_PROVIDERS, MASTODON_DIRECTORIES,
   misskeyDirectoryVoices, loopsDirectoryVoices, mastodonDirectoryVoices, pixelfedDirectoryVoices,
@@ -124,6 +125,21 @@ describe('curated Owncast and Pixelfed candidate coverage', () => {
     const source = readFileSync('src/lib/voices.server.ts', 'utf8');
     expect(source).toContain('...ghostVoices, ...curatedVisualVoices,');
     expect(source).toContain('...podcastVoices, ...videoVoices,');
+  });
+});
+
+describe('safe creator image presentation', () => {
+  test('desktop and phone use the same recoverable avatar element', () => {
+    const avatar = readFileSync('src/components/social/VoiceAvatar.tsx', 'utf8');
+    const desktop = readFileSync('src/components/social/VoicesToKnow.tsx', 'utf8');
+    const phone = readFileSync('src/components/f7/Discover.tsx', 'utf8');
+    expect(avatar).toContain('isPublicHttpsUrl(voice.avatar)');
+    expect(avatar).toContain('avatarUsable(voice.avatar)');
+    expect(avatar).toContain('noteFailedAvatar(source)');
+    expect(avatar).toContain('update(n => n + 1)');
+    expect(avatar).toContain('referrerPolicy="no-referrer"');
+    expect(desktop).toContain('<VoiceAvatar voice={v} />');
+    expect(phone).toContain('<VoiceAvatar voice={x} phone />');
   });
 });
 
