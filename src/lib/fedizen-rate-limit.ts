@@ -19,6 +19,8 @@ const MIN_WAIT_MS = 1_000;
 const MAX_WAIT_MS = 120_000;
 const SHARED_WINDOW_MS = 60_000;
 const SHARED_AFTER_ACCOUNTS = 3;
+const RECENT_LIMIT = 512;
+const ACCOUNT_LIMIT = 5_000;
 export const STATUS_CACHE_MS = 30_000;
 const STATUS_CACHE_MAX = 500;
 
@@ -74,13 +76,90 @@ export function noteRateLimited(account: string, retryAfter: string | null | und
   waitUntil.set(account, Math.max(waitUntil.get(account) ?? 0, now + ms));
   recent.push({ account, at: now });
   while (recent.length && recent[0].at < now - SHARED_WINDOW_MS) recent.shift();
+  // A burst of distinct 429s must not retain every request in memory.
+  while (recent.length > RECENT_LIMIT) recent.shift();
   if (new Set(recent.map(r => r.account)).size >= SHARED_AFTER_ACCOUNTS) sharedUntil = Math.max(sharedUntil, now + ms);
-  if (waitUntil.size > 5_000) for (const [k, until] of waitUntil) if (until <= now) waitUntil.delete(k);
+  if (waitUntil.size > ACCOUNT_LIMIT) {
+    for (const [k, until] of waitUntil) if (until <= now) waitUntil.delete(k);
+    // Three separately rate-limited users imply shared upstream pressure.
+    // Preserve their collective hold if we must evict very old account keys.
+    if (waitUntil.size > ACCOUNT_LIMIT) {
+      sharedUntil = Math.max(sharedUntil, now + ms);
+      while (waitUntil.size > ACCOUNT_LIMIT) waitUntil.delete(waitUntil.keys().next().value!);
+    }
+  }
   return ms;
 }
 
 type Cached = { at: number; value: unknown };
 const statuses = new Map<string, Cached>();
+/**
+ * An outgoing authenticated GET can begin before an owner's mutation and
+ * finish afterward. Deleting caches alone is insufficient: that late GET
+ * can recreate a pre-mutation status cache entry and return stale state.
+ *
+ * Each owner gets a unique, opaque in-memory generation object. A write
+ * replaces the generation; a late read must not publish or cache its result.
+ * The map is bounded; eviction also fences any older in-flight witnesses,
+ * rather than allowing the old generation to become valid again.
+ */
+const READ_EPOCH_MAX = ACCOUNT_LIMIT;
+const readEpochs = new Map<string, object>();
+
+/**
+ * A handler can capture a grant before disconnect and begin its first read
+ * only AFTER all existing read epochs have been fenced. A generation check
+ * alone would treat that late-start read as fresh. Retire the prior token-hash
+ * until an authorized connectionFor lookup confirms it is still a live grant.
+ *
+ * Only hashed token keys are kept, bounded by ACCOUNT_LIMIT. After a very
+ * large number of retired grants, evicted tombstones trigger a conservative
+ * mode requiring explicit DB-validated grant activation for EVERY token,
+ * rather than ever reauthorizing a discarded retirement implicitly.
+ *
+ * This protects one running process. Multi-replica release still requires
+ * shared, durable lease/revocation coordination.
+ */
+const retiredGrants = new Set<string>();
+const validatedGrants = new Set<string>();
+let requireValidatedGrant = false;
+export function isUsableAccountGrant(account: string): boolean {
+  return !retiredGrants.has(account) &&
+    (!requireValidatedGrant || validatedGrants.has(account));
+}
+export function retireAccountGrant(account: string): void {
+  forgetAccountReads(account);
+  validatedGrants.delete(account);
+  retiredGrants.delete(account);
+  retiredGrants.add(account);
+  if (retiredGrants.size > ACCOUNT_LIMIT) {
+    retiredGrants.delete(retiredGrants.values().next().value!);
+    requireValidatedGrant = true;
+  }
+}
+/** Call only after a fresh, owner-scoped DB connection lookup succeeds. */
+export function validateAccountGrant(account: string): void {
+  const wasRetired = retiredGrants.delete(account);
+  if (wasRetired) forgetAccountReads(account);
+  validatedGrants.delete(account);
+  validatedGrants.add(account);
+  while (validatedGrants.size > ACCOUNT_LIMIT) validatedGrants.delete(validatedGrants.values().next().value!);
+}
+
+function newReadEpoch(account: string): object {
+  const epoch = {};
+  readEpochs.delete(account);
+  readEpochs.set(account, epoch);
+  while (readEpochs.size > READ_EPOCH_MAX) readEpochs.delete(readEpochs.keys().next().value!);
+  return epoch;
+}
+export function accountReadEpoch(account: string): object {
+  return readEpochs.get(account) ?? newReadEpoch(account);
+}
+export function isCurrentReadEpoch(account: string, epoch: object): boolean {
+  return readEpochs.get(account) === epoch;
+}
+
 const cacheKey = (account: string, path: string) => `${account} ${path}`;
 
 /** A post this account read within the last 30 s, if any. */
@@ -99,6 +178,9 @@ export function keepStatus(account: string, path: string, value: unknown, now: n
 
 /** This account changed something on Fedizen: what it read before may no longer be true. */
 export function forgetAccountReads(account: string): void {
+  // Fence in-flight reads BEFORE clearing previous answers. The completing
+  // fetch's caller will fail closed instead of resurrecting old responses.
+  newReadEpoch(account);
   const prefix = `${account} `;
   for (const key of statuses.keys()) if (key.startsWith(prefix)) statuses.delete(key);
   // And its micro-cached reads (fedizen-microcache.ts), so its own like, reply or block shows on the next read.
@@ -107,6 +189,6 @@ export function forgetAccountReads(account: string): void {
 
 /** Test seam. */
 export function resetRateLimitState(): void {
-  waitUntil.clear(); statuses.clear(); recent.length = 0; sharedUntil = 0;
+  waitUntil.clear(); statuses.clear(); readEpochs.clear(); retiredGrants.clear(); validatedGrants.clear(); requireValidatedGrant = false; recent.length = 0; sharedUntil = 0;
   _resetMicrocache();
 }

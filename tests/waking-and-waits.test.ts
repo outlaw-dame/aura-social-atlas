@@ -49,11 +49,22 @@ describe("the person's Fedizen connection", () => {
     const src = readFileSync('src/lib/fedizen.server.ts', 'utf8');
     expect(src).toMatch(/const CONNECTION_MS = 15_000;/);
     expect(src).toMatch(/if \(hit && hit\.until > Date\.now\(\)\) return hit\.value;/);
-    // A failed read isn't kept.
-    expect(src).toMatch(/value\.catch\(\(\) => \{ if \(connections\.get\(userId\)\?\.value === value\) connections\.delete\(userId\); \}\);/);
+    // A failed read isn't kept, and an invalidated async token lookup may
+    // never authorize a stale Fedizen grant.
+    expect(src).toContain('if (connections.get(userId) !== entry) return null;');
+    expect(src).toContain('entry.resolved = conn;');
+    expect(src).toContain('if (connections.get(userId) === entry) connections.delete(userId);');
+    expect(src).toContain('if (previous?.resolved?.access_token)');
+    expect(src).toContain('retireAccountGrant(await accountKey(previous.resolved.access_token));');
     const connect = src.slice(src.indexOf('export async function finishConnect'), src.indexOf('export async function connectionFor'));
     expect(connect).toMatch(/forgetConnection\(userId\);/);
+    // The previous durable grant must also be fenced if the TTL cache was
+    // evicted, not only when the in-memory connection entry still exists.
+    expect(connect).toContain('const previousGrant = await connectionFor(db, userId);');
+    expect(connect).toContain('if (previousGrant?.access_token) retireAccountGrant(await accountKey(previousGrant.access_token));');
+    expect(connect).toContain('await forgetConnection(userId);');
     const disconnect = src.slice(src.indexOf('export async function disconnect'));
     expect(disconnect.match(/forgetConnection\(userId\)/g)?.length).toBe(2);
+    expect(disconnect).toContain('if (conn?.access_token) retireAccountGrant(await accountKey(conn.access_token));');
   });
 });

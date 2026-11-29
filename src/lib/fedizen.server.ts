@@ -1,9 +1,11 @@
 import { forgetMicrocache, microcached, reuseFor } from './fedizen-microcache';
+import { fedizenReadBudget } from './fedizen-read-budget';
+import { fedizenReadMetrics, type LocalReadRefusal } from './fedizen-read-telemetry';
 import { BREAKER, mayAskFedizen, noteFedizenAnswered, noteFedizenTimeout, noteFedizenUnreached, reopenFedizenReads } from './fedizen-breaker';
 import { noteFedizenFetch as noteFetch } from './fedizen-request-stages.server';
 import { FEDIZEN_USER_AGENT, transportDetail, type FedizenTransportFailure } from './fedizen-http';
 import { FEDIZEN, FEDIZEN_API_SCOPE } from './fedizen-feed';
-import { accountKey, cachedStatus, forgetAccountReads, holdForLimit, keepStatus, noteRateLimited } from './fedizen-rate-limit';
+import { accountKey, accountReadEpoch, isCurrentReadEpoch, isUsableAccountGrant, retireAccountGrant, validateAccountGrant, cachedStatus, forgetAccountReads, holdForLimit, keepStatus, noteRateLimited, waitLeft } from './fedizen-rate-limit';
 import { forgetModeration } from './moderation-cache.server';
 import { z } from 'zod';
 
@@ -281,11 +283,19 @@ export async function finishConnect(userId: string, code: string, state: string)
   const { grant } = exchange;
   const handle = await verifyFedizenReadGrant(grant.access_token);
   if (!handle) return { ok: false as const, error: 'Fedizen could not verify the connected account. Connect again.' };
+  // Even when the 15-second connection cache was evicted, a GET started
+  // earlier may still be using the old grant. Capture its identity before
+  // the upsert replaces the durable row. A failed read must not allow an
+  // untracked connection swap.
+  const previousGrant = await connectionFor(db, userId);
   const row = { user_id: userId, access_token: grant.access_token, scope: grant.scope, account_handle: handle };
   // Remember the issuing app so Disconnect can revoke with it (migration 0005); without the column, save as before.
   let { error: saveError } = await db.from('fedizen_connections').upsert({ ...row, client_id: app.client_id });
   if (saveError?.code === '42703') ({ error: saveError } = await db.from('fedizen_connections').upsert(row));
-  forgetConnection(userId);
+  await forgetConnection(userId);
+  // The cache may no longer know an older grant; fence the durable previous
+  // grant as well before acknowledging the connection change.
+  if (previousGrant?.access_token) retireAccountGrant(await accountKey(previousGrant.access_token));
   if (saveError) throw new Error('Could not save Fedizen connection.');
   return { ok: true as const };
 }
@@ -308,22 +318,49 @@ export async function connectionFor(
  * another replica could keep using a just-disconnected token for up to CONNECTION_MS; Fedizen has revoked it by then.)
  */
 const CONNECTION_MS = 15_000;
-const connections = new Map<string, { until: number; value: ReturnType<typeof connectionFor> }>();
+type ConnectionValue = Awaited<ReturnType<typeof connectionFor>>;
+type ConnectionEntry = { until: number; value: Promise<ConnectionValue>; resolved?: ConnectionValue };
+const connections = new Map<string, ConnectionEntry>();
 export async function tokenFor(userId: string) {
   const hit = connections.get(userId);
   if (hit && hit.until > Date.now()) return hit.value;
-  const value = admin().then(db => connectionFor(db, userId));
-  connections.set(userId, { until: Date.now() + CONNECTION_MS, value });
+  // A Supabase lookup may complete after disconnect/reconnect has evicted
+  // this entry. Returning that late grant would let new requests use a
+  // revoked connection even if the cache had already been invalidated.
+  const entry: ConnectionEntry = { until: Date.now() + CONNECTION_MS, value: Promise.resolve(null) };
+  const value = admin().then(db => connectionFor(db, userId)).then(async conn => {
+    if (connections.get(userId) !== entry) return null;
+    if (conn?.access_token) {
+      const key = await accountKey(conn.access_token);
+      // A disconnected account must not resurrect a previously retired
+      // grant through a stale Supabase result that completed after eviction.
+      if (connections.get(userId) !== entry) return null;
+      validateAccountGrant(key);
+    }
+    entry.resolved = conn;
+    return conn;
+  });
+  entry.value = value;
+  connections.set(userId, entry);
   if (connections.size > 1000) connections.delete(connections.keys().next().value!);
-  value.catch(() => { if (connections.get(userId)?.value === value) connections.delete(userId); });
+  // A failed read isn't cached. Failed lookups never authorize a session.
+  value.catch(() => { if (connections.get(userId) === entry) connections.delete(userId); });
   return value;
 }
-/** This person's connection changed: read it again next time. */
-/** The connection changed (connected, reconnected, disconnected): its token and what was kept for it are read afresh. */
-export function forgetConnection(userId: string) {
+/** The connection changed (connected, reconnected, disconnected). */
+export async function forgetConnection(userId: string): Promise<void> {
+  const previous = connections.get(userId);
   connections.delete(userId);
-  // Block and mute lists kept for the old Fedizen account must never be used for a new one.
+  // Discard moderation state before the first await, including all pending
+  // snapshots. An unresolved prior tokenFor now resolves NULL after eviction
+  // and cannot start any new GET with its old access token.
   forgetModeration(userId);
+  // Await invalidation only for a resolved prior grant; never wait on a
+  // Supabase lookup that could stall indefinitely. The caller must await
+  // this hash and epoch fence before completing reconnect/disconnect.
+  if (previous?.resolved?.access_token) {
+    retireAccountGrant(await accountKey(previous.resolved.access_token));
+  }
 }
 
 /**
@@ -385,12 +422,19 @@ async function issuingApps(db: Awaited<ReturnType<typeof admin>>, userId: string
  */
 export async function disconnect(userId: string): Promise<{ revoked: boolean }> {
   const db = await admin();
-  const conn = await connectionFor(db, userId).catch(() => null);
+  // Never erase an owner's grant while losing its identity: if the current
+  // database connection read fails, an uncached in-flight GET could otherwise
+  // escape the previous token's epoch invalidation. A transient DB failure
+  // must be retried before reporting a successful disconnect.
+  const conn = await connectionFor(db, userId);
   let revoked = false;
   if (conn?.access_token) revoked = await revokeFedizenToken(conn.access_token, await issuingApps(db, userId));
-  forgetConnection(userId);
+  await forgetConnection(userId);
   const { error } = await db.from('fedizen_connections').delete().eq('user_id', userId);
-  forgetConnection(userId); // and again, in case a read landed in between
+  await forgetConnection(userId); // and again, in case a read landed in between
+  // Some valid old reads may have outlived a TTL-evicted connection cache.
+  // The durable pre-delete grant provides the final old-owner epoch fence.
+  if (conn?.access_token) retireAccountGrant(await accountKey(conn.access_token));
   if (error) throw new Error('Could not disconnect Fedizen account.');
   return { revoked };
 }
@@ -705,16 +749,43 @@ export function pageCursors(link: string | null): { next?: string; prev?: string
 export type FedizenReadFailure = 'unreachable' | 'refused' | 'unreadable' | 'mismatch';
 
 /**
- * A read's route for logs: the path without its query, with every segment that could name a person, post, tag or
- * search (ids, handles, hashtags) replaced by ":x". Only Mastodon's fixed route words survive.
+ * Logging must never include an account, status, group, list, tag or search
+ * value. IDs are not reliably numeric: "alice" is just as sensitive as
+ * "01JABC...". Whitelist structural segments by their exact POSITION,
+ * rather than retaining all alphabetic path components.
+ *
+ * The path must first pass the private READS allowlist. Unknown shapes are
+ * still fully redacted, and every query string (including cursors) is lost.
  */
+const LOG_ROOTS = new Set([
+  'accounts', 'statuses', 'timelines', 'notifications', 'blocks', 'mutes',
+  'bookmarks', 'favourites', 'conversations', 'markers', 'lists',
+  'follow_requests', 'followed_tags', 'tags', 'polls', 'search',
+  'instance', 'filters', 'groups', 'grouped_notifications',
+]);
+const LOG_TIMELINES = new Set(['home', 'public', 'local', 'tag', 'list']);
+const LOG_ACCOUNT_ACTIONS = new Set(['lookup', 'relationships', 'verify_credentials']);
+const LOG_ACCOUNT_SUBROUTES = new Set(['statuses', 'following', 'followers', 'featured_tags']);
+const LOG_STATUS_SUBROUTES = new Set(['context', 'favourited_by', 'reblogged_by', 'history']);
 export function readRoute(path: string): string {
   const parts = path.split('?')[0].split('/');
-  return parts.map((seg, i) => (i === 2 && /^v\d(-bonfire)?$/.test(seg)) || (/^[a-z][a-z0-9_-]{0,30}$/.test(seg) && !/^(tag|tags|lookup)$/.test(parts[i - 1] ?? '') && !/\d/.test(seg)) ? seg : seg ? ':x' : seg).join('/');
+  return parts.map((segment, i) => {
+    if (!segment) return segment;
+    if (i === 1 && segment === 'api') return segment;
+    if (i === 2 && /^(?:v1|v2|v1-bonfire)$/.test(segment)) return segment;
+    if (i === 3 && LOG_ROOTS.has(segment)) return segment;
+    if (i === 4 && parts[3] === 'timelines' && LOG_TIMELINES.has(segment)) return segment;
+    if (i === 4 && parts.length === 5 && parts[3] === 'accounts' && LOG_ACCOUNT_ACTIONS.has(segment)) return segment;
+    if (i === 5 && parts[3] === 'accounts' && LOG_ACCOUNT_SUBROUTES.has(segment)) return segment;
+    if (i === 5 && parts[3] === 'statuses' && LOG_STATUS_SUBROUTES.has(segment)) return segment;
+    return ':x';
+  }).join('/');
 }
 
 /** Where an answer's shape differed from Atlas's schema: field paths and zod issue codes, never values. */
 export type FedizenReadIssue = { at: string; code: string };
+
+type BudgetReadResult = Awaited<ReturnType<typeof sendRead>> & { localRefusal?: LocalReadRefusal };
 
 export async function fedizenGet(token: string, path: string, opts: { requireCompleteModeration?: boolean } = {}): Promise<{ status: number; data: unknown[]; next?: string; prev?: string; failure?: FedizenReadFailure; issues?: FedizenReadIssue[] }> {
   const read = READS.find(r => r.match.test(path));
@@ -722,8 +793,18 @@ export async function fedizenGet(token: string, path: string, opts: { requireCom
   // Fedizen's rate limit (fedizen-rate-limit.ts): wait it out rather than ask again; a post read moments ago is reused.
   void import('./fedizen-request-stages.server').then(m => m.watchFedizenRequests());
   const account = await accountKey(token);
-  // A short limit is waited out; a long one refuses at once (asking again only extends it).
-  if (!(await holdForLimit(account))) return { status: 429, data: [], failure: 'refused' };
+  if (!isUsableAccountGrant(account)) {
+    fedizenReadMetrics.recordRefusal('stale');
+    return { status: 401, data: [], failure: 'refused' };
+  }
+  const callerEpoch = accountReadEpoch(account);
+  // Reads must not create an unbounded collection of sleeping request
+  // handlers during Retry-After; clients can try later. Writes retain
+  // their separate bounded hold policy below.
+  if (waitLeft(account) > 0) {
+    fedizenReadMetrics.recordRefusal('cooldown');
+    return { status: 429, data: [], failure: 'refused' };
+  }
   const isStatus = STATUS_PATH.test(path);
   if (isStatus) {
     const hit = cachedStatus(account, path);
@@ -731,7 +812,43 @@ export async function fedizenGet(token: string, path: string, opts: { requireCom
   }
 
   // The same read by this account moments ago, or one already on its way, is shared (fedizen-microcache.ts).
-  return microcached(account, `${opts.requireCompleteModeration ? 'strict ' : ''}${path}`, reuseFor(path), () => sendRead(token, path, account, read, isStatus, opts));
+  const answer = await microcached<BudgetReadResult>(account, `${opts.requireCompleteModeration ? 'strict ' : ''}${path}`, reuseFor(path), () =>
+    fedizenReadBudget.schedule<BudgetReadResult>(
+      account,
+      opts.requireCompleteModeration && (path.startsWith('/api/v1/blocks?') || path.startsWith('/api/v1/mutes?')) ? 'moderation' : 'ordinary',
+      () => sendRead(token, path, account, read, isStatus, opts),
+      () => {
+        // Distinguish provider-side 429s from Atlas rejecting a request
+        // locally. An improved upstream 429 graph alone can hide overload.
+        const kind = waitLeft(account) > 0 ? 'cooldown' as const
+          : !isCurrentReadEpoch(account, callerEpoch) ? 'stale' as const
+          : 'capacity' as const;
+        // This shared coalesced result carries ONLY a fixed refusal kind.
+        // Each awaiting caller records its own outcome outside the cache.
+        return kind === 'cooldown'
+          ? { status: 429, data: [], failure: 'refused' as const, localRefusal: kind }
+          : { status: 503, data: [], failure: 'unreachable' as const, localRefusal: kind };
+      },
+      // Recheck after waiting: a 429 from another in-flight route must
+      // prohibit a NEW outbound request, not start another rate-limit burst.
+      // Reject a queued read after a like, block, GraphQL write or account
+      // reconnect. Its caller epoch is already invalid and starting another
+      // outbound Fedizen request would waste an upstream rate-limit slot.
+      () => waitLeft(account) <= 0 && isUsableAccountGrant(account) &&
+        isCurrentReadEpoch(account, callerEpoch),
+    ));
+  // A write can complete after this GET started but before its result is
+  // returned to the caller. Do not reveal or render that old owner state.
+  if (!isCurrentReadEpoch(account, callerEpoch) || !isUsableAccountGrant(account)) {
+    // Even if the shared queued read was refused, this caller's final
+    // owner-generation check takes precedence. Count only one outcome.
+    fedizenReadMetrics.recordRefusal('stale');
+    return { status: 503, data: [], failure: 'unreachable' };
+  }
+  if (answer.localRefusal) fedizenReadMetrics.recordRefusal(answer.localRefusal);
+  // A budget-internal diagnostic must not become part of the public API.
+  const { localRefusal: _internal, ...publicAnswer } = answer;
+  return publicAnswer;
 }
 
 /** Reads that take this long are logged (route and time only), to tell a slow Fedizen from a slow Atlas. */
@@ -740,7 +857,11 @@ const SLOW_READ_MS = 2_500;
 async function sendRead(token: string, path: string, account: string, read: (typeof READS)[number], isStatus: boolean, opts: { requireCompleteModeration?: boolean }): Promise<{ status: number; data: unknown[]; next?: string; prev?: string; failure?: FedizenReadFailure; issues?: FedizenReadIssue[] }> {
   // Fedizen stopped answering moments ago (fedizen-breaker.ts): say so at once rather than wait out another 10 s.
   if (!mayAskFedizen()) return { status: 503, data: [], failure: 'unreachable' };
+  if (!isUsableAccountGrant(account)) return { status: 401, data: [], failure: 'refused' };
 
+  // Captured at actual dispatch. A late result after a like/block/GraphQL
+  // mutation must never recreate the 30-second per-owner status cache.
+  const dispatchEpoch = accountReadEpoch(account);
   const started = Date.now();
   noteFetch();
   let response: Response;
@@ -753,6 +874,9 @@ async function sendRead(token: string, path: string, account: string, read: (typ
       cache: 'no-store',
     });
   } catch (e) {
+    // A failed transport is one outbound attempt (status 0), not an HTTP 503
+    // from Fedizen. Never record the request path or owner identifier.
+    fedizenReadMetrics.record(readRoute(path), 0, Date.now() - started);
     const why = transportDetail(e);
     console.error('Fedizen read unreachable', { route: readRoute(path), why });
     if (why === 'timeout') {
@@ -769,6 +893,9 @@ async function sendRead(token: string, path: string, account: string, read: (typ
   }
   noteFedizenAnswered();
   const took = Date.now() - started;
+  // Time to response headers, not total page-render or JSON-parse latency.
+  // One process-local bounded histogram entry per real upstream HTTP request.
+  fedizenReadMetrics.record(readRoute(path), response.status, took);
   if (took >= SLOW_READ_MS) console.warn('Fedizen read slow', { route: readRoute(path), ms: took, status: response.status });
 
   if (!response.ok) {
@@ -801,6 +928,9 @@ async function sendRead(token: string, path: string, account: string, read: (typ
     const issues = parsed.error.issues.slice(0, 5).map(i => ({ at: i.path.join('.'), code: i.code }));
     console.warn('Fedizen read did not match', { route: readRoute(path), issues });
     return { status: 502, data: [], failure: 'mismatch', issues };
+  }
+  if (!isCurrentReadEpoch(account, dispatchEpoch) || !isUsableAccountGrant(account)) {
+    return { status: 503, data: [], failure: 'unreachable' };
   }
   if (isStatus) keepStatus(account, path, parsed.data);
   return { status: 200, data: read.single ? [parsed.data] : parsed.data as unknown[], ...pageCursors(response.headers.get('link')) };
@@ -932,7 +1062,9 @@ export async function fedizenSend(token: string, method: 'POST' | 'PUT' | 'DELET
   const payload = route.body ? route.body.safeParse(body) : null;
   if (payload && !payload.success) throw new Error('Unsupported Fedizen write body.');
   const account = await accountKey(token);
+  if (!isUsableAccountGrant(account)) return { status: 401, data: null };
   if (!(await holdForLimit(account))) return { status: 429, data: null };
+  if (!isUsableAccountGrant(account)) return { status: 401, data: null };
   // Whatever this account changes, its earlier reads may no longer be true (its own like, boost or reply).
   forgetAccountReads(account);
   let response: Response;

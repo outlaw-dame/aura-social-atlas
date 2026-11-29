@@ -1,5 +1,5 @@
 import { FEDIZEN_USER_AGENT, transportDetail } from './fedizen-http';
-import { accountKey, forgetAccountReads, noteRateLimited, waitLeft } from './fedizen-rate-limit';
+import { accountKey, forgetAccountReads, isUsableAccountGrant, noteRateLimited, waitLeft } from './fedizen-rate-limit';
 /**
  * Server-only Bonfire GraphQL transport.
  *
@@ -132,96 +132,115 @@ export async function requestBonfireGraphQL<T>(request: BonfireGraphQLRequest<T>
   }
   // Signed-out reads share one allowance; each account has its own (fedizen-rate-limit.ts).
   const account = accessToken ? await accountKey(accessToken) : 'signed-out';
+  if (accessToken && !isUsableAccountGrant(account)) throw new BonfireGraphQLError('http', 401);
   if (waitLeft(account) > 0) throw new BonfireGraphQLError('http', 429);
   // A write may change what this account read before (its own posts, likes and profile).
   if (operation === 'mutation') forgetAccountReads(account);
   const maxAttempts = operation === 'query' ? 3 : 1;
-  for (let attempt = 0; attempt < maxAttempts; attempt++) {
-    if (signal?.aborted) throw new BonfireGraphQLError('cancelled');
-    const pause = () => waitImpl(Math.random() * Math.min(1000, 200 * 2 ** attempt), signal);
-    let response: Response;
-    try {
-      const headers: Record<string, string> = {
-        accept: 'application/json',
-        'user-agent': FEDIZEN_USER_AGENT,
-      };
-      let body: BodyInit;
-      if (fileParts.length) {
-        // The runtime sets the multipart content type and boundary.
-        const form = new FormData();
-        form.set('query', document);
-        form.set('variables', JSON.stringify(variables ?? {}));
-        for (const [name, file] of fileParts) form.set(name, file.blob, file.name);
-        body = form;
-      } else {
-        headers['content-type'] = 'application/json';
-        body = JSON.stringify({ query: document, ...(variables ? { variables } : {}) });
-      }
-      if (accessToken) headers.authorization = `Bearer ${accessToken}`;
-      response = await fetchImpl(ENDPOINT, {
-        method: 'POST',
-        headers,
-        body,
-        signal: signal
-          ? AbortSignal.any([signal, AbortSignal.timeout(fileParts.length ? UPLOAD_TIMEOUT_MS : TIMEOUT_MS)])
-          : AbortSignal.timeout(fileParts.length ? UPLOAD_TIMEOUT_MS : TIMEOUT_MS),
-        redirect: 'manual',
-        cache: 'no-store',
-      });
-    } catch (e) {
+  try {
+    for (let attempt = 0; attempt < maxAttempts; attempt++) {
       if (signal?.aborted) throw new BonfireGraphQLError('cancelled');
-      if (attempt === maxAttempts - 1) throw new BonfireGraphQLError('network', undefined, transportDetail(e));
-      await pause();
-      continue;
-    }
-
-    if (!response.ok) {
-      if (response.status === 429) {
-        await response.body?.cancel().catch(() => {});
-        const ms = noteRateLimited(account, response.headers.get('retry-after'));
-        console.warn('Fedizen rate limited', { route: 'graphql', operation, waitSeconds: Math.round(ms / 1000) });
-        throw new BonfireGraphQLError('http', 429);
-      }
-      if (RETRY_STATUSES.has(response.status) && attempt < maxAttempts - 1) {
-        await response.body?.cancel().catch(() => {});
+      // Another concurrent REST/GraphQL request can establish Retry-After
+      // while this safe query is backing off. Never dispatch its next attempt
+      // into a known rate limit; mutations remain single-attempt.
+      if (accessToken && !isUsableAccountGrant(account)) throw new BonfireGraphQLError('http', 401);
+      if (waitLeft(account) > 0) throw new BonfireGraphQLError('http', 429);
+      const pause = () => waitImpl(Math.random() * Math.min(1000, 200 * 2 ** attempt), signal);
+      let response: Response;
+      try {
+        const headers: Record<string, string> = {
+          accept: 'application/json',
+          'user-agent': FEDIZEN_USER_AGENT,
+        };
+        let body: BodyInit;
+        if (fileParts.length) {
+          // The runtime sets the multipart content type and boundary.
+          const form = new FormData();
+          form.set('query', document);
+          form.set('variables', JSON.stringify(variables ?? {}));
+          for (const [name, file] of fileParts) form.set(name, file.blob, file.name);
+          body = form;
+        } else {
+          headers['content-type'] = 'application/json';
+          body = JSON.stringify({ query: document, ...(variables ? { variables } : {}) });
+        }
+        if (accessToken) headers.authorization = `Bearer ${accessToken}`;
+        response = await fetchImpl(ENDPOINT, {
+          method: 'POST',
+          headers,
+          body,
+          signal: signal
+            ? AbortSignal.any([signal, AbortSignal.timeout(fileParts.length ? UPLOAD_TIMEOUT_MS : TIMEOUT_MS)])
+            : AbortSignal.timeout(fileParts.length ? UPLOAD_TIMEOUT_MS : TIMEOUT_MS),
+          redirect: 'manual',
+          cache: 'no-store',
+        });
+      } catch (e) {
+        if (signal?.aborted) throw new BonfireGraphQLError('cancelled');
+        if (attempt === maxAttempts - 1) throw new BonfireGraphQLError('network', undefined, transportDetail(e));
         await pause();
         continue;
       }
-      await response.body?.cancel().catch(() => {});
-      throw new BonfireGraphQLError('http', response.status);
-    }
 
-    let envelope: unknown;
-    try {
-      envelope = await readBoundedJson(response);
-    } catch (error) {
-      if (signal?.aborted) throw new BonfireGraphQLError('cancelled');
-      // Safe query only: a failed stream after HTTP 200 is a transient read
-      // failure. Never replay a mutation whose result may already be committed.
-      if (error instanceof BonfireGraphQLError &&
-        error.kind === 'network' && attempt < maxAttempts - 1) {
-        await pause();
-        continue;
+      if (!response.ok) {
+        if (response.status === 429) {
+          await response.body?.cancel().catch(() => {});
+          const ms = noteRateLimited(account, response.headers.get('retry-after'));
+          console.warn('Fedizen rate limited', { route: 'graphql', operation, waitSeconds: Math.round(ms / 1000) });
+          throw new BonfireGraphQLError('http', 429);
+        }
+        if (RETRY_STATUSES.has(response.status) && attempt < maxAttempts - 1) {
+          await response.body?.cancel().catch(() => {});
+          await pause();
+          continue;
+        }
+        await response.body?.cancel().catch(() => {});
+        throw new BonfireGraphQLError('http', response.status);
       }
-      throw error;
+
+      let envelope: unknown;
+      try {
+        envelope = await readBoundedJson(response);
+      } catch (error) {
+        if (signal?.aborted) throw new BonfireGraphQLError('cancelled');
+        // Safe query only: a failed stream after HTTP 200 is a transient read
+        // failure. Never replay a mutation whose result may already be committed.
+        if (error instanceof BonfireGraphQLError &&
+          error.kind === 'network' && attempt < maxAttempts - 1) {
+          await pause();
+          continue;
+        }
+        throw error;
+      }
+      if (!envelope || typeof envelope !== 'object' || Array.isArray(envelope)) {
+        throw new BonfireGraphQLError('invalid-response');
+      }
+      const obj = envelope as Record<string, unknown>;
+      if (obj.errors !== undefined && obj.errors !== null) {
+        // Never log GraphQL errors, which can contain private data.
+        // Partial data is not safe to present as a complete page.
+        throw new BonfireGraphQLError('graphql');
+      }
+      if (!Object.hasOwn(obj, 'data')) {
+        throw new BonfireGraphQLError('invalid-response');
+      }
+      try {
+        const result = validate(obj.data);
+        // An old grant can be retired while a query's response streams in.
+        // Never hand that owner-bound payload to its awaiting caller.
+        if (accessToken && !isUsableAccountGrant(account)) throw new BonfireGraphQLError('http', 401);
+        return result;
+      } catch (e) {
+        if (e instanceof BonfireGraphQLError && e.kind === 'http') throw e;
+        throw new BonfireGraphQLError('invalid-response');
+      }
     }
-    if (!envelope || typeof envelope !== 'object' || Array.isArray(envelope)) {
-      throw new BonfireGraphQLError('invalid-response');
-    }
-    const obj = envelope as Record<string, unknown>;
-    if (obj.errors !== undefined && obj.errors !== null) {
-      // Never log GraphQL errors, which can contain private data.
-      // Partial data is not safe to present as a complete page.
-      throw new BonfireGraphQLError('graphql');
-    }
-    if (!Object.hasOwn(obj, 'data')) {
-      throw new BonfireGraphQLError('invalid-response');
-    }
-    try {
-      return validate(obj.data);
-    } catch {
-      throw new BonfireGraphQLError('invalid-response');
-    }
+    throw new BonfireGraphQLError('network');
+  } finally {
+    // A mutation may have committed even when its response was lost or
+    // unreadable. Invalidate AGAIN after the result/uncertainty is known so
+    // any REST GET begun during the write cannot leave old owner state cached.
+    // Never replay writes; read retries remain query-only.
+    if (operation === 'mutation') forgetAccountReads(account);
   }
-  throw new BonfireGraphQLError('network');
 }

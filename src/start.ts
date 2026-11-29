@@ -1,19 +1,26 @@
 import { createStart, createMiddleware, createCsrfMiddleware } from "@tanstack/react-start";
 
 import { renderErrorPage } from "./lib/error-page";
+import { clientDisconnected } from "./lib/client-abort";
+import { serverFailureLog } from "./lib/bounded-failure-log";
 import { attachSupabaseAuth } from "@/integrations/supabase/auth-attacher";
 import { retryWhileRestarting } from "./lib/restart-retry";
 
-const errorMiddleware = createMiddleware().server(async ({ next }) => {
+const errorMiddleware = createMiddleware().server(async ({ next, request }) => {
   try {
     return await next();
   } catch (error) {
+    // A disconnected browser cannot receive an HTML fallback. Do not try
+    // rendering one over an aborted response, which amplifies log storms.
+    if (clientDisconnected(error, request.signal.aborted)) return new Response(null, {
+      status: 499, headers: { "cache-control": "no-store" },
+    });
     if (error != null && typeof error === "object" && "statusCode" in error) {
       throw error;
     }
     // Avoid leaking OAuth codes, bearer credentials or private upstream data
     // embedded in unexpected exception messages or stack traces.
-    console.error('Atlas unhandled request failure (details suppressed)');
+    serverFailureLog.record();
     return new Response(renderErrorPage(), {
       status: 500,
       headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" },

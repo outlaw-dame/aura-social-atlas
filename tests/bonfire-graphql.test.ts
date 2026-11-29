@@ -1,5 +1,6 @@
 import { describe, expect, test, mock } from 'bun:test';
 import { BonfireGraphQLError, requestBonfireGraphQL } from '../src/lib/bonfire-graphql.server';
+import { accountKey, noteRateLimited, resetRateLimitState } from '../src/lib/fedizen-rate-limit';
 
 const accept = (data: unknown) => {
   if (!data || typeof data !== 'object' || (data as Record<string, unknown>).ok !== true) throw Error('invalid');
@@ -56,6 +57,21 @@ describe('server-only Bonfire GraphQL transport', () => {
     expect(waits[0]).toBeLessThanOrEqual(200);
     expect(waits[1]).toBeGreaterThanOrEqual(0);
     expect(waits[1]).toBeLessThanOrEqual(400);
+  });
+
+  test('a retry must not dispatch after another route establishes Retry-After', async () => {
+    resetRateLimitState();
+    const token = 'test-only-graphql-429-retry';
+    const account = await accountKey(token);
+    let calls = 0;
+    const fetchImpl = mock(async () => { calls++; return response(503); }) as typeof fetch;
+    try {
+      await expect(requestBonfireGraphQL(query({
+        fetchImpl, accessToken: token,
+        waitImpl: async () => { noteRateLimited(account, '30'); },
+      }))).rejects.toMatchObject({ kind: 'http', status: 429 });
+      expect(calls).toBe(1);
+    } finally { resetRateLimitState(); }
   });
 
   test('HTTP 401 is not retried', async () => {
