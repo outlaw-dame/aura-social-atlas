@@ -806,7 +806,10 @@ export async function fedizenGet(token: string, path: string, opts: { requireCom
         : { status: 503, data: [], failure: 'unreachable' as const },
       // Recheck after waiting: a 429 from another in-flight route must
       // prohibit a NEW outbound request, not start another rate-limit burst.
-      () => waitLeft(account) <= 0,
+      // Reject a queued read after a like, block, GraphQL write or account
+      // reconnect. Its caller epoch is already invalid and starting another
+      // outbound Fedizen request would waste an upstream rate-limit slot.
+      () => waitLeft(account) <= 0 && isCurrentReadEpoch(account, callerEpoch),
     ));
   // A write can complete after this GET started but before its result is
   // returned to the caller. Do not reveal or render that old owner state.
