@@ -87,7 +87,7 @@ describe('the Voices list kept for a day', () => {
     const activity = readFileSync('src/components/social/useFollowBack.ts', 'utf8');
     expect(activity).toContain('mutationFn: ({ ownerId, accountId, on }: FollowBackRequest)');
     expect(activity).toContain('visibleTarget.current.ownerId === ownerId');
-    expect(activity).toContain('state?.ownerId === user?.id');
+    expect(activity).toContain('state && state.ownerId === user?.id');
     expect(activity).toContain('m.variables?.ownerId === user?.id');
     expect(activity).toContain('voiceExclusionKey(ownerId)');
   });
