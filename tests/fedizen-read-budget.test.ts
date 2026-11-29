@@ -107,6 +107,31 @@ describe('Fedizen REST admission control (no real upstream requests)', () => {
     expect(gate.snapshot.waiting).toBe(0);
   });
 
+  test('100 simultaneous owner-scoped reads never exceed total concurrency or queue limits', async () => {
+    const gate = new FedizenReadBudget({ ...limits, ordinary: 12,
+      perAccountOrdinary: 4, maxWaiting: 64, ordinaryWaitMs: 2500 });
+    let active = 0, peak = 0, called = 0;
+    const promise = Array.from({ length: 100 }, (_, i) => gate.schedule(
+      'owner-' + (i % 30), 'ordinary',
+      async () => {
+        active++;
+        called++;
+        peak = Math.max(peak, active);
+        await Promise.resolve();
+        await new Promise(resolve => setTimeout(resolve, 0));
+        active--;
+        return 'served';
+      },
+      () => 'overloaded',
+      () => true,
+    ));
+    const results = await Promise.all(promise);
+    expect(peak).toBeLessThanOrEqual(12);
+    expect(called).toBeLessThanOrEqual(76); // 12 admitted + 64 queued
+    expect(results.filter(x => x === 'overloaded').length).toBeGreaterThanOrEqual(24);
+    expect(gate.snapshot).toEqual({ ordinary: 0, moderation: 0, waiting: 0, accounts: 0 });
+  });
+
   test('exceptions free slots and do not poison subsequent admissions', async () => {
     const gate = new FedizenReadBudget(limits);
     expect(await gate.schedule('a', 'ordinary', async () => { throw new Error('network down'); },
