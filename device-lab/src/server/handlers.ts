@@ -113,6 +113,8 @@ const NOTICES: FedizenNoticeGroup[] = [
   { key: 'g7', type: 'added_to_collection', count: 1, date: ago(1440), people: [fediId('mara')], verb: 'added you to a collection', latestId: nid(9) },
 ];
 /** Read up to here: the newest few are unread when the Lab opens. */
+const labFlag = (k: string) => { try { return localStorage.getItem(k) === '1'; } catch { return false; } };
+let homeMarker: { id: string | null; at: number | null } = { id: null, at: null };
 let notificationMarker: string | null = nid(16);
 
 /* ── Groups: Fedizen's real public directory, captured from fedizen.net (see data/fedizen-groups.json) ─────── */
@@ -191,7 +193,9 @@ export const fedizen: Impl<typeof Fedizen> = {
   getFedizenStatus: () => ({ connected: true, handle: LAB_FEDIZEN_HANDLE, canWrite: true, nativeReadEnabled: false }),
   startFedizenConnect: () => ({ url: null, error: 'This address can’t connect to Fedizen.' as const }),
   disconnectFedizen: () => ({ ok: true as const, revoked: true }),
-  getFedizenHome: () => ({ connected: true, canWrite: true, accountHandle: LAB_FEDIZEN_HANDLE, nativeReadEnabled: false, posts: shown([...posted, ...HOME]), next: 'older-1', notices: [] }),
+  // With localStorage 'lab-fedizen-down' set, Fedizen "isn't answering": the server's saved Home, 4 minutes old.
+  getFedizenHome: () => ({ connected: true, canWrite: true, accountHandle: LAB_FEDIZEN_HANDLE, nativeReadEnabled: false, posts: shown([...posted, ...HOME]), next: 'older-1', notices: [],
+    ...(labFlag('lab-fedizen-down') ? { savedAt: Date.now() - 4 * 60_000 } : {}) }),
   getFedizenHomePage: (d: { max?: string }) => (d?.max === 'older-1' ? { posts: shown(HOME_OLDER) } : { posts: [] }),
   getFedizenHomeLatest: () => ({ posts: shown([...posted, ...HOME]), next: 'older-1', notices: [] }),
   getGroupedNotifications: (d: { filter?: string; max?: string }) => {
@@ -201,6 +205,9 @@ export const fedizen: Impl<typeof Fedizen> = {
   },
   getNotificationMarker: () => ({ lastRead: notificationMarker }),
   setNotificationMarker: (d: { lastRead: string }) => { notificationMarker = d.lastRead; return { ok: true as const }; },
+  // Where the reader is in Home (Fedizen's marker), kept for this Lab session only.
+  getHomeMarker: () => ({ lastRead: homeMarker.id, updatedAt: homeMarker.at }),
+  setHomeMarker: (d: { lastRead: string }) => { homeMarker = { id: d.lastRead, at: Date.now() }; return { ok: true as const }; },
   followFedizenAccount: (d: { accountId?: string; acct?: string; on: boolean }) => {
     // By handle (Settings → Import): any handle "works" here; only sample people change the sample follows.
     if (!d.accountId) return { ok: true as const, state: d.on ? 'following' as const : 'none' as const };

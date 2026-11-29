@@ -15,6 +15,8 @@ import { NewPostFaces } from './NewPostFaces';
 import { newPostsLabel } from '@/lib/new-post-faces';
 import { ArrowUp, Loader2 } from 'lucide-react';
 import { useHomeTimeline } from './useHomeTimeline';
+import { useReadingPosition } from './useReadingPosition';
+import { savedNote } from '@/lib/home-timeline';
 import { useLoadMoreSentinel } from './useOlderPages';
 import { OlderFooter } from './OlderFooter';
 import { useNativeNewPosts } from './useNativeNewPosts';
@@ -29,6 +31,8 @@ export function FedizenFeed() {
   const list = useRef<HTMLDivElement>(null);
   const restSource = !!f.data?.connected && !f.data.error && selectBonfireHome(f.data, f.native).source !== 'native';
   const tl = useHomeTimeline(f.data, restSource, list, f.updatedAt);
+  // Opens where the reader left Home, on this device or another (Fedizen's marker); keeps where they are.
+  useReadingPosition(f.userId, 'home', tl.posts, list, restSource, { has: tl.hasOlder, loading: tl.loadingOlder, load: tl.loadOlder });
   const nativeSource = !!f.data?.connected && !f.data.error && selectBonfireHome(f.data, f.native).source === 'native';
   const nativeEnd = useLoadMoreSentinel(nativeSource && !!f.hasMoreNative && !f.moreNativeError, f.loadMoreNative);
   const nativeNew = useNativeNewPosts(nativeSource, nativeSource ? f.native?.posts ?? [] : [], f.refreshNative, list);
@@ -51,6 +55,7 @@ export function FedizenFeed() {
   return <section className="mb-12">{head}
     {f.error && <p role="alert" className="mb-4 text-sm text-destructive">{f.error}</p>}
     {actions.error && <p role="alert" className="mb-4 text-sm text-destructive">{actions.error}</p>}
+    {f.data.savedAt && displayed.source !== 'native' && <p role="status" className="mb-4 text-sm text-muted-foreground">{savedNote(f.data.savedAt)} <Button variant="link" size="sm" className="px-1" onClick={f.retry}>Try again</Button></p>}
     {error && displayed.source !== 'native' && <p className="mb-4 text-sm text-muted-foreground">Fedizen couldn’t send your timeline right now. <Button variant="link" size="sm" className="px-1" onClick={f.retry}>Try again</Button></p>}
     <div className="grid grid-cols-[minmax(0,1fr)] items-start gap-8 lg:grid-cols-[minmax(0,1fr)_240px]">
       <div ref={list} className="space-y-6">
@@ -60,7 +65,7 @@ export function FedizenFeed() {
             {nativeNew.revealing ? <Loader2 className="size-4 animate-spin" /> : <ArrowUp className="size-4" />}{fresh.faces.length ? <NewPostFaces faces={fresh.faces} /> : <span className="pr-2">{fresh.count === 1 ? '1 new post' : `${fresh.count}${fresh.gap ? '+' : ''} new posts`}</span>}
           </button>
         </div>}
-        {(restSource ? tl.posts : posts).length ? (restSource ? tl.posts : posts).map(p => <FeedPostCard key={p.id} post={p} actions={actions} />) : error && displayed.source !== 'native' ? null : <p className="text-sm text-muted-foreground">Your Fedizen timeline is empty. Follow people on Fedizen and their posts will appear here.</p>}
+        {(restSource ? tl.posts : posts).length ? (restSource ? tl.posts : posts).map(p => <div key={p.id} data-post-id={p.id}><FeedPostCard post={p} actions={actions} /></div>) : error && displayed.source !== 'native' ? null : <p className="text-sm text-muted-foreground">Your Fedizen timeline is empty. Follow people on Fedizen and their posts will appear here.</p>}
         {restSource && tl.hasOlder && <OlderFooter sentinel={tl.sentinel} loading={tl.loadingOlder} failed={tl.olderFailed} retry={() => void tl.loadOlder()} />}
         {/* Bonfire's own Home: older pages load as the reader nears the end, as the REST Home does. */}
         {displayed.source === 'native' && f.hasMoreNative && <OlderFooter sentinel={nativeEnd} loading={f.loadingMoreNative} failed={f.moreNativeError} retry={f.loadMoreNative} />}</div>

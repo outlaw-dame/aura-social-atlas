@@ -314,12 +314,14 @@ describe('Grouped notifications: allowlisted', () => {
 });
 
 describe('Activity: tab filters, the notifications marker and Follow back', () => {
-  test('grouped notifications take only the tabs’ types; the marker reads and writes notifications only', async () => {
+  test('grouped notifications take only the tabs’ types; markers read and write notifications or Home, one at a time', async () => {
     let called = false;
     globalThis.fetch = (async () => { called = true; return new Response('{}'); }) as unknown as typeof fetch;
     await expect(fedizenGet('t', '/api/v2/notifications?limit=40&types%5B%5D=admin.report')).rejects.toThrow('Unsupported Fedizen read path.');
-    await expect(fedizenGet('t', '/api/v1/markers?timeline%5B%5D=home')).rejects.toThrow('Unsupported Fedizen read path.');
-    await expect(fedizenSend('t', 'POST', '/api/v1/markers', { home: { last_read_id: '1' } })).rejects.toThrow('Unsupported Fedizen write body.');
+    await expect(fedizenGet('t', '/api/v1/markers?timeline%5B%5D=home&timeline%5B%5D=notifications')).rejects.toThrow('Unsupported Fedizen read path.');
+    await expect(fedizenSend('t', 'POST', '/api/v1/markers', { home: { last_read_id: '1' }, notifications: { last_read_id: '1' } })).rejects.toThrow('Unsupported Fedizen write body.');
+    await expect(fedizenSend('t', 'POST', '/api/v1/markers', { home: { last_read_id: '1', extra: 1 } })).rejects.toThrow('Unsupported Fedizen write body.');
+    await expect(fedizenSend('t', 'POST', '/api/v1/markers', { home: { last_read_id: '../x' } })).rejects.toThrow('Unsupported Fedizen write body.');
     await expect(fedizenSend('t', 'POST', '/api/v1/markers', { notifications: { last_read_id: '../x' } })).rejects.toThrow('Unsupported Fedizen write body.');
     expect(called).toBe(false);
   });

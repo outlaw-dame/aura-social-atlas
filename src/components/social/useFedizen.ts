@@ -2,7 +2,7 @@ import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-quer
 import { useServerFn } from '@tanstack/react-start';
 import { useEffect, useRef, useState } from 'react';
 import { clearKeptFeeds } from '@/lib/kept-feeds';
-import { clearHomeCache, readHomeCache, writeHomeCache } from '@/lib/home-timeline';
+import { clearHomeCache, readHomeCache, savedHome, writeHomeCache } from '@/lib/home-timeline';
 import { useAtlasAuth } from './AuthState';
 import { disconnectFedizen, getFedizenHome, getFedizenMessages, getFedizenStatus, startFedizenConnect, type FedizenHome } from '@/lib/fedizen.functions';
 import { getNativeBonfireSnapshot, getNativeBonfireHomeContinuation, getNativeHomeDetails } from '@/lib/bonfire-private.functions';
@@ -28,9 +28,12 @@ export function useFedizen() {
   const cached = typeof window !== 'undefined' && id ? readHomeCache<FedizenHome>(id) : null;
   const q = useQuery({
     queryKey: key,
-    queryFn: () => {
+    queryFn: async () => {
       if (!id) throw new Error('Atlas user is not signed in.');
-      return home({ data: { expectedAtlasUserId: id } });
+      const r = await home({ data: { expectedAtlasUserId: id } });
+      // Fedizen didn't answer and the server had no Home to fall back on: keep the posts already on screen (or kept on
+      // this device), marked with when they were read, rather than an empty page (savedHome, lib/home-timeline).
+      return savedHome(r, qc.getQueryData<FedizenHome>(key), qc.getQueryState(key)?.dataUpdatedAt ?? 0);
     },
     enabled: !!id,
     ...(cached?.data.connected ? { initialData: cached.data, initialDataUpdatedAt: cached.savedAt } : {}),
@@ -41,7 +44,7 @@ export function useFedizen() {
   useEffect(() => {
     if (!id || !q.data) return;
     if (!q.data.connected) { clearHomeCache(id); clearKeptFeeds(id); return; }
-    if (q.data.error) return;
+    if (q.data.error || q.data.savedAt) return;
     const t = setTimeout(() => writeHomeCache(id, q.data), 800);
     return () => clearTimeout(t);
   }, [id, q.data]);
@@ -120,6 +123,8 @@ export function useFedizen() {
 
   return {
     signedIn: !!id,
+    /** The Atlas account Home belongs to (positions and markers are kept under it). */
+    userId: id,
     loading: !!id && q.isLoading,
     data: q.data,
     /** When the first page was fetched (or saved on this device, when Home opened on that). */
