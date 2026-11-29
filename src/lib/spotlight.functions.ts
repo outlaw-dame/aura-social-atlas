@@ -73,6 +73,8 @@ export const getViewerSpotlight = createServerFn({ method: 'POST' })
     const { tokenFor, fedizenGet } = await import('./fedizen.server');
     const connected = await tokenFor(context.userId);
     if (!connected) return { items: [], moderation: null };
+    const mc = await import('./moderation-cache.server');
+    const moderationScope = await mc.moderationScope(context.userId, connected.access_token);
     const { readSpotlightModeration } = await import('./spotlight-moderation.server');
     // Read the local and federated PUBLIC views concurrently. A sparse global
     // first page (often remote actors withheld pending blocked-instance policy)
@@ -81,7 +83,7 @@ export const getViewerSpotlight = createServerFn({ method: 'POST' })
     const { blockedServersOf, withAtlasServers } = await import('./server-blocks.server');
     const [restPolicy, response, local, nativePolicy, atlasServers] = await Promise.all([
       // Kept briefly per person, shared with replies from other servers (moderation-cache.server.ts).
-      (await import('./moderation-cache.server')).cachedModeration(await (await import('./moderation-cache.server')).moderationScope(context.userId, connected.access_token), () => readSpotlightModeration(path => fedizenGet(connected.access_token, path, { requireCompleteModeration: true }))),
+      mc.cachedModeration(moderationScope, () => readSpotlightModeration(path => fedizenGet(connected.access_token, path, { requireCompleteModeration: true }))),
       fedizenGet(connected.access_token, '/api/v1/timelines/public?limit=20'),
       fedizenGet(connected.access_token, '/api/v1/timelines/local?limit=20'),
       // Off by default. An unrecognized schema, incomplete provider snapshot,
@@ -90,6 +92,9 @@ export const getViewerSpotlight = createServerFn({ method: 'POST' })
       // Servers the person blocks in Atlas: never in their Spotlight; unreadable means none from anywhere is shown.
       blockedServersOf(context.userId),
     ]);
+    // Invalidation may occur while the public timelines and native filters
+    // are still loading. Never render using a superseded owner snapshot.
+    if (!mc.isCurrentModeration(moderationScope, restPolicy)) return { items: [], moderation: null };
     const moderation = withAtlasServers(mergeVerifiedOwnerModeration(restPolicy, nativePolicy), atlasServers);
     if (!moderation || (response.status !== 200 && local.status !== 200)) return { items: [], moderation };
     const localPosts = local.status === 200 && Array.isArray(local.data)
@@ -124,14 +129,17 @@ export const getViewerSpotlight = createServerFn({ method: 'POST' })
       return [{ url: card.url, source: { id: typeof author.id === 'string' ? author.id : undefined,
         handle: author.acct, actorUrl }, text: status.content.slice(0, 1400) }];
     }).slice(0, 4);
-    if (!candidates.length) return {
+    if (!candidates.length) {
+      if (!mc.isCurrentModeration(moderationScope, restPolicy)) return { items: [], moderation: null };
+      return {
       items: combineSpotlight(
         linked.filter(it => allowedSpotlightItem(it, moderation)),
         localLinked.filter(it => allowedSpotlightItem(it, moderation)),
         videos.filter(it => allowedSpotlightItem(it, moderation)),
         localVideos.filter(it => allowedSpotlightItem(it, moderation)),
       ), moderation,
-    };
+      };
+    }
     const { resolveAuthorsFor, mediaFor } = await import('./article-author.server');
     await resolveAuthorsFor(candidates.map(c => c.url), 2500).catch(() => new Map());
     const podcasts: SpotlightItem[] = [];
@@ -148,6 +156,9 @@ export const getViewerSpotlight = createServerFn({ method: 'POST' })
         sourceAccounts: [candidate.source], sourceComplete: true, filterText: candidate.text,
       });
     }
+    // Podcast author resolution is another asynchronous window for a block,
+    // mute or account change. Recheck before exposing any recommendation.
+    if (!mc.isCurrentModeration(moderationScope, restPolicy)) return { items: [], moderation: null };
     return { items: combineSpotlight(
       linked.filter(it => allowedSpotlightItem(it, moderation)),
       localLinked.filter(it => allowedSpotlightItem(it, moderation)),
