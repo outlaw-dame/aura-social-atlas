@@ -49,8 +49,13 @@ describe("the person's Fedizen connection", () => {
     const src = readFileSync('src/lib/fedizen.server.ts', 'utf8');
     expect(src).toMatch(/const CONNECTION_MS = 15_000;/);
     expect(src).toMatch(/if \(hit && hit\.until > Date\.now\(\)\) return hit\.value;/);
-    // A failed read isn't kept.
-    expect(src).toMatch(/value\.catch\(\(\) => \{ if \(connections\.get\(userId\)\?\.value === value\) connections\.delete\(userId\); \}\);/);
+    // A failed read isn't kept, and an invalidated async token lookup may
+    // never authorize a stale Fedizen grant.
+    expect(src).toContain('if (connections.get(userId) !== entry) return null;');
+    expect(src).toContain('entry.resolved = conn;');
+    expect(src).toContain('if (connections.get(userId) === entry) connections.delete(userId);');
+    expect(src).toContain('if (previous?.resolved?.access_token)');
+    expect(src).toContain('forgetAccountReads(await accountKey(previous.resolved.access_token));');
     const connect = src.slice(src.indexOf('export async function finishConnect'), src.indexOf('export async function connectionFor'));
     expect(connect).toMatch(/forgetConnection\(userId\);/);
     const disconnect = src.slice(src.indexOf('export async function disconnect'));
