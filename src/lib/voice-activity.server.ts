@@ -42,7 +42,8 @@ const sameHost = (url: unknown, host: string) => {
 const linksTo = (value: unknown, ref: string): boolean => Array.isArray(value)
   ? value.some(v => linksTo(v, ref))
   : value === ref || (object(value) && value.id === ref);
-const publicAudience = (value: ObjectMap) => [value.to, value.cc, value.audience].some(v => linksTo(v, PUBLIC));
+// Public in cc is unlisted addressing; only primary 'to' Public qualifies.
+const publicAudience = (value: ObjectMap) => linksTo(value.to, PUBLIC);
 const validDate = (value: unknown, now: number) => {
   if (typeof value !== 'string' || !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d/.test(value)) return null;
   const stamp = Date.parse(value);
