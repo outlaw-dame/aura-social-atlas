@@ -723,8 +723,10 @@ export async function fedizenGet(token: string, path: string, opts: { requireCom
   // Fedizen's rate limit (fedizen-rate-limit.ts): wait it out rather than ask again; a post read moments ago is reused.
   void import('./fedizen-request-stages.server').then(m => m.watchFedizenRequests());
   const account = await accountKey(token);
-  // A short limit is waited out; a long one refuses at once (asking again only extends it).
-  if (!(await holdForLimit(account))) return { status: 429, data: [], failure: 'refused' };
+  // Reads must not create an unbounded collection of sleeping request
+  // handlers during Retry-After; clients can try later. Writes retain
+  // their separate bounded hold policy below.
+  if (waitLeft(account) > 0) return { status: 429, data: [], failure: 'refused' };
   const isStatus = STATUS_PATH.test(path);
   if (isStatus) {
     const hit = cachedStatus(account, path);
