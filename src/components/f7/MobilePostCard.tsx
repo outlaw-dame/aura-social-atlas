@@ -7,7 +7,7 @@ import { openCollection } from '@/lib/collections';
 import { openGroup } from '@/lib/groups';
 import { openTag } from '@/lib/hashtags';
 import { BoostedBy, canOpen, openAuthor } from '@/components/social/PostPeople';
-import { ReplyParent } from '@/components/social/ReplyParent';
+import { ReplyParent, ReplyParentUnavailable } from '@/components/social/ReplyParent';
 import { PollView } from '@/components/social/PollView';
 import { useIsDeleted, useIsMine } from '@/components/social/useOwnPosts';
 import { useTagLine } from '@/components/social/useFeeds';
@@ -136,7 +136,9 @@ function MobilePostCardBody({ post: p, actions, reasons, inTag, mode = 'feed' }:
       {mode === 'feed' && <FollowedTagLine tags={tagLine} />}
       {mode === 'feed' && <MobileReasonChips reasons={reasons} />}
       <BoostedBy post={p} className="atlas-post-boosted" onTag={openTag} />
-      {mode === 'feed' && p.replyTo?.post && <ReplyParent post={p.replyTo.post} onTag={openTag} Gate={({ post, children }) => <MobileFilterGate post={post} card={false}>{children}</MobileFilterGate>} />}
+      {mode === 'feed' && p.replyTo && (p.replyTo.post
+        ? <ReplyParent post={p.replyTo.post} onTag={openTag} Gate={({ post, children }) => <MobileFilterGate post={post} card={false}>{children}</MobileFilterGate>} />
+        : <ReplyParentUnavailable />)}
       <div className="atlas-post-head">
         {canOpen(p)
           ? <button type="button" className="atlas-author-button atlas-author-fill" onClick={() => openAuthor(p)} aria-label={`${p.author} ${p.handle}. Open their profile`}><Avatar post={p} /><span className="atlas-post-who"><b>{p.author}</b><small>{p.handle}</small></span></button>
