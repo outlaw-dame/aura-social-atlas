@@ -108,8 +108,8 @@ describe('fail-closed moderation cache invalidation', () => {
     const spotlight = readFileSync('src/lib/spotlight.functions.ts', 'utf8');
     const replies = readFileSync('src/lib/origin-replies.functions.ts', 'utf8');
     // Both paths have asynchronous enrichment after the initial strict read.
-    expect(spotlight.match(/mc\\.isCurrentModeration\\(moderationScope, restPolicy\\)/g)?.length).toBe(3);
-    expect(replies.match(/mc\\.isCurrentModeration\\(uid, rest\\)/g)?.length).toBe(2);
+    expect(spotlight.match(/mc\.isCurrentModeration\(moderationScope, restPolicy\)/g)?.length).toBe(3);
+    expect(replies.match(/mc\.isCurrentModeration\(uid, rest\)/g)?.length).toBe(2);
   });
 
   test('rejected or synchronously throwing upstream reads return null and are retriable', async () => {
