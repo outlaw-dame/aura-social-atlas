@@ -88,12 +88,17 @@ export function mergeNativeBonfirePages(
   };
 }
 
-/** Cursor loops or runaway pagination should never trigger more requests. */
+/**
+ * The old 10-page guard truncated Home after ~200 activities even when Bonfire
+ * returned another cursor. Allow a bounded 800-activity reading window instead,
+ * while still stopping repeated cursors, exhausted pages and account mismatches.
+ * This is a client memory guard, not a claim that the provider has no older posts.
+ */
 export function nextNativeHomeCursor(
   pages: readonly NativeBonfireSnapshot[],
   usedCursors: readonly (string | null)[],
 ): string | undefined {
-  if (pages.length === 0 || pages.length >= 10) return undefined;
+  if (pages.length === 0 || pages.length >= 40) return undefined;
   const first = pages[0];
   const last = pages[pages.length - 1];
   if (first?.status !== 'available' || !first.identity?.user?.id ||
