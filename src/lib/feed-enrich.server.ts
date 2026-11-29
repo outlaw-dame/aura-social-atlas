@@ -57,14 +57,31 @@ function withParents(posts: FedizenPost[], found: Map<string, FedizenPost>): Fed
 
 export async function withArticleAuthorsAndFaces(posts: FedizenPost[], budgetMs = 2000): Promise<FedizenPost[]> {
   // Authors' and boosters' real avatars where Fedizen gave its placeholder, alongside the article work.
-  const [withAuthors, faces] = await Promise.all([withArticleAuthorsOnly(posts, budgetMs), actorAvatars(posts.flatMap(p => [
-    ...(!p.avatar && p.actor ? [p.actor] : []), ...(p.booster && !p.booster.avatar && p.booster.actor ? [p.booster.actor] : []),
-  ]), Math.min(budgetMs, 1500))]);
-  if (!faces.size) return withAuthors;
+  const [withAuthors, faces, originVideos] = await Promise.all([
+    withArticleAuthorsOnly(posts, budgetMs),
+    actorAvatars(posts.flatMap(p => [
+      ...(!p.avatar && p.actor ? [p.actor] : []), ...(p.booster && !p.booster.avatar && p.booster.actor ? [p.booster.actor] : []),
+    ]), Math.min(budgetMs, 1500)),
+    // Bonfire sometimes projects PeerTube/Loops as text-only Mastodon
+    // statuses. A bounded origin read of explicit PUBLIC video objects fixes
+    // the missing player without a new GraphQL API, signing credentials or
+    // waiting serially for actor avatars and article attribution.
+    import('./origin-video.server').then(m => m.originVideosFor(posts, Math.min(budgetMs, 1250))).catch(() =>
+      new Map<string, import('./origin-video.server').OriginVideo>()),
+  ]);
+  if (!faces.size && !originVideos.size) return withAuthors;
   return withAuthors.map(p => {
     const a = !p.avatar && p.actor ? faces.get(p.actor) : undefined;
     const b = p.booster && !p.booster.avatar && p.booster.actor ? faces.get(p.booster.actor) : undefined;
-    return a || b ? { ...p, ...(a ? { avatar: a } : {}), ...(b && p.booster ? { booster: { ...p.booster, avatar: b } } : {}) } : p;
+    const origin = !p.video && p.uri ? originVideos.get(p.uri) : undefined;
+    // An AP origin may explicitly label its video sensitive even when the
+    // intermediary omitted its media flags. Never downgrade sensitivity.
+    return a || b || origin ? {
+      ...p,
+      ...(a ? { avatar: a } : {}),
+      ...(b && p.booster ? { booster: { ...p.booster, avatar: b } } : {}),
+      ...(origin ? { video: origin.video, ...(origin.sensitive ? { sensitive: true } : {}) } : {}),
+    } : p;
   });
 }
 
