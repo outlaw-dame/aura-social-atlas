@@ -6,6 +6,7 @@ import type { FediProfile } from '@/lib/fedi-profile';
 import { mergeProfilePosts } from '@/lib/profile-posts';
 import { getFedizenStatus } from '@/lib/fedizen.functions';
 import { fullAcct } from '@/lib/fedizen-feed';
+import { voiceExclusionKey } from '@/lib/voices';
 import { OPEN_FEDI_PROFILE_EVENT, type FediProfileTarget } from '@/lib/fedi-profile';
 import { useAtlasAuth } from './AuthState';
 
@@ -65,10 +66,23 @@ export function useFediFollow(acct: string | undefined, actor: string | undefine
       if (!id || !acct || !actor) return { ok: false as const, error: 'not-connected' as const };
       return write({ data: { expectedAtlasUserId: id, acct, actor, on } });
     },
-    onSuccess: r => {
-      if (r.ok) qc.setQueryData(['fedi-follow', id, acct, actor], (old: { canWrite: boolean } | undefined) => ({ canWrite: old?.canWrite ?? true, state: r.state }));
+    onSuccess: (r, on) => {
+      if (r.ok) {
+        qc.setQueryData(['fedi-follow', id, acct, actor], (old: { canWrite: boolean } | undefined) => ({ canWrite: old?.canWrite ?? true, state: r.state }));
+        // The owner follows (or has requested to follow) this creator NOW.
+        // Suppress them from Voices in the same UI tick; the server's
+        // paginated following read may not include pending requests.
+        const normalized = fullAcct(acct)?.toLowerCase();
+        if (id && normalized) qc.setQueryData<string[]>(voiceExclusionKey(id), previous => {
+          const existing = previous ?? [];
+          return on && (r.state === 'following' || r.state === 'requested')
+            ? existing.includes(normalized) ? existing : [...existing, normalized]
+            : existing.filter(x => x !== normalized);
+        });
+      }
       void qc.invalidateQueries({ queryKey: ['fedizen-home'] });
-      // Voices to know leaves out who they follow.
+      // Re-check all accepted follows; a failed/incomplete refresh must not
+      // be interpreted as "follows nobody".
       void qc.invalidateQueries({ queryKey: ['fedizen-followed-handles', id] });
     },
   });
