@@ -15,6 +15,7 @@ export const FEDIZEN_READ_BUDGET = {
   perAccountOrdinary: 4,
   perAccountModeration: 6,
   maxWaiting: 64,
+  perAccountWaiting: 8,
   ordinaryWaitMs: 1_500,
   moderationWaitMs: 6_000,
 } as const;
@@ -37,7 +38,8 @@ export class FedizenReadBudget {
   constructor(private readonly limits: {
     ordinary: number; reservedModeration: number;
     perAccountOrdinary: number; perAccountModeration: number;
-    maxWaiting: number; ordinaryWaitMs: number; moderationWaitMs: number;
+    maxWaiting: number; perAccountWaiting?: number;
+    ordinaryWaitMs: number; moderationWaitMs: number;
   } = FEDIZEN_READ_BUDGET) {}
 
   /** A refused admission MUST return the caller's fail-closed response. */
@@ -50,7 +52,21 @@ export class FedizenReadBudget {
     // already-saturated owners. Strict moderation may also use reserved
     // capacity immediately despite an ordinary wait queue being full.
     const mayStartNow = this.permit({ account, priority }) !== null;
-    if (this.waiting.length >= this.limits.maxWaiting && !mayStartNow) return Promise.resolve(refused());
+    if (!mayStartNow) {
+      // A single active account must not take every waiting position. The
+      // limit is per account AND class so a long ordinary feed cannot take
+      // strict moderation's queue space. Reserve one quarter of the global
+      // waiting slots for moderation; ordinary reads never occupy these.
+      const ownQueued = this.waiting.filter(j => j.account === account && j.priority === priority).length;
+      const ordinaryQueued = priority === 'ordinary'
+        ? this.waiting.filter(j => j.priority === 'ordinary').length : 0;
+      const ordinaryQueueLimit = this.limits.maxWaiting - Math.floor(this.limits.maxWaiting / 4);
+      if (ownQueued >= (this.limits.perAccountWaiting ?? 8) ||
+          this.waiting.length >= this.limits.maxWaiting ||
+          (priority === 'ordinary' && ordinaryQueued >= ordinaryQueueLimit)) {
+        return Promise.resolve(refused());
+      }
+    }
     return new Promise<T>(resolve => {
       const job: Pending = { account, priority, run, refused,
         resolve: resolve as (v: unknown) => void, allowed };
@@ -77,10 +93,11 @@ export class FedizenReadBudget {
   }
   private pump() {
     for (;;) {
-      // Prioritize complete user moderation; ordinary reads cannot consume
-      // the two capacity slots kept for it.
-      let index = this.waiting.findIndex(j => j.priority === 'moderation' && this.permit(j));
-      if (index === -1) index = this.waiting.findIndex(j => this.permit(j));
+      // Always give reserved capacity to moderation. Ordinary capacity is
+      // otherwise FIFO across classes: endlessly arriving moderation must
+      // not starve an older ordinary read while its reserved slots are busy.
+      let index = this.waiting.findIndex(j => j.priority === 'moderation' && this.permit(j) === 'reserved');
+      if (index === -1) index = this.waiting.findIndex(j => this.permit(j) !== null);
       if (index === -1) return;
       const job = this.waiting.splice(index, 1)[0]!;
       if (job.timer) clearTimeout(job.timer);
