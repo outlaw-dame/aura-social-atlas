@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { ChevronDown, ChevronUp, CornerUpLeft, X } from 'lucide-react';
-import { closeEmbed, dockedHeight, embedPlayerState, registerEmbedStage, setEmbedCollapsed, unregisterEmbedStage, useEmbedPlayer } from '@/lib/embed-player';
+import { closeEmbed, dockedHeight, embedPlayerState, registerEmbedStage, revealEmbedSlot, setEmbedCollapsed, unregisterEmbedStage, useEmbedPlayer } from '@/lib/embed-player';
 import { clearOf, clipArea, defaultCorner, inlineClip, insetWithin, intersect, nearestCorner, shownFraction, stayInline, type Box, type Corner } from '@/lib/embed-geometry';
 
 const HEADER = 40;
@@ -227,9 +227,14 @@ export function EmbedStage() {
   const firstSlot = () => embedPlayerState().slots.find(x => x.isConnected);
   const backToPost = () => {
     setEmbedCollapsed(false);
-    const slot = firstSlot();
-    if (slot) slot.scrollIntoView({ behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth', block: 'center' });
-    else if (now.url) window.open(now.url, '_blank', 'noopener,noreferrer');
+    const slots = embedPlayerState().slots.filter(x => x.isConnected);
+    const slot = slots.find(onShownPage) ?? slots[0];
+    if (!slot) { if (now.url) window.open(now.url, '_blank', 'noopener,noreferrer'); return; }
+    // Its tab or page may be behind another (another tab, a pushed page, a popup): bring it to the front first (the
+    // phone app knows how; it does nothing when it's already there), then scroll.
+    revealEmbedSlot(slot);
+    requestAnimationFrame(() => requestAnimationFrame(() =>
+      slot.scrollIntoView({ behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth', block: 'center' })));
   };
   const close = () => {
     // Focus was on the player, which is going: give it back to the post's Play button.

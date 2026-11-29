@@ -89,6 +89,11 @@ export function dockedHeight(embed: MediaEmbed): number {
   return Math.min(h, embed.provider === 'spotify' ? 152 : 176);
 }
 
+/** How the app brings a slot's page to the front (its tab, the pushed page it is behind); the phone app sets it. */
+let revealer: ((slot: HTMLElement) => void) | null = null;
+export function setEmbedRevealer(fn: ((slot: HTMLElement) => void) | null) { revealer = fn; }
+export function revealEmbedSlot(slot: HTMLElement) { try { revealer?.(slot); } catch { /* the page may have changed under it */ } }
+
 const subscribe = (l: () => void) => { listeners.add(l); return () => { listeners.delete(l); }; };
 const IDLE: EmbedState = { slots: [], collapsed: false, stage: null };
 export function useEmbedPlayer(): EmbedState {
