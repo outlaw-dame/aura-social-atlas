@@ -162,7 +162,6 @@ export function VoicesToKnow() {
     {followStatus === 'unavailable' && <p className="text-xs text-muted-foreground">Your complete Fedizen following list is unavailable, so Atlas has paused personalized suggestions rather than recommending accounts you already follow. <button type="button" onClick={retryFollows} className="underline">Retry</button></p>}
     {activityChecking && !voices.length && followStatus !== 'unavailable' && <p className="text-xs text-muted-foreground">Checking creators’ recent public posts before recommending them…</p>}
     {!activityChecking && !voices.length && (followStatus === 'public' || followStatus === 'verified') && <p className="text-xs text-muted-foreground">No recently active public creators could be verified from the available directories.</p>}
-    {translation.enabled && !translation.hasEngine && !!voices.length && <p className="mb-3 text-[11px] text-muted-foreground">To translate creator descriptions, set up a translation service in Settings → Intelligence.</p>}
     <ul className="space-y-5">{voices.map(v => {
       return <li key={v.id} className="border-b border-border pb-5 animate-in fade-in duration-500">
         <button type="button" onClick={() => open(v)} className="group flex w-full items-start gap-3 text-left" aria-label={`${v.name} on ${v.network}`}>
