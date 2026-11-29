@@ -144,6 +144,13 @@ export function mediaOf(list: Status['media_attachments']): PostMedia[] {
   return out;
 }
 
+/** `media` for a post, when it has any images. One type, not a union of two: every union spread in fromStatuses's
+ *  object doubles the work of checking it, and it already has many. */
+function mediaField(list: Status['media_attachments']): { media?: PostMedia[] } {
+  const m = mediaOf(list);
+  return m.length ? { media: m } : {};
+}
+
 /** An image's shape from Mastodon-style media meta (original first, then the preview's), if it's sane. */
 export function imageSizeOf(meta: unknown): { w: number; h: number } | undefined {
   const m = meta as { original?: { width?: unknown; height?: unknown } | null; small?: { width?: unknown; height?: unknown } | null } | null | undefined;
@@ -216,7 +223,7 @@ export function fromStatuses(list: Status[]): FedizenPost[] {
       ...(() => { const e = emojiMap(o.emojis); return e ? { emojis: e } : {}; })(),
       image: http(o.media_attachments?.find(m => m.type === 'image')?.preview_url ?? o.media_attachments?.find(m => m.type === 'image')?.url),
       ...(() => { const size = imageSizeOf(o.media_attachments?.find(m => m.type === 'image')?.meta); return size ? { imageSize: size } : {}; })(),
-      ...(() => { const m = mediaOf(o.media_attachments); return m.length ? { media: m } : {}; })(),
+      ...mediaField(o.media_attachments),
       // A FediBuzz relay's boost is where the post came from (a hashtag, a server), not someone who boosted it.
       ...(() => {
         if (!s.reblog) return {};
