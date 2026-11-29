@@ -83,15 +83,18 @@ export class FedizenReadBudget {
       if (!slot) { job.resolve(job.refused()); continue; }
       this[slot]++;
       this.accounts.set(job.account, (this.accounts.get(job.account) ?? 0) + 1);
+      const finish = (value: unknown) => {
+        // Free the slot before resolving the caller. A subsequent GET
+        // started in the same microtask should never see stale capacity.
+        this[slot]--;
+        const n = (this.accounts.get(job.account) ?? 1) - 1;
+        if (n) this.accounts.set(job.account, n);
+        else this.accounts.delete(job.account);
+        this.pump();
+        job.resolve(value);
+      };
       void Promise.resolve().then(() => job.allowed() ? job.run() : job.refused())
-        .then(job.resolve, () => job.resolve(job.refused()))
-        .finally(() => {
-          this[slot]--;
-          const n = (this.accounts.get(job.account) ?? 1) - 1;
-          if (n) this.accounts.set(job.account, n);
-          else this.accounts.delete(job.account);
-          this.pump();
-        });
+        .then(finish, () => finish(job.refused()));
     }
   }
 
