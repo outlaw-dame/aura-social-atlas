@@ -26,7 +26,13 @@ These observations confirm upstream pressure and a diagnostic-logging incident, 
 | Embeds PR #313 | Supported URLs map exact hosts/IDs, embeds click-to-load; small per-card client host effect. | Verify iframe count 0 before tap and 1 while active; no autoplay or unbounded preload; profile 100+ cards before merge. |
 | Media viewer PR #318 (stacked on #314) | PhotoSwipe dynamically loaded on interaction; multi-image previews and full-size image display can increase network/memory. | Verify lazy image load, cancel/release full-size resources on close, carousel memory and mobile GPU use under 100+ cards, sensitive media protections and proper cleanup. |
 | Following layout PR #309 | Single component layout/structural change, no newly observed data-layer fan-out. | Confirm no hidden extra fetches/subscriptions and no regression in older-post pagination. |
-| Cloudflare tunnel / telemetry | Railway HTTP dashboard visibility incomplete for tunneled ingress; application error log storm can itself hurt efficiency. | Instrument or observe **redacted**, aggregated request counts/latency/errors at the tunnel/app layer, without raw private URLs, handles, tokens or bodies. Investigate aborted SSR and log storm separately. |
+| Cloudflare tunnel / telemetry | Railway HTTP dashboard visibility incomplete for tunneled ingress; application error log storm can itself hurt efficiency. | Added one-minute, bounded per-route **outbound Fedizen** histograms (response-header latency buckets, 429s, transport failures) and eliminated alphabetic actor/post identifiers from route labels. This does **not** measure browser-visible latency or prove the log storm gone: verify on deployed staging, instrument the end-to-end client path separately. |
+
+## Implemented telemetry and its interpretation
+
+`src/lib/fedizen-read-telemetry.ts` aggregates only real upstream GET attempts after admission, in one **process-local** minute window. Each report includes outbound attempt counts, 429s, transport/5xx failures and approximate p50/p95/p99 **upper histogram buckets** of time to Fedizen response headers, per redacted structural route. The number of route categories is bounded to 48 with overflow; reports contain no usernames, tokens, cursors, account-specific paths or response bodies. A quiet process emits no timer-driven reports; the next read flushes a completed window. Logging failure cannot make an application read fail.
+
+The release gate **is still open**: this code has not by itself established any reduction in upstream request rate, eliminated 429s, or measured UI p50/p95/p99. Use deliberately consented staging browser sessions; collect redacted summaries before and after deployment, and measure time to **visible moderated content** separately. Process-local metrics are not fleet-global admission, and tunnel-excluded Railway proxy HTTP panels remain insufficient for acceptance.
 
 ## Capacity/architecture limits
 
