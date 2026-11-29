@@ -136,10 +136,14 @@ describe('safe creator image presentation', () => {
     expect(avatar).toContain('isPublicHttpsUrl(voice.avatar)');
     expect(avatar).toContain('avatarUsable(voice.avatar)');
     expect(avatar).toContain('noteFailedAvatar(source)');
+    // Framework7 assigns slots to direct ListItem children from their
+    // component props, not merely DOM attributes on nested output.
+    expect(avatar).toContain("slot?: 'media'");
+    expect(avatar).toContain('slot={slot}');
     expect(avatar).toContain('update(n => n + 1)');
     expect(avatar).toContain('referrerPolicy="no-referrer"');
     expect(desktop).toContain('<VoiceAvatar voice={v} />');
-    expect(phone).toContain('<VoiceAvatar voice={x} phone />');
+    expect(phone).toContain('<VoiceAvatar voice={x} phone slot="media" />');
   });
 });
 
