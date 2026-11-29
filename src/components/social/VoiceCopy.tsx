@@ -84,7 +84,7 @@ export function useVoiceTranslationService(): VoiceTranslationService {
         if (valid) return { texts: valid, via: 'deepl' };
       }
     } else if (prefs.cloud === 'ai') {
-      const response = await ai.translate({ texts, target, ...(source ? { source } : {}) }).catch(() => ({ error: 'unavailable' as const }));
+      const response = await ai.translate({ texts, target, ...(source ? { source } : {}) }, permitted).catch(() => ({ error: 'unavailable' as const }));
       if ('texts' in response) {
         const valid = acceptVoiceCopy(response.texts, texts.length);
         if (valid) return { texts: valid, via: 'ai' };
