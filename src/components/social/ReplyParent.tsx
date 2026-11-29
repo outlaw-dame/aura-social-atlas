@@ -9,6 +9,15 @@ import { replyParentFallback } from '@/lib/reply-parent-preview';
 import { isPublicHttpsUrl } from '@/lib/article-author';
 
 /**
+ * When the provider did not supply a readable parent (blocked, deleted,
+ * unavailable or the bounded hydration budget expired), do not infer which
+ * cause it was or disclose any parent content or author details.
+ */
+export function ReplyParentUnavailable() {
+  return <p className="atlas-reply-parent-body text-muted-foreground" role="note">In reply to another post · Parent preview unavailable</p>;
+}
+
+/**
  * The post a reply answers, above the reply in a feed, joined to it by a thread line (as Ivory and Phanpy show a
  * reply's context; Bonfire's own feed only says "reply in thread"). Compact: avatar, name, time, a few lines of text
  * and the first image. `Gate` applies the reader's keyword filters to it, as to any post (desktop or phone gate).
