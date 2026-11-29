@@ -190,8 +190,8 @@ async function discoverPublicDirectories(): Promise<DiscoveryResult> {
       voices: [...(loops ?? []), ...misskey.flatMap(m => m ?? []), ...mastodon.flatMap(m => m ?? [])],
       sources: {
         loops: loops !== null,
-        misskey: misskey.some(x => x !== null),
-        mastodonDirectories: mastodon.some(x => x !== null),
+        misskey: misskey.every(x => x !== null),
+        mastodonDirectories: mastodon.every(x => x !== null),
       },
     };
     directoriesCache = { at: Date.now(), result };
