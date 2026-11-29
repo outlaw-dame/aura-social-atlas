@@ -68,6 +68,11 @@ export function MobileVoicesToKnow() {
     <BlockFooter className="atlas-voices-blurb"><span>{VOICE_BLURB[v.kind]}</span>
       <Link onClick={v.next} aria-label="Show more voices"><Icon ios="f7:arrow_2_circlepath" md="material:refresh" /> {(v.page % v.pages) + 1}/{v.pages}</Link>
     </BlockFooter>
+    {v.followStatus === 'checking' && <BlockFooter>Checking your Fedizen following list before recommending public creators…</BlockFooter>}
+    {v.followStatus === 'unavailable' && <BlockFooter>
+      Your complete following list is unavailable. Suggestions are paused to avoid showing accounts you already follow.
+      <button type="button" className="underline" onClick={v.retryFollows}>Retry</button>
+    </BlockFooter>}
     <List strong inset dividers mediaList>
       {v.voices.map(x => <ListItem key={x.id} link="#" onClick={() => v.open(x)} title={x.name} subtitle={x.handle}
 >
