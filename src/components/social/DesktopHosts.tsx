@@ -2,6 +2,7 @@ import { CollectionDialog, useCollectionOpener } from './CollectionsDesktop';
 import { FediProfileDialog } from './FediProfileDialog';
 import { MiniPlayer } from './MiniPlayer';
 import { VideoDock } from './VideoDock';
+import { EmbedStage } from './EmbedStage';
 import { useFediProfileOpener } from './useFediProfile';
 import { useCallback } from 'react';
 import { useNavigate } from '@tanstack/react-router';
@@ -28,6 +29,7 @@ export function DesktopHosts({ collections }: { collections: CollectionOpener })
     <CollectionDialog target={collections.target} onClose={collections.close} />
     <MiniPlayer />
     <VideoDock />
+    <EmbedStage />
     <SemanticIndexer />
     <LiveUpdates />
   </>;

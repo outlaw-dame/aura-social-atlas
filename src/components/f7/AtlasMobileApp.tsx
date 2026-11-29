@@ -49,6 +49,7 @@ import { VoicesToKnow } from '@/components/social/VoicesToKnow';
 import { describeProfile, type DeviceProfile } from '@/lib/device-profile';
 import { useDeviceProfile } from '@/lib/use-device-profile';
 import { VideoDock } from '@/components/social/VideoDock';
+import { EmbedStage } from '@/components/social/EmbedStage';
 import { registerAppServiceWorker } from '@/lib/register-sw';
 import { useComposeIntent } from '@/lib/compose-intent';
 import { ThreadPage } from './Thread';
@@ -389,6 +390,7 @@ export default function AtlasMobileApp() {
       <FediProfilePopup target={fediProfile.target} onClose={fediProfile.close} />
       <MiniPlayer />
       <VideoDock />
+      <EmbedStage />
       <SemanticIndexer />
       <LiveUpdates />
       {assistantEnabled && <AssistantPopup opened={chatOpen} onClose={() => setChatOpen(false)} />}

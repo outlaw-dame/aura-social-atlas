@@ -1,6 +1,6 @@
-import { useEffect, useId, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type { PostArticle } from '@/lib/fedizen-feed';
-import { claimMedia, releaseMedia } from '@/lib/media-focus';
+import { attachEmbedSlot, detachEmbedSlot, playEmbed, setEmbedCollapsed, useEmbedPlayer } from '@/lib/embed-player';
 import { mediaEmbedFor, type MediaEmbed } from '@/lib/media-embeds';
 import { RichLink } from './RichLink';
 
@@ -21,27 +21,36 @@ function PlayGlyph() {
 /**
  * A link to YouTube, Spotify, Apple Music and the rest, played in place by the service's own player. Until the
  * reader taps Play it's a picture with a play button and nothing is fetched from the service (as Mastodon's own
- * cards do); then the service's player loads in the same space, so nothing below moves. One thing plays at a time:
- * starting this closes any other embed and pauses Atlas's own podcast and video players, and they close this one
- * (an iframe can't be paused from outside, so it's unloaded). The preview's title, summary and verified creators
+ * cards do); then the service's player loads in the same space, so nothing below moves, and keeps playing while the
+ * reader scrolls on or opens other pages (EmbedStage docks it). One thing plays at a time: starting this closes any
+ * other embed and pauses Atlas's own podcast and video players, and they close this one (an iframe can't be paused
+ * from outside, so it's unloaded). The preview's title, summary and verified creators
  * stay under a video; music players show their own title, so only the creators and a link to the service follow.
  */
 export function MediaEmbedCard({ article, embed }: { article: PostArticle; embed: MediaEmbed }) {
-  const owner = useId();
-  const [playing, setPlaying] = useState(false);
+  const player = useEmbedPlayer();
+  const mine = player.now?.key === embed.src;
+  const slot = useRef<HTMLDivElement>(null);
   const [imageOk, setImageOk] = useState(true);
-  useEffect(() => () => releaseMedia(owner), [owner]);
-  const play = () => { claimMedia(owner, () => setPlaying(false)); setPlaying(true); };
+  // While this link is the one playing, this card's box is its home: the player (EmbedStage, one for all of Atlas)
+  // sits over it while it's on screen, and docks when it isn't or this card goes away.
+  useEffect(() => {
+    const el = slot.current;
+    if (!mine || !el) return;
+    attachEmbedSlot(embed.src, el);
+    return () => detachEmbedSlot(embed.src, el);
+  }, [mine, embed.src]);
+  const play = () => playEmbed({ key: embed.src, embed, title: article.title, url: article.url }, slot.current);
   const image = article.image && imageOk ? article.image : undefined;
   const label = article.title ? `Play “${article.title}” on ${embed.name}` : `Play on ${embed.name}`;
   const stage = embed.kind === 'video'
     ? { aspectRatio: String(embed.aspect ?? 16 / 9) }
     : { height: `${embed.height ?? 152}px` };
   return <div className={`atlas-embed atlas-embed-${embed.kind}${embed.kind === 'video' && (embed.aspect ?? 1.7) < 1 ? ' is-portrait' : ''}`} data-provider={embed.provider}>
-    <div className="atlas-embed-stage" style={stage}>
-      {playing
-        ? <iframe src={embed.src} title={article.title ? `${embed.name}: ${article.title}` : `${embed.name} player`} allow={embed.allow}
-            sandbox={embed.sandbox} allowFullScreen referrerPolicy="strict-origin-when-cross-origin" className="atlas-embed-frame" />
+    <div ref={slot} className={`atlas-embed-stage${mine ? ' is-playing' : ''}`} style={stage}>
+      {mine
+        // The player is drawn over this box; while it's docked, the box says where it went.
+        ? <button type="button" className="atlas-embed-away" onClick={() => setEmbedCollapsed(false)}>Playing in the mini player</button>
         : <button type="button" className={`atlas-embed-facade${image ? ' has-image' : ''}`} onClick={play} aria-label={label}>
             {image && <img src={image} alt="" loading="lazy" referrerPolicy="no-referrer" onError={() => setImageOk(false)} />}
             {embed.kind === 'audio' && image && <img className="atlas-embed-art" src={image} alt="" loading="lazy" referrerPolicy="no-referrer" />}
