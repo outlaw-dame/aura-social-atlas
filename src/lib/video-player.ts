@@ -136,6 +136,9 @@ function mediaSession(video: FediVideo) {
   on('seekbackward', d => { if (el) seekVideo(el.currentTime - (d.seekOffset ?? 10)); });
   on('seekforward', d => { if (el) seekVideo(el.currentTime + (d.seekOffset ?? 10)); });
   on('seekto', d => { if (d.seekTime != null) seekVideo(d.seekTime); });
+  // Leaving Atlas's tab while a video plays: the browser asks the page to enter picture-in-picture (Chrome 142+,
+  // "automatic picture-in-picture"), so the video keeps showing over other tabs and apps, as Arc does across tabs.
+  on('enterpictureinpicture' as MediaSessionAction, () => { if (el && !el.paused && !document.pictureInPictureElement) void systemPip(); });
 }
 
 /** Play this video in its post (loading it if another was playing), or pause it. */

@@ -37,11 +37,25 @@ describe('consent-gated public media previews', () => {
   });
 
   test('the playing state is keyed to an exact URL and never persists across a changed source', () => {
+    // With the mini player (#316) the one player's store keeps what plays, keyed by the player's exact src: a card is
+    // the one playing only while its src is that key, so a changed link is a facade again and needs a new Play.
     const src = readFileSync('src/components/social/MediaEmbed.tsx', 'utf8');
-    expect(src).toContain('const playing = authorizedSrc === embed.src && canInline');
+    expect(src).toContain('const mine = player.now?.key === embed.src');
+    expect(src).toContain('playEmbed({ key: embed.src');
     expect(src).toContain('key={embed.src}');
-    expect(src).toContain('claimMedia(owner, () => setAuthorizedSrc(null))');
-    expect(src).toContain('localOnly={!playing}');
+    expect(src).toContain('localOnly={!mine}');
     expect(src).toContain('observer.disconnect()');
+  });
+
+  test('another link playing never makes this card play', async () => {
+    const { playEmbed, closeEmbed, embedPlayerState } = await import('../src/lib/embed-player');
+    const yt = mediaEmbedFor(article.url, 'atlas.example')!;
+    const sp = mediaEmbedFor('https://open.spotify.com/track/4uLU6hMCjMI75M1A2tKUQC', 'atlas.example')!;
+    playEmbed({ key: sp.src, embed: sp, url: 'https://open.spotify.com/track/4uLU6hMCjMI75M1A2tKUQC' }, null);
+    expect(embedPlayerState().now?.key).toBe(sp.src);
+    const html = renderToStaticMarkup(<MediaEmbedCard article={article} embed={yt} />);
+    expect(html).not.toMatch(/<(img|iframe)\b/i);
+    expect(html).toContain('atlas-embed-facade');
+    closeEmbed();
   });
 });
