@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { clearPosition, findStep, POSITION_MAX_AGE, readPosition, whereToOpen, writePosition } from '../src/lib/reading-position';
-import { savedHome, savedNote } from '../src/lib/home-timeline';
+import { appendOlder, savedHome, savedNote } from '../src/lib/home-timeline';
 import { _clearKeptHomes, forgetHome, KEEP_MS, keepHome, keptHome } from '../src/lib/home-keep.server';
 
 const store = new Map<string, string>();
@@ -10,6 +10,15 @@ const store = new Map<string, string>();
 };
 afterEach(() => { store.clear(); _clearKeptHomes(); });
 const post = (id: string) => ({ id, author: 'A', handle: '@a', paragraphs: [id] }) as never;
+
+describe('older page deduplication', () => {
+  test('removes duplicates within the new page and against previously shown posts', () => {
+    const list = [{ id: 'a' }, { id: 'b' }];
+    const result = appendOlder(list, [{ id: 'b' }, { id: 'c' }, { id: 'c' }, { id: 'd' }]);
+    expect(result.map(p => p.id)).toEqual(['a', 'b', 'c', 'd']);
+    expect(list.map(p => p.id)).toEqual(['a', 'b']);
+  });
+});
 
 describe('where the reader left Home', () => {
   test('kept per person and feed, for six hours', () => {
