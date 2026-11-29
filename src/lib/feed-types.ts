@@ -1,5 +1,6 @@
 import { useSyncExternalStore } from 'react';
 import type { FedizenPost } from './fedizen-feed';
+import { isPublicHttpsUrl } from './article-author';
 import type { GroupPost } from './groups';
 
 /**
@@ -42,14 +43,25 @@ export function rankForYou(sources: { following: FedizenPost[]; tags: { tag: str
   // the same post different URLs), else by URL.
   type Entry = { post: FedizenPost; reasons: ForYouReason[]; boost: number };
   const entries: Entry[] = [];
-  const byId = new Map<string, Entry>(), byUrl = new Map<string, Entry>();
+  const byId = new Map<string, Entry>(), byUri = new Map<string, Entry>(), byActivity = new Map<string, Entry>();
   const add = (p: FedizenPost, r: ForYouReason, boost = 0) => {
-    const e = (p.statusId ? byId.get(p.statusId) : undefined) ?? byUrl.get(p.url);
-    if (e) { if (!e.reasons.some(x => JSON.stringify(x) === JSON.stringify(r))) e.reasons.push(r); e.boost = Math.max(e.boost, boost); if (!e.post.statusId && p.statusId) e.post = p; }
+    const uri = isPublicHttpsUrl(p.uri) ? p.uri : undefined;
+    // An identical external URL, even from the same author, is NOT proof of
+    // identical posts. Keep separate comments on the same shared link unless
+    // an authenticated provider status ID, canonical ActivityPub object URI,
+    // or exact feed activity ID proves that they are the same record.
+    const e = (p.statusId ? byId.get(p.statusId) : undefined) ??
+      (uri ? byUri.get(uri) : undefined) ?? byActivity.get(p.id);
+    if (e) {
+      if (!e.reasons.some(x => JSON.stringify(x) === JSON.stringify(r))) e.reasons.push(r);
+      e.boost = Math.max(e.boost, boost);
+      if (!e.post.statusId && p.statusId) e.post = p;
+    }
     const into = e ?? { post: p, reasons: [r], boost };
     if (!e) entries.push(into);
     if (p.statusId && !byId.has(p.statusId)) byId.set(p.statusId, into);
-    if (!byUrl.has(p.url)) byUrl.set(p.url, into);
+    if (uri && !byUri.has(uri)) byUri.set(uri, into);
+    if (!byActivity.has(p.id)) byActivity.set(p.id, into);
   };
   for (const p of sources.following) add(p, { kind: 'following' });
   for (const t of sources.tags) for (const p of t.posts) add(p, { kind: 'tag', tag: t.tag });

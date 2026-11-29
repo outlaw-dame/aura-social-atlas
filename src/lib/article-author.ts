@@ -226,6 +226,23 @@ function linkHref(v: unknown): string | undefined {
   return undefined;
 }
 
+/**
+ * An ActivityStreams icon/image can be a URL, an Image with url, or a
+ * Link object with href. Lemmy actors use both Image.url and Link.href.
+ * Prefer the first valid public HTTPS link instead of a broken first item.
+ * This only identifies a browser image URL; server-side fetches must still
+ * use the guarded DNS/redirect/size-limited fetch pipeline.
+ */
+export function activityPubImageUrl(value: unknown): string | undefined {
+  for (const icon of list(value).slice(0, 16)) {
+    const url = isObj(icon)
+      ? (linkHref(icon.url) ?? linkHref(icon.href))
+      : linkHref(icon);
+    if (url) return url;
+  }
+  return undefined;
+}
+
 /** Actor → display fields. `handle` (from fediverse:creator/WebFinger) wins over a derived one. */
 export function actorToAuthor(
   actor: Json,
@@ -242,10 +259,7 @@ export function actorToAuthor(
       : "";
   const name = clean(str(actor.name) ?? "", 80) || user || acct;
   if (!name || !acct) return null;
-  const icon = list(actor.icon)
-    .map((i) => (isObj(i) ? linkHref(i.url) : linkHref(i)))
-    .find(Boolean);
-  return { name, acct, url: linkHref(actor.url) ?? id, actor: id, avatar: icon, verifiedBy };
+  return { name, acct, url: linkHref(actor.url) ?? id, actor: id, avatar: activityPubImageUrl(actor.icon), verifiedBy };
 }
 
 /** fediverse:creator value → "user@domain" (accepts "@user@domain" and "acct:user@domain"). */

@@ -21,6 +21,7 @@ import { FeaturedTags } from './FeaturedTags';
 import { TagText } from '@/lib/hashtags';
 import { OlderFooter } from './OlderFooter';
 import { useLoadMoreSentinel } from './useOlderPages';
+import { avatarUsable, noteFailedAvatar } from '@/lib/avatar-health';
 
 /**
  * Desktop: a fediverse account opened inside Atlas from an author tag — read from the account's own server
@@ -31,8 +32,9 @@ const n = (v?: number) => (v == null ? null : new Intl.NumberFormat(undefined, {
 const day = (d?: string) => (d ? new Date(d).toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' }) : '');
 
 function Avatar({ p }: { p: FediProfile }) {
-  const [broken, setBroken] = useState(false);
-  if (p.avatar && !broken) return <img src={p.avatar} alt="" width={80} height={80} referrerPolicy="no-referrer" onError={() => setBroken(true)} className="size-20 atlas-avatar object-cover ring-4 ring-background" />;
+  const [, refresh] = useState(0);
+  const src = avatarUsable(p.avatar) ? p.avatar : undefined;
+  if (src) return <img src={src} alt="" width={80} height={80} referrerPolicy="no-referrer" onError={() => { noteFailedAvatar(src); refresh(n => n + 1); }} className="size-20 atlas-avatar object-cover ring-4 ring-background" />;
   return <span aria-hidden="true" className="atlas-avatar flex size-20 items-center justify-center bg-muted font-serif text-3xl ring-4 ring-background">{p.name.charAt(0)}</span>;
 }
 

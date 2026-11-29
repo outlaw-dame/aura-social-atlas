@@ -10,7 +10,7 @@ import { MentionField } from './MentionField';
 import { PostActionBar } from './PostActionBar';
 import { BoostedBy, canOpen, openAuthor } from './PostPeople';
 import { ProfileHoverCard } from './ProfileHoverCard';
-import { ReplyParent } from './ReplyParent';
+import { ReplyParent, ReplyParentUnavailable } from './ReplyParent';
 import { PollView } from './PollView';
 import { useIsDeleted, useIsMine } from './useOwnPosts';
 import { useTagLine } from './useFeeds';
@@ -111,7 +111,9 @@ function FeedPostCardBody({ post: p, actions, reasons, inTag, mode = 'feed' }: {
     {mode === 'feed' && <FollowedTagLine tags={tagLine} />}
     {mode === 'feed' && <ReasonChips reasons={reasons} />}
     <BoostedBy post={p} className="mb-2 flex items-center gap-1.5 text-[11px] text-muted-foreground" onTag={tag => void navigate({ to: '/tags/$tag', params: { tag } })} />
-    {mode === 'feed' && p.replyTo?.post && <ReplyParent post={p.replyTo.post} onTag={tag => void navigate({ to: '/tags/$tag', params: { tag } })} Gate={FilterGate} />}
+    {mode === 'feed' && p.replyTo && (p.replyTo.post
+      ? <ReplyParent post={p.replyTo.post} onTag={tag => void navigate({ to: '/tags/$tag', params: { tag } })} Gate={FilterGate} />
+      : <ReplyParentUnavailable />)}
     <div className="flex items-center gap-3">
       {canOpen(p)
         ? <ProfileHoverCard target={{ actor: p.actor, acct: p.acct, name: p.author }}><button type="button" className="atlas-author-button atlas-author-fill gap-3" onClick={() => openAuthor(p)} aria-label={`${p.author} ${p.handle}. Open their profile`}><Who post={p} /></button></ProfileHoverCard>
