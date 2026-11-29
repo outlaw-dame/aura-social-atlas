@@ -3,7 +3,7 @@ import { useQuery } from '@tanstack/react-query';
 import { useServerFn } from '@tanstack/react-start';
 import type { Voice } from '@/lib/voices';
 import { getTranslationKeys, translateWithDeepl } from '@/lib/translation.functions';
-import { browserCode, browserLanguages, deeplSource, deeplTarget, languageName, sameLanguage } from '@/lib/translation/languages';
+import { browserCode, browserLanguages, deeplSource, deeplTarget, languageName, sameLanguage, targetLocaleOf } from '@/lib/translation/languages';
 import { targetOf, useTranslationPrefs } from '@/lib/translation/prefs';
 import { canTranslateOnDevice, detectLanguage, onDeviceStatus, translateOnDevice } from '@/lib/translation/on-device';
 import { acceptVoiceCopy, getVoiceCopy, mayContinueVoiceTranslation, protectVoiceTokens, putVoiceCopy, type VoiceCopyTranslation } from '@/lib/translation/voice-copy-cache';
@@ -32,12 +32,14 @@ export function useVoiceTranslationService(): VoiceTranslationService {
   const prefs = useTranslationPrefs();
   const [browsers, setBrowsers] = useState<string[]>(['en']);
   useEffect(() => {
-    const refresh = () => setBrowsers(browserLanguages());
+    // Keep original BCP 47 tags; normalizing them here discards en-GB
+    // and pt-PT before the regional provider and cache key can use them.
+    const refresh = () => setBrowsers([...(navigator.languages?.length ? navigator.languages : [navigator.language])]);
     refresh();
     window.addEventListener('languagechange', refresh);
     return () => window.removeEventListener('languagechange', refresh);
   }, []);
-  const target = targetOf(prefs, browsers);
+  const target = targetLocaleOf(targetOf(prefs, browserLanguages(browsers)), browsers);
   const { user } = useAtlasAuth();
   const ai = useAiRunner();
   const deeplFn = useServerFn(translateWithDeepl);
@@ -76,7 +78,7 @@ export function useVoiceTranslationService(): VoiceTranslationService {
     if (prefs.cloud === 'deepl') {
       const response = await deeplFn({ data: {
         expectedAtlasUserId: user.id, texts,
-        target: deeplTarget(target, typeof navigator === 'undefined' ? '' : navigator.language),
+        target: deeplTarget(target, target),
         ...(source ? { source: deeplSource(source) } : {}),
       } }).catch(() => ({ error: 'unavailable' as const }));
       if ('texts' in response) {
