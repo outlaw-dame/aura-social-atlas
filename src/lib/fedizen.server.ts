@@ -706,12 +706,37 @@ export function pageCursors(link: string | null): { next?: string; prev?: string
 export type FedizenReadFailure = 'unreachable' | 'refused' | 'unreadable' | 'mismatch';
 
 /**
- * A read's route for logs: the path without its query, with every segment that could name a person, post, tag or
- * search (ids, handles, hashtags) replaced by ":x". Only Mastodon's fixed route words survive.
+ * Logging must never include an account, status, group, list, tag or search
+ * value. IDs are not reliably numeric: "alice" is just as sensitive as
+ * "01JABC...". Whitelist structural segments by their exact POSITION,
+ * rather than retaining all alphabetic path components.
+ *
+ * The path must first pass the private READS allowlist. Unknown shapes are
+ * still fully redacted, and every query string (including cursors) is lost.
  */
+const LOG_ROOTS = new Set([
+  'accounts', 'statuses', 'timelines', 'notifications', 'blocks', 'mutes',
+  'bookmarks', 'favourites', 'conversations', 'markers', 'lists',
+  'follow_requests', 'followed_tags', 'tags', 'polls', 'search',
+  'instance', 'filters', 'groups', 'grouped_notifications',
+]);
+const LOG_TIMELINES = new Set(['home', 'public', 'local', 'tag', 'list']);
+const LOG_ACCOUNT_ACTIONS = new Set(['lookup', 'relationships', 'verify_credentials']);
+const LOG_ACCOUNT_SUBROUTES = new Set(['statuses', 'following', 'followers', 'featured_tags']);
+const LOG_STATUS_SUBROUTES = new Set(['context', 'favourited_by', 'reblogged_by', 'history']);
 export function readRoute(path: string): string {
   const parts = path.split('?')[0].split('/');
-  return parts.map((seg, i) => (i === 2 && /^v\d(-bonfire)?$/.test(seg)) || (/^[a-z][a-z0-9_-]{0,30}$/.test(seg) && !/^(tag|tags|lookup)$/.test(parts[i - 1] ?? '') && !/\d/.test(seg)) ? seg : seg ? ':x' : seg).join('/');
+  return parts.map((segment, i) => {
+    if (!segment) return segment;
+    if (i === 1 && segment === 'api') return segment;
+    if (i === 2 && /^(?:v1|v2|v1-bonfire)$/.test(segment)) return segment;
+    if (i === 3 && LOG_ROOTS.has(segment)) return segment;
+    if (i === 4 && parts[3] === 'timelines' && LOG_TIMELINES.has(segment)) return segment;
+    if (i === 4 && parts[3] === 'accounts' && LOG_ACCOUNT_ACTIONS.has(segment)) return segment;
+    if (i === 5 && parts[3] === 'accounts' && LOG_ACCOUNT_SUBROUTES.has(segment)) return segment;
+    if (i === 5 && parts[3] === 'statuses' && LOG_STATUS_SUBROUTES.has(segment)) return segment;
+    return ':x';
+  }).join('/');
 }
 
 /** Where an answer's shape differed from Atlas's schema: field paths and zod issue codes, never values. */
