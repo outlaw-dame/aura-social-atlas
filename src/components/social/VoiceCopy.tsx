@@ -170,8 +170,12 @@ export function VoiceCopy({ voice, service, phone = false }: {
   const [saved, setSaved] = useState<{ key: string; translation: VoiceCopyTranslation } | null>(null);
   const translation = saved?.key === key && service.enabled ? saved.translation : null;
   const [original, setOriginal] = useState(false);
-  const [status, setStatus] = useState<{ key: string; busy: boolean; failed?: boolean } | null>(null);
+  const [status, setStatus] = useState<{ key: string; scope: string; busy: boolean; failed?: boolean } | null>(null);
   const attempted = useRef<string | null>(null);
+  const attemptKey = JSON.stringify([key, service.scope]);
+  // Consent/provider changes invalidate the previous operation's spinner, even
+  // when the creator copy and target locale have not changed.
+  useEffect(() => { setStatus(null); }, [service.scope]);
   useEffect(() => {
     const cached = service.enabled ? getVoiceCopy(input) : null;
     setSaved(cached ? { key, translation: cached } : null);
@@ -189,7 +193,7 @@ export function VoiceCopy({ voice, service, phone = false }: {
     if (!allowed() || source === undefined || !service.hasEngine) return;
     const groups = voiceCopyGroups(input, service.target, source);
     if (!groups.length) return;
-    setStatus({ key, busy: true });
+    setStatus({ key, scope: service.scope, busy: true });
     const answer: VoiceCopyTranslation = { bio: input.bio, topic: input.topic, via: 'device' };
     let fromEngine: Engine | null = null;
     const result = await limited(async () => {
@@ -217,23 +221,23 @@ export function VoiceCopy({ voice, service, phone = false }: {
       setSaved({ key, translation: result });
       setOriginal(false);
       setStatus(null);
-    } else setStatus({ key, busy: false, failed: manual });
+    } else setStatus({ key, scope: service.scope, busy: false, failed: manual });
   }, [key, input, source, service]);
 
   useEffect(() => {
     if (!visible || source === undefined || !service.auto || !service.hasEngine ||
-      translation || attempted.current === key ||
+      translation || attempted.current === attemptKey ||
       (typeof document !== 'undefined' && document.visibilityState === 'hidden')) return;
-    attempted.current = key;
+    attempted.current = attemptKey;
     void run(false);
-  }, [key, visible, source, service.auto, service.hasEngine, translation, run]);
+  }, [attemptKey, visible, source, service.auto, service.hasEngine, translation, run]);
 
   const translated = !!translation && !original;
   const topic = translated ? translation.topic : voice.topic;
   const bio = translated ? translation.bio : voice.bio;
   const needs = source !== undefined && voiceCopyGroups(input, service.target, source).length > 0;
-  const busy = status?.key === key && status.busy;
-  const failed = status?.key === key && status.failed;
+  const busy = status?.key === key && status.scope === service.scope && status.busy;
+  const failed = status?.key === key && status.scope === service.scope && status.failed;
   const control = (action: () => void) => (e: React.MouseEvent<HTMLButtonElement>) => {
     e.preventDefault(); e.stopPropagation(); action();
   };
@@ -250,7 +254,7 @@ export function VoiceCopy({ voice, service, phone = false }: {
       </button>
       : busy ? <span role="status" className="mt-1 block text-[10px] text-muted-foreground">Translating…</span>
         : needs && service.enabled && service.hasEngine
-          ? <button type="button" className="mt-1 block text-[10px] text-muted-foreground underline" onClick={control(() => { attempted.current = key; void run(true); })}>
+          ? <button type="button" className="mt-1 block text-[10px] text-muted-foreground underline" onClick={control(() => { attempted.current = attemptKey; void run(true); })}>
             {failed ? 'Retry translation' : 'Translate'}
           </button>
           : null}
