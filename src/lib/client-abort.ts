@@ -7,7 +7,11 @@
  * Check the bounded cause chain only; never log exception contents. A true
  * upstream failure is still routed to the normal sanitized 500 response.
  */
-export function clientDisconnected(error: unknown): boolean {
+export function clientDisconnected(error: unknown, incomingSignalAborted: boolean): boolean {
+  // An upstream fetch can also fail with AbortError or ECONNRESET. Only
+  // the actual HTTP request's aborted signal establishes that its caller
+  // disconnected. Never suppress a real upstream 500 as an empty 499.
+  if (!incomingSignalAborted) return false;
   let value = error;
   const seen = new Set<object>();
   for (let depth = 0; depth < 4; depth++) {
