@@ -51,10 +51,10 @@ export function useVoicesToKnow() {
   const [kind, setKind] = useState<VoiceCategory | 'all'>('all');
   // Opens on this device's copy from the last day (kept-public.ts), then asks the server when it's over an hour old.
   const keptAvatars = useMemo(() => (typeof window === 'undefined' ? null : readKeptPublic<Awaited<ReturnType<typeof getVoiceAvatars>>>('voice-avatars', DAY)), []);
-  const keptVoices = useMemo(() => (typeof window === 'undefined' ? null : readKeptPublic<Awaited<ReturnType<typeof getVoices>>>('voices-v2', DAY)), []);
+  const keptVoices = useMemo(() => (typeof window === 'undefined' ? null : readKeptPublic<Awaited<ReturnType<typeof getVoices>>>('voices-v3', DAY)), []);
   const { data: avatars } = useQuery({ queryKey: ['voice-avatars'], queryFn: async () => { const r = await getVoiceAvatars(); writeKeptPublic('voice-avatars', r); return r; }, staleTime: 3600_000,
     ...(keptAvatars ? { initialData: keptAvatars.data, initialDataUpdatedAt: keptAvatars.savedAt } : {}) });
-  const { data } = useQuery({ queryKey: ['voices-v2'], queryFn: async () => { const r = await getVoices(); writeKeptPublic('voices-v2', r); return r; }, staleTime: 3600_000,
+  const { data } = useQuery({ queryKey: ['voices-v3'], queryFn: async () => { const r = await getVoices(); writeKeptPublic('voices-v3', r); return r; }, staleTime: 3600_000,
     ...(keptVoices ? { initialData: keptVoices.data, initialDataUpdatedAt: keptVoices.savedAt } : {}) });
   // Signed in with Fedizen: leave out who they already follow there.
   const { user } = useAtlasAuth();
