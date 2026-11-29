@@ -1,5 +1,6 @@
 import { forgetMicrocache, microcached, reuseFor } from './fedizen-microcache';
 import { fedizenReadBudget } from './fedizen-read-budget';
+import { fedizenReadMetrics } from './fedizen-read-telemetry';
 import { BREAKER, mayAskFedizen, noteFedizenAnswered, noteFedizenTimeout, noteFedizenUnreached, reopenFedizenReads } from './fedizen-breaker';
 import { noteFedizenFetch as noteFetch } from './fedizen-request-stages.server';
 import { FEDIZEN_USER_AGENT, transportDetail, type FedizenTransportFailure } from './fedizen-http';
@@ -792,6 +793,9 @@ async function sendRead(token: string, path: string, account: string, read: (typ
       cache: 'no-store',
     });
   } catch (e) {
+    // A failed transport is one outbound attempt (status 0), not an HTTP 503
+    // from Fedizen. Never record the request path or owner identifier.
+    fedizenReadMetrics.record(readRoute(path), 0, Date.now() - started);
     const why = transportDetail(e);
     console.error('Fedizen read unreachable', { route: readRoute(path), why });
     if (why === 'timeout') {
@@ -808,6 +812,9 @@ async function sendRead(token: string, path: string, account: string, read: (typ
   }
   noteFedizenAnswered();
   const took = Date.now() - started;
+  // Time to response headers, not total page-render or JSON-parse latency.
+  // One process-local bounded histogram entry per real upstream HTTP request.
+  fedizenReadMetrics.record(readRoute(path), response.status, took);
   if (took >= SLOW_READ_MS) console.warn('Fedizen read slow', { route: readRoute(path), ms: took, status: response.status });
 
   if (!response.ok) {
