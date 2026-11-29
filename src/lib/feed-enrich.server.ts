@@ -73,7 +73,10 @@ export async function withArticleAuthorsAndFaces(posts: FedizenPost[], budgetMs 
   return withAuthors.map(p => {
     const a = !p.avatar && p.actor ? faces.get(p.actor) : undefined;
     const b = p.booster && !p.booster.avatar && p.booster.actor ? faces.get(p.booster.actor) : undefined;
-    const origin = !p.video && !p.article?.video && p.uri ? originVideos.get(p.uri) : undefined;
+    // A cached PUBLIC URI is not an authorization bypass: each card still
+    // needs the original actor named by that exact ActivityPub object.
+    const candidate = !p.video && !p.article?.video && p.uri ? originVideos.get(p.uri) : undefined;
+    const origin = candidate && p.actor && candidate.authors.includes(p.actor) ? candidate : undefined;
     // An AP origin may explicitly label its video sensitive even when the
     // intermediary omitted its media flags. Never downgrade sensitivity.
     return a || b || origin ? {
