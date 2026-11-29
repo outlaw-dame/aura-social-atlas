@@ -23,7 +23,7 @@ const MARKER_AFTER_MS = 60_000;
  * Where they are is kept on this device as they scroll, and on Fedizen a minute after they stop and when the page is
  * hidden. Posts are found by `data-post-id` inside `list`.
  */
-export function useReadingPosition(uid: string | undefined, feed: 'home', posts: Post[], list: RefObject<HTMLElement | null>, enabled: boolean, older: { has: boolean; loading: boolean; load: () => unknown }) {
+export function useReadingPosition(uid: string | undefined, feed: 'home' | 'home-native', posts: Post[], list: RefObject<HTMLElement | null>, enabled: boolean, older: { has: boolean; loading: boolean; load: () => unknown }) {
   const getMarker = useServerFn(getHomeMarker), setMarker = useServerFn(setHomeMarker);
   const target = useRef<{ id: string; offset: number; date?: string } | null | undefined>(undefined);
   const restored = useRef(false), moved = useRef(false), loads = useRef(0);
@@ -31,12 +31,26 @@ export function useReadingPosition(uid: string | undefined, feed: 'home', posts:
   const askedAt = useRef<number | null>(null);
   const sent = useRef<string | null>(null), latest = useRef<string | null>(null);
   const state = useRef({ posts, older }); state.current = { posts, older };
+  // Native GraphQL activity IDs and REST status IDs are not interchangeable.
+  // Native restores locally until Fedizen exposes native Activity markers.
+  const syncMarker = feed === 'home';
+
+  useEffect(() => {
+    target.current = undefined;
+    restored.current = false;
+    moved.current = false;
+    loads.current = 0;
+    askedAt.current = null;
+    sent.current = null;
+    latest.current = null;
+  }, [uid, feed]);
 
   // Where to open: this device's position at once; Fedizen's marker if it turns out to be newer.
   useEffect(() => {
     if (!uid || !enabled || target.current !== undefined) return;
     const local = readPosition(uid, feed);
     target.current = whereToOpen(local, null);
+    if (!syncMarker) return;
     let alive = true;
     void getMarker({ data: { expectedAtlasUserId: uid } }).then(m => {
       if (!alive || moved.current || !m || m.error) return;
@@ -47,7 +61,7 @@ export function useReadingPosition(uid: string | undefined, feed: 'home', posts:
     return () => { alive = false; };
     // tryRestore reads refs only.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [uid, enabled, feed, getMarker]);
+  }, [uid, enabled, feed, getMarker, syncMarker]);
 
   const tryRestore = () => {
     const t = target.current;
@@ -114,7 +128,7 @@ export function useReadingPosition(uid: string | undefined, feed: 'home', posts:
     const sendMarker = () => {
       clearTimeout(markerTimer);
       const id = latest.current;
-      if (!id || id === sent.current) return;
+      if (!syncMarker || !id || id === sent.current) return;
       sent.current = id;
       void setMarker({ data: { expectedAtlasUserId: uid, lastRead: id } }).catch(() => { sent.current = null; });
     };
@@ -153,5 +167,5 @@ export function useReadingPosition(uid: string | undefined, feed: 'home', posts:
       if (frame) cancelAnimationFrame(frame);
       sendMarker();
     };
-  }, [uid, enabled, feed, list, setMarker]);
+  }, [uid, enabled, feed, list, setMarker, syncMarker]);
 }
