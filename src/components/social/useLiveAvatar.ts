@@ -16,25 +16,26 @@ import { useAtlasAuth } from './AuthState';
 export function useLiveAvatar(avatar: string | undefined, actor: string | undefined) {
   const { user } = useAtlasAuth();
   const [, setFailures] = useState(0);
-  const [lastFailure, setLastFailure] = useState<{ actor: string; url: string; attempts: number } | null>(null);
+  const [failure, setFailure] = useState<{ actor: string; urls: string[] } | null>(null);
   const read = useServerFn(getActorAvatar);
   const source = !isPlaceholderAvatar(avatar) ? avatar : undefined;
-  const attempts = lastFailure && lastFailure.actor === actor ? lastFailure.attempts : 0;
-  const failedUrl = lastFailure && lastFailure.actor === actor ? lastFailure.url : undefined;
-  const needFresh = !avatarUsable(source) && !!actor && actor.startsWith('https://') && !!user && attempts < 3;
+  const failedUrls = failure && failure.actor === actor ? failure.urls : [];
+  const needFresh = !avatarUsable(source) && !!actor && actor.startsWith('https://') && !!user && failedUrls.length < 3;
   const fresh = useQuery({
-    queryKey: ['actor-avatar', actor, failedUrl],
-    queryFn: () => read({ data: { actor: actor!, ...(failedUrl ? { failedUrl } : {}) } }),
-    // Each genuinely failed URL may warrant a different verified replacement.
-    // Two retries at most, never an unbounded browser/server refetch loop.
+    queryKey: ['actor-avatar', actor, ...failedUrls],
+    queryFn: () => read({ data: { actor: actor!, ...(failedUrls.length ? { failedUrls } : {}) } }),
+    // Bounded per-actor failure history prevents cycling back to previously
+    // rejected images (cached actor icon, static and animated origin avatars).
     enabled: needFresh, staleTime: 2 * 60_000, retry: false, refetchOnWindowFocus: false,
   });
   const src = [source, fresh.data?.avatar ?? undefined].find(u => avatarUsable(u));
   return { src, onError: () => {
     if (!src) return;
     noteFailedAvatar(src);
-    setLastFailure(previous => ({ actor: actor ?? '', url: src,
-      attempts: (previous && previous.actor === actor ? previous.attempts : 0) + 1 }));
+    setFailure(previous => {
+      const urls = previous && previous.actor === actor ? previous.urls : [];
+      return { actor: actor ?? '', urls: urls.includes(src) ? urls : [...urls, src].slice(0, 3) };
+    });
     setFailures(n => n + 1);
   } };
 }
