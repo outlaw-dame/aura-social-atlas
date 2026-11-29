@@ -19,6 +19,8 @@ const MIN_WAIT_MS = 1_000;
 const MAX_WAIT_MS = 120_000;
 const SHARED_WINDOW_MS = 60_000;
 const SHARED_AFTER_ACCOUNTS = 3;
+const RECENT_LIMIT = 512;
+const ACCOUNT_LIMIT = 5_000;
 export const STATUS_CACHE_MS = 30_000;
 const STATUS_CACHE_MAX = 500;
 
@@ -74,8 +76,18 @@ export function noteRateLimited(account: string, retryAfter: string | null | und
   waitUntil.set(account, Math.max(waitUntil.get(account) ?? 0, now + ms));
   recent.push({ account, at: now });
   while (recent.length && recent[0].at < now - SHARED_WINDOW_MS) recent.shift();
+  // A burst of distinct 429s must not retain every request in memory.
+  while (recent.length > RECENT_LIMIT) recent.shift();
   if (new Set(recent.map(r => r.account)).size >= SHARED_AFTER_ACCOUNTS) sharedUntil = Math.max(sharedUntil, now + ms);
-  if (waitUntil.size > 5_000) for (const [k, until] of waitUntil) if (until <= now) waitUntil.delete(k);
+  if (waitUntil.size > ACCOUNT_LIMIT) {
+    for (const [k, until] of waitUntil) if (until <= now) waitUntil.delete(k);
+    // Three separately rate-limited users imply shared upstream pressure.
+    // Preserve their collective hold if we must evict very old account keys.
+    if (waitUntil.size > ACCOUNT_LIMIT) {
+      sharedUntil = Math.max(sharedUntil, now + ms);
+      while (waitUntil.size > ACCOUNT_LIMIT) waitUntil.delete(waitUntil.keys().next().value!);
+    }
+  }
   return ms;
 }
 
