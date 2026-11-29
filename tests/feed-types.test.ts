@@ -154,6 +154,29 @@ describe("For You dedupe", () => {
   });
 });
 
+describe('For You identity boundaries', () => {
+  test('distinct posts with the same missing-URL fallback are never collapsed', () => {
+    const a = post('one', 1, { url: 'https://fedizen.net/' });
+    const b = post('two', 2, { url: 'https://fedizen.net/' });
+    expect(rankForYou({ following: [a, b], tags: [], groups: [] }, NOW).map(p => p.id))
+      .toEqual(['one', 'two']);
+  });
+  test('two posts sharing the same external permalink but different status IDs stay distinct', () => {
+    const url = 'https://news.example.org/shared-article';
+    const a = post('one', 1, { url, handle: '@alice@fedizen.net' });
+    const b = post('two', 2, { url, handle: '@alice@fedizen.net' });
+    expect(rankForYou({ following: [a, b], tags: [], groups: [] }, NOW)).toHaveLength(2);
+  });
+  test('one canonical ActivityPub object across two source IDs merges reasons', () => {
+    const uri = 'https://lemmy.world/post/4321';
+    const a = post('one', 1, { uri, url: 'https://fedizen.net/post/one' });
+    const b = post('two', 1, { uri, url: 'https://lemmy.world/post/4321' });
+    const ranked = rankForYou({ following: [a], tags: [{ tag: 'lemmy', posts: [b] }], groups: [] }, NOW);
+    expect(ranked).toHaveLength(1);
+    expect(ranked[0].reasons).toEqual([{ kind: 'following' }, { kind: 'tag', tag: 'lemmy' }]);
+  });
+});
+
 describe("Popular in your groups chips", () => {
   test("a group reason carries the joined group's id and avatar", () => {
     const g = { ...post("01G", 1), id: "g-a1", group: "Makers", groupId: "01MAKERS", groupAvatar: "https://fedizen.net/m.png" };
