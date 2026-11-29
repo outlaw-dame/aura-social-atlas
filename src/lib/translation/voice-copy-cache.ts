@@ -1,0 +1,86 @@
+/**
+ * Reusable, device-local cache for PUBLIC Voices to Know translations.
+ *
+ * This is not a user profile cache and never contains OAuth credentials or
+ * account-specific follows. Identity, links, names and original text are not
+ * translated. Entries are bound to exact original content and target locale,
+ * capped, versioned and expired so edits/locale switches cannot reuse stale
+ * translations (or a colliding hash).
+ */
+export type VoiceCopyInput = { handle: string; bio: string; topic: string; target: string };
+export type VoiceCopyTranslation = { bio: string; topic: string; via: 'device' | 'deepl' | 'ai'; detected?: string };
+type RecordEntry = VoiceCopyInput & VoiceCopyTranslation & { savedAt: number };
+type Cache = { version: 1; entries: RecordEntry[] };
+type Store = Pick<Storage, 'getItem' | 'setItem'>;
+const KEY = 'atlas-public:voice-copy-translations-v1';
+export const VOICE_COPY_CACHE_MS = 14 * 86_400_000;
+const MAX_ENTRIES = 70;
+const MAX_BYTES = 120_000;
+const MAX_FIELD = 1600;
+
+const safeField = (s: unknown): s is string => typeof s === 'string' && s.length > 0 && s.length <= MAX_FIELD;
+const valid = (v: unknown, now: number): v is RecordEntry => {
+  if (!v || typeof v !== 'object' || Array.isArray(v)) return false;
+  const e = v as Partial<RecordEntry>;
+  return typeof e.savedAt === 'number' && Number.isFinite(e.savedAt) &&
+    e.savedAt <= now && now - e.savedAt <= VOICE_COPY_CACHE_MS &&
+    safeField(e.handle) && typeof e.bio === 'string' && e.bio.length <= MAX_FIELD &&
+    safeField(e.topic) && safeField(e.target) && safeField(e.via) &&
+    (e.via === 'deepl' || e.via === 'device' || e.via === 'ai') &&
+    safeField(e.bio) && safeField(e.topic);
+};
+const store = (storage?: Store): Store | null => {
+  if (storage) return storage;
+  try { return typeof localStorage === 'undefined' ? null : localStorage; } catch { return null; }
+};
+
+function entries(storage: Store, now: number): RecordEntry[] {
+  try {
+    const raw = storage.getItem(KEY);
+    if (!raw || raw.length > MAX_BYTES + 5000) return [];
+    const cache = JSON.parse(raw) as Partial<Cache>;
+    if (cache.version !== 1 || !Array.isArray(cache.entries)) return [];
+    return cache.entries.slice(0, MAX_ENTRIES).filter(e => valid(e, now));
+  } catch { return []; }
+}
+const matches = (a: VoiceCopyInput, b: VoiceCopyInput) =>
+  a.handle.toLowerCase() === b.handle.toLowerCase() &&
+  a.bio === b.bio && a.topic === b.topic && a.target === b.target;
+
+/** An exact input/content/locale match, not just the public handle. */
+export function getVoiceCopy(input: VoiceCopyInput, storage?: Store, now = Date.now()): VoiceCopyTranslation | null {
+  const s = store(storage);
+  if (!s) return null;
+  const entry = entries(s, now).find(e => matches(e, input));
+  return entry ? { bio: entry.bio, topic: entry.topic, via: entry.via,
+    ...(entry.detected ? { detected: entry.detected } : {}) } : null;
+}
+
+/** Returns false on storage denial/size cap; never blocks the caller. */
+export function putVoiceCopy(input: VoiceCopyInput, translation: VoiceCopyTranslation, storage?: Store, now = Date.now()): boolean {
+  const s = store(storage);
+  if (!s || !safeField(translation.bio) || !safeField(translation.topic) ||
+    !safeField(input.handle) || !safeField(input.topic) ||
+    typeof input.bio !== 'string' || input.bio.length > MAX_FIELD ||
+    !safeField(input.target) || !['deepl', 'device', 'ai'].includes(translation.via)) return false;
+  const entry: RecordEntry = { ...input, ...translation, savedAt: now };
+  const previous = entries(s, now).filter(e => !matches(e, input));
+  // Most recent first, evict old entries and stop before the byte budget.
+  const next: RecordEntry[] = [entry];
+  for (const item of previous) {
+    if (next.length >= MAX_ENTRIES) break;
+    const attempt = JSON.stringify({ version: 1, entries: [...next, item] });
+    if (attempt.length > MAX_BYTES) break;
+    next.push(item);
+  }
+  const data = JSON.stringify({ version: 1, entries: next });
+  if (data.length > MAX_BYTES) return false;
+  try { s.setItem(KEY, data); return true; } catch { return false; }
+}
+
+/** Server or AI output can be arbitrary; only bounded plain React text is shown. */
+export function acceptVoiceCopy(texts: unknown, expected: number): string[] | null {
+  if (!Array.isArray(texts) || texts.length !== expected) return null;
+  const list = texts.map(x => typeof x === 'string' ? x.trim() : null);
+  return list.every(safeField) ? list as string[] : null;
+}
