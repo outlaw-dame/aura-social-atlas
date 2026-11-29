@@ -61,18 +61,25 @@ export const getOriginReplies = createServerFn({ method: 'GET' }).middleware([re
       // Each author as Fedizen knows them: its id there, or not known to it (404), or no answer. Looked up once a while.
       inPool(authors, LOOKUPS_AT_ONCE, async acct => {
         const kept = mc.knownAuthor(uid, acct);
-        if (kept) return { acct, ...kept };
+        if (kept) return { acct, ...kept, fromCache: true };
         const r = await fedizenGet(t.access_token, `/api/v1/accounts/lookup?acct=${encodeURIComponent(acct)}`).catch(() => null);
         const id = r?.status === 200 ? (r.data[0] as { id?: unknown } | undefined)?.id : undefined;
         const found = { id: typeof id === 'string' ? id : undefined, unknown: r?.status === 404 };
-        mc.keepAuthor(uid, acct, found);
-        return { acct, ...found };
+        // Do not cache before the strict moderation snapshot is known current.
+        // A block/mute can invalidate the scope while this lookup awaits Fedizen.
+        return { acct, ...found, fromCache: false };
       }).catch(() => null),
       // The servers they block in Atlas (Fedizen gives apps no list of the ones blocked there).
       blockedServersOf(context.userId),
     ]);
+    if (!mc.isCurrentModeration(uid, rest)) return { replies: [] };
     const moderation = withAtlasServers(mergeVerifiedOwnerModeration(rest, native), atlasServers);
     if (!moderation || !looked) return { replies: [] };
+    // All awaited lookups completed and the user's snapshot is still current.
+    // Cache only new lookups; don't renew unrelated entries' TTL on every view.
+    for (const l of looked) if (!l.fromCache) {
+      mc.keepAuthor(uid, l.acct, { id: l.id, unknown: l.unknown });
+    }
 
     const known = looked.filter((l): l is typeof l & { id: string } => !!l.id);
     const relations = new Map<string, { blocking?: boolean | null; muting?: boolean | null; domain_blocking?: boolean | null }>();
@@ -81,7 +88,7 @@ export const getOriginReplies = createServerFn({ method: 'GET' }).middleware([re
     if (ask.length) {
       const q = ask.map(l => `id%5B%5D=${encodeURIComponent(l.id)}`).join('&');
       const r = await fedizenGet(t.access_token, `/api/v1/accounts/relationships?${q}`).catch(() => null);
-      if (r?.status !== 200) return { replies: [] };
+      if (r?.status !== 200 || !mc.isCurrentModeration(uid, rest)) return { replies: [] };
       for (const rel of r.data as { id: string; blocking?: boolean | null; muting?: boolean | null; domain_blocking?: boolean | null }[]) {
         relations.set(rel.id, rel);
         mc.keepRelation(uid, rel.id, rel);
@@ -95,5 +102,8 @@ export const getOriginReplies = createServerFn({ method: 'GET' }).middleware([re
       return [l.acct, l.unknown ? { state: 'unknown' } : { state: 'unreadable' }];
     }));
     const ids = new Map(known.map(l => [l.acct, l.id] as const));
+    // Author lookups and relationship checks may complete after the person
+    // blocks/mutes or disconnects Fedizen. Do not return a pre-change result.
+    if (!mc.isCurrentModeration(uid, rest)) return { replies: [] };
     return { replies: withFedizenIds(visibleOriginReplies(replies, moderation, checks), ids) };
   });

@@ -20,7 +20,8 @@ export const RELATION_MS = 3 * 60_000;
 const MAX_ENTRIES = 20_000;
 
 type Rel = { blocking?: boolean | null; muting?: boolean | null; domain_blocking?: boolean | null };
-const lists = new Map<string, { at: number; value: Promise<SpotlightModeration | null> }>();
+type ModerationEntry = { at: number; value: Promise<SpotlightModeration | null>; result?: SpotlightModeration | null };
+const lists = new Map<string, ModerationEntry>();
 const authors = new Map<string, { at: number; id?: string; unknown: boolean }>();
 const relations = new Map<string, { at: number; rel: Rel }>();
 const key = (scope: string, k: string) => `${scope} ${k}`;
@@ -32,15 +33,53 @@ export async function moderationScope(userId: string, token: string): Promise<st
 }
 function trim<V>(m: Map<string, V>) { while (m.size > MAX_ENTRIES) m.delete(m.keys().next().value!); }
 
-/** The block and mute lists, read through `read` at most every MODERATION_MS; a failed read isn't kept. */
+/**
+ * A complete moderation snapshot is reusable briefly, but only while its
+ * cache entry is current. A block/unblock, mute/unmute or Fedizen account
+ * change calls forgetModeration() while a prior read may still be in flight.
+ * The old promise must resolve to NULL for its existing consumers, not to
+ * an outdated allowlist which could briefly expose now-blocked content.
+ *
+ * Replaced/expired/evicted entries are fenced the same way. No generation map
+ * is retained: the live entry's identity is the invalidation witness.
+ */
 export function cachedModeration(scope: string, read: () => Promise<SpotlightModeration | null>, now = Date.now()): Promise<SpotlightModeration | null> {
   const hit = lists.get(scope);
   if (hit && now - hit.at < MODERATION_MS) return hit.value;
-  const value = read().catch(() => null);
-  lists.set(scope, { at: now, value });
-  void value.then(v => { if (!v && lists.get(scope)?.value === value) lists.delete(scope); });
+  const entry: ModerationEntry = {
+    at: now,
+    value: Promise.resolve(null),
+  };
+  // Defer read() to a microtask so entry is registered before it can settle.
+  // Errors and superseded reads always fail closed.
+  entry.value = Promise.resolve().then(() =>
+    lists.get(scope) === entry ? read() : null,
+  ).then(
+    result => {
+      if (lists.get(scope) !== entry) return null;
+      entry.result = result;
+      return result;
+    },
+    () => null,
+  );
+  lists.set(scope, entry);
+  void entry.value.then(result => {
+    if (result === null && lists.get(scope) === entry) lists.delete(scope);
+  });
   trim(lists);
-  return value;
+  return entry.value;
+}
+
+/**
+ * For an asynchronous response that already obtained complete moderation,
+ * verify it is STILL the current snapshot immediately before returning
+ * personalized content. A block or disconnect can occur after the read
+ * completed but while later profile/relationship/author requests were pending.
+ */
+export function isCurrentModeration(scope: string, snapshot: SpotlightModeration | null): boolean {
+  if (!snapshot) return false;
+  const entry = lists.get(scope);
+  return !!entry && entry.result === snapshot;
 }
 
 /** A reply author as Fedizen knows them, if looked up lately: its id, or `unknown` (Fedizen answered 404). */
