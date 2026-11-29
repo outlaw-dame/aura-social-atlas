@@ -87,7 +87,12 @@ function FullVideo({ video, className }: { video: FediVideo; className: string }
     {/* Never taller than the screen leaves room for (landscape phones, a folded cover screen): narrower instead. */}
     <div className="atlas-video-frame" style={{ aspectRatio: String(ratio), maxWidth: `max(240px, calc((100dvh - 190px) * ${ratio.toFixed(4)}))` }} data-video-slot={video.url}>
       {embed && video.embed
-        ? <iframe src={`${video.embed}?autoplay=1&title=0&warningTitle=0&peertubeLink=0`} title={video.title ?? 'PeerTube video'} allow="autoplay; fullscreen; picture-in-picture"
+        ? <iframe
+            // An explicit click starts the third-party player. Preserve
+            // PeerTube's content warnings, title and origin branding; Loops
+            // uses /embed/{shortcode} and should receive no PeerTube options.
+            src={new URL(video.embed).pathname.startsWith('/videos/embed/') ? `${video.embed}?autoplay=1` : video.embed}
+            title={video.title ?? 'Federated video'} allow="autoplay; fullscreen; picture-in-picture"
             sandbox="allow-same-origin allow-scripts allow-popups allow-presentation" referrerPolicy="no-referrer" loading="lazy" className="atlas-video-iframe" />
         : mine
           ? <div ref={slot} className="atlas-video-slot">
