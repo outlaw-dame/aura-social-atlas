@@ -2,13 +2,15 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowUpRight, RefreshCw } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { NetworkBadge } from '@/lib/networks';
-import { useQuery } from '@tanstack/react-query';
+import { useQueries, useQuery } from '@tanstack/react-query';
 import { linkifyHashtags } from '@/lib/hashtags';
 import { getVoiceAvatars, getVoices } from '@/lib/voices.functions';
+import { getVoiceActivity } from '@/lib/voice-activity.functions';
+import { recentlyActiveVoices, spreadVoiceCategories } from '@/lib/voice-recency';
 import { getFollowedHandles } from '@/lib/fedizen.functions';
 import { useServerFn } from '@tanstack/react-start';
 import { useAtlasAuth } from './AuthState';
-import { categoryOf, podcastVoices, VOICE_CATEGORIES, videoVoices, voices as writers, voicesPage, VOICES_PER_PAGE, voiceExclusionKey, type Voice, type VoiceCategory } from '@/lib/voices';
+import { categoryOf, VOICE_CATEGORIES, voicesPage, VOICES_PER_PAGE, voiceExclusionKey, type Voice, type VoiceCategory } from '@/lib/voices';
 import { parseHandle } from '@/lib/article-author';
 import { openFediProfile } from '@/lib/fedi-profile';
 import { VoiceAvatar } from './VoiceAvatar';
@@ -43,6 +45,8 @@ export function notFollowed(voices: Voice[], handles: string[] | undefined, pend
  */
 export function useVoicesToKnow() {
   const [page, setPage] = useState(0);
+  const [checkedCandidateLimit, setCheckedCandidateLimit] = useState(36);
+  const [clockNow, setClockNow] = useState(() => Date.now());
   const forceNextFollowRead = useRef(false);
   const [kind, setKind] = useState<VoiceCategory | 'all'>('all');
   // Opens on this device's copy from the last day (kept-public.ts), then asks the server when it's over an hour old.
@@ -72,15 +76,52 @@ export function useVoicesToKnow() {
   });
   const followStatus = !user ? 'public' as const : readingFollows ? 'checking' as const :
     !followed?.complete || !!followed.error ? 'unavailable' as const : 'verified' as const;
-  // Never show a signed-in reader an unscreened recommendation while the
-  // COMPLETE following list is missing, refused or still being verified.
-  // Successive follow/request events exclude the account immediately even
-  // before the upstream list refreshes. The rest of the page fills in.
-  const all: Voice[] = useMemo(() => followStatus === 'public'
-    ? data?.voices ?? [...writers, ...podcastVoices, ...videoVoices]
+  // The public catalog only nominates candidates. A verified PUBLIC post
+  // within a rolling 45-day window is required for every displayed card,
+  // including signed-out users and curated fallback entries.
+  const candidatePool = useMemo(() => spreadVoiceCategories(data?.voices ?? []), [data?.voices]);
+  const batches = useMemo(() => {
+    const selected = candidatePool.slice(0, checkedCandidateLimit);
+    const result: string[][] = [];
+    for (let i = 0; i < selected.length; i += 12) {
+      result.push(selected.slice(i, i + 12).map(v => v.handle.replace(/^@/, '').toLowerCase()));
+    }
+    return result;
+  }, [candidatePool, checkedCandidateLimit]);
+  const activityFn = useServerFn(getVoiceActivity);
+  const canVerify = followStatus === 'public' || followStatus === 'verified';
+  const activityReads = useQueries({
+    queries: batches.map(handles => ({
+      queryKey: ['voices-public-activity-45d-v1', ...handles],
+      queryFn: () => activityFn({ data: { handles } }),
+      enabled: canVerify,
+      staleTime: 20 * 60_000,
+      refetchOnWindowFocus: true,
+      retry: false,
+    })),
+  });
+  const activityDates = Object.assign({}, ...activityReads.map(read => read.data ?? {})) as Record<string, string | null>;
+  const activeCandidates = recentlyActiveVoices(candidatePool, activityDates, clockNow);
+  const all: Voice[] = followStatus === 'public' ? activeCandidates
     : followStatus === 'verified'
-      ? notFollowed(data?.voices ?? [...writers, ...podcastVoices, ...videoVoices], followed?.handles ?? [], locallyExcluded)
-      : [], [data?.voices, followStatus, followed?.handles, locallyExcluded]);
+      ? notFollowed(activeCandidates, followed?.handles ?? [], locallyExcluded)
+      : [];
+
+  // Fetch just the next bounded verification tranche when too few genuinely
+  // active creators are known. Never scan every remote server per page load.
+  const activityBusy = activityReads.some(read => read.isFetching || read.isPending);
+  const eligibleInCategory = kind === 'all' ? all.length : all.filter(v => categoryOf(v) === kind).length;
+  useEffect(() => {
+    if (!canVerify || activityBusy || eligibleInCategory >= (kind === 'all' ? 18 : 6)) return;
+    const next = Math.min(96, candidatePool.length);
+    if (checkedCandidateLimit < next) setCheckedCandidateLimit(n => Math.min(next, n + 24));
+  }, [canVerify, activityBusy, eligibleInCategory, checkedCandidateLimit, candidatePool.length, kind]);
+  // Date math must change while the app remains open overnight, not merely
+  // when the build was released or the directory happened to be cached.
+  useEffect(() => {
+    const timer = setInterval(() => setClockNow(Date.now()), 60_000);
+    return () => clearInterval(timer);
+  }, []);
   const list = useMemo(() => {
     if (kind !== 'all') return all.filter(v => categoryOf(v) === kind);
     const by = (['popular', 'writer', 'podcast', 'video'] as const).map(k => all.filter(v => categoryOf(v) === k));
@@ -99,13 +140,14 @@ export function useVoicesToKnow() {
     kind, setKind, page, pages, next: () => setPage(p => p + 1), open,
     voices: voicesPage(page, list).map(v => ({ ...v, avatar: v.avatar ?? avatars?.[v.id] ?? undefined, inAtlas: !!parseHandle(v.handle) })),
     fedidbDown: !!data && kind === 'popular' && !data.sources.fedidb,
+    activityChecking: canVerify && activityBusy,
     followStatus, retryFollows: () => { forceNextFollowRead.current = true; void refetchFollows(); },
   };
 }
 
 /** Rotating list of real open-web voices, six at a time; filter by kind. Each opens its profile in Atlas. */
 export function VoicesToKnow() {
-  const { kind, setKind, page, pages, next: nextPage, open, voices, fedidbDown, followStatus, retryFollows } = useVoicesToKnow();
+  const { kind, setKind, page, pages, next: nextPage, open, voices, fedidbDown, activityChecking, followStatus, retryFollows } = useVoicesToKnow();
   return <div>
     <div role="tablist" aria-label="Kinds of voices" className="mb-3 flex flex-wrap gap-1.5">
       {VOICE_CATEGORIES.map(c => <button key={c.id} type="button" role="tab" aria-selected={kind === c.id} onClick={() => setKind(c.id)}
@@ -117,6 +159,8 @@ export function VoicesToKnow() {
     </div>
     {followStatus === 'checking' && <p className="text-xs text-muted-foreground">Checking your Fedizen following list before suggesting new creators…</p>}
     {followStatus === 'unavailable' && <p className="text-xs text-muted-foreground">Your complete Fedizen following list is unavailable, so Atlas has paused personalized suggestions rather than recommending accounts you already follow. <button type="button" onClick={retryFollows} className="underline">Retry</button></p>}
+    {activityChecking && !voices.length && followStatus !== 'unavailable' && <p className="text-xs text-muted-foreground">Checking creators’ recent public posts before recommending them…</p>}
+    {!activityChecking && !voices.length && (followStatus === 'public' || followStatus === 'verified') && <p className="text-xs text-muted-foreground">No recently active public creators could be verified from the available directories.</p>}
     <ul className="space-y-5">{voices.map(v => {
       return <li key={v.id} className="border-b border-border pb-5 animate-in fade-in duration-500">
         <button type="button" onClick={() => open(v)} className="group flex w-full items-start gap-3 text-left" aria-label={`${v.name} on ${v.network}`}>
