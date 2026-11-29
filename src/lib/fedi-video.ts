@@ -1,6 +1,7 @@
-import { isPublicHttpsUrl, normalizeHost, type FediAuthor } from './article-author';
+import { activityPubImageUrl, isPublicHttpsUrl, normalizeHost, type FediAuthor } from './article-author';
 import { cleanText } from './fedi-profile';
 import { durationSeconds } from './podcast-episode';
+import { playableAttachmentUrl } from './video-attachment-shape';
 
 /**
  * A video Atlas can play itself (and float in the mini player): a PeerTube Video read from its own ActivityPub
@@ -34,7 +35,7 @@ const str = (v: unknown) => (typeof v === 'string' ? v : undefined);
 const list = (v: unknown): unknown[] => (Array.isArray(v) ? v : v == null ? [] : [v]);
 const num = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : undefined);
 
-const PLAYABLE = /^(video\/(mp4|webm|ogg)|audio\/mp4)$/i;
+const PLAYABLE = /^video\/(mp4|webm|ogg)$/i; // Never treat an audio-only MP4 as video.
 const HLS = /^application\/(x-mpegurl|vnd\.apple\.mpegurl)$/i;
 
 /** PeerTube watch/embed URLs: /w/:shortUUID, /videos/watch/:uuid, /videos/embed/:id (also /w/p/ playlists aren't videos). */
@@ -50,16 +51,64 @@ export function watchUrlFor(url: string): string {
   const p = peertubeVideoId(url);
   return p && /\/videos\/embed\//.test(new URL(url).pathname) ? `https://${p.host}/videos/watch/${p.id}` : url;
 }
-/** PeerTube's player for this video, on the video's own server only. */
+/** PeerTube explicitly omits embedUrl when the creator restricts embeds.
+ * NEVER derive a guessed player URL from the public watch page. */
 export function embedFor(videoId: string, embed?: string): string | undefined {
+  if (!isPublicHttpsUrl(videoId) || !isPublicHttpsUrl(embed)) return undefined;
   const host = normalizeHost(new URL(videoId).hostname);
-  const candidates = [embed, (() => { const p = peertubeVideoId(videoId); return p ? `https://${p.host}/videos/embed/${p.id}` : undefined; })()];
-  for (const c of candidates) {
-    if (!c || !isPublicHttpsUrl(c)) continue;
-    const u = new URL(c);
-    if (normalizeHost(u.hostname) === host && /^\/videos\/embed\/[A-Za-z0-9_-]{8,64}\/?$/.test(u.pathname)) return `https://${u.host}${u.pathname}`;
+  const u = new URL(embed);
+  return normalizeHost(u.hostname) === host && /^\/videos\/embed\/[A-Za-z0-9_-]{8,64}\/?$/.test(u.pathname)
+    ? `https://${u.host}${u.pathname}` : undefined;
+}
+
+/** Loops uses a public /v/{shortcode} watch page and a creator-opt-in
+ * /embed/{shortcode} player. Only construct it for a proven same-origin
+ * ActivityPub Note with an explicit video Document, not a random URL. */
+export function loopsEmbedFor(objectId: string, watchPage: string): string | undefined {
+  if (!isPublicHttpsUrl(objectId) || !isPublicHttpsUrl(watchPage)) return undefined;
+  const actorHost = normalizeHost(new URL(objectId).hostname);
+  const watch = new URL(watchPage);
+  if (normalizeHost(watch.hostname) !== actorHost || watch.search || watch.hash) return undefined;
+  const match = /^\/v\/([A-Za-z0-9_-]{3,64})\/?$/.exec(watch.pathname);
+  return match ? `${watch.origin}/embed/${match[1]}` : undefined;
+}
+
+/** Loops (and compatible instances) federate playable videos as a PUBLIC
+ * Note with a Document attachment, not a PeerTube-style Video object.
+ * This only parses explicit, browser-supported video MIME types. The caller
+ * must separately establish the Note's public visibility and authorship.
+ */
+export function videoFromNote(obj: unknown): FediVideo | null {
+  if (!isObj(obj) || !list(obj.type).includes('Note') || !isPublicHttpsUrl(str(obj.id))) return null;
+  const objectId = str(obj.id)!;
+  const streams = list(obj.attachment).filter(isObj).slice(0, 16);
+  const sources: FediVideo['sources'] = [];
+  let hls: string | undefined;
+  let ratio: number | undefined;
+  for (const doc of streams) {
+    if (!list(doc.type).some(t => t === 'Document' || t === 'Video')) continue;
+    const raw = doc.url;
+    const link = isObj(raw) ? (str(raw.href) ?? str(raw.url)) : str(raw);
+    const mediaType = (str(doc.mediaType) ?? (isObj(raw) ? str(raw.mediaType) : undefined) ?? '').toLowerCase();
+    if (!isPublicHttpsUrl(link)) continue;
+    const w = num(doc.width), h = num(doc.height);
+    if (!ratio && w && h && w / h >= 0.2 && w / h <= 5) ratio = w / h;
+    if (HLS.test(mediaType)) { hls ??= link; continue; }
+    if (PLAYABLE.test(mediaType) && !sources.some(s => s.src === link))
+      sources.push({ src: link, type: mediaType });
+    if (sources.length >= 4) break;
   }
-  return undefined;
+  if (!sources.length && !hls) return null;
+  const watch = str(obj.url);
+  const page = watch && isPublicHttpsUrl(watch) ? watch : objectId;
+  const title = cleanText(str(obj.name) ?? '', 200) || undefined;
+  return {
+    url: page, title, sources, hls,
+    poster: activityPubImageUrl(obj.preview) ?? activityPubImageUrl(obj.icon) ?? activityPubImageUrl(obj.image),
+    embed: loopsEmbedFor(objectId, page),
+    duration: durationSeconds(obj.duration),
+    ...(ratio ? { aspect: ratio } : {}),
+  };
 }
 
 /** PeerTube Video (or any ActivityStreams Video with playable url links) → playable video. */
@@ -84,14 +133,19 @@ export function videoFromObject(obj: unknown, creator?: FediAuthor): FediVideo |
   // Best first, but no larger than 1080p for an inline player.
   sources.sort((a, b) => score(b.height) - score(a.height));
   const html = links.find(l => /^text\/html$/i.test(str(l.mediaType) ?? '') && isPublicHttpsUrl(str(l.href)));
-  const icons = list(obj.icon).filter(isObj).filter(i => isPublicHttpsUrl(str(i.url)));
-  const poster = icons.sort((a, b) => (num(b.width) ?? 0) - (num(a.width) ?? 0))[0];
-  const embed = embedFor(id, str(obj.embedUrl));
+  const icons = list(obj.icon).filter(isObj)
+    .map(i => ({ image: i, url: activityPubImageUrl(i) }))
+    .filter(i => !!i.url)
+    .sort((a, b) => (num((b.image as Json).width) ?? 0) - (num((a.image as Json).width) ?? 0));
+  const poster = icons[0];
+  const embed = embedFor(id, str(obj.embedUrl)); // no opt-in URL = no iframe
   if (!sources.length && !hls && !embed) return null;
-  const aspect = num(obj.aspectRatio) ?? (num(poster?.width) && num(poster?.height) ? num(poster!.width)! / num(poster!.height)! : undefined);
+  const pw = poster && num((poster.image as Json).width);
+  const ph = poster && num((poster.image as Json).height);
+  const aspect = num(obj.aspectRatio) ?? (pw && ph ? pw / ph : undefined);
   const title = cleanText(str(obj.name) ?? '', 200) || undefined;
   return {
-    url: str(html?.href) ?? id, title, poster: str(poster?.url), sources: sources.slice(0, 4), hls, embed,
+    url: str(html?.href) ?? id, title, poster: poster?.url, sources: sources.slice(0, 4), hls, embed,
     duration: durationSeconds(obj.duration), aspect: aspect && aspect > 0.2 && aspect < 5 ? aspect : undefined,
     live: obj.isLiveBroadcast === true || undefined, creator,
   };
@@ -99,19 +153,12 @@ export function videoFromObject(obj: unknown, creator?: FediAuthor): FediVideo |
 const score = (h?: number) => (h == null ? 0 : h <= 1080 ? h : 1080 - (h - 1080));
 
 /** A video attached to a Mastodon-API status (Bonfire maps a federated PeerTube Video to one). */
-/** A video file by its name: what an attachment Fedizen couldn't type is, when its address says so. */
-const VIDEO_FILE = /\.(mp4|m4v|webm|mov|ogv|m3u8)$/i;
-const isVideoFile = (u: string) => { try { return VIDEO_FILE.test(new URL(u).pathname); } catch { return false; } };
-
 export function videoFromAttachment(a: { type?: string | null; url?: string | null; preview_url?: string | null; remote_url?: string | null; meta?: unknown; description?: string | null }, pageUrl: string): FediVideo | null {
-  const src = isPublicHttpsUrl(a.url) ? a.url : isPublicHttpsUrl(a.remote_url) ? a.remote_url : undefined;
+  // Bonfire sometimes drops the MIME type for Loops / PeerTube media, so
+  // recognise explicit video/gifv OR a clearly named file on an unknown
+  // attachment. Shared with Spotlight to keep its discovery in sync.
+  const src = playableAttachmentUrl(a);
   if (!src) return null;
-  // Bonfire types an attachment from its MIME type and calls it "unknown" without one
-  // (bonfire_api_graphql mastodon_compat/mappers/media_attachment.ex, categorize_media_type): Loops videos reach
-  // Fedizen that way, and Fedizen's own page can't preview them either. Such an attachment is played when its file
-  // is a video by name (.mp4 and the like); otherwise only attachments typed video or gifv are.
-  const typed = a.type === 'video' || a.type === 'gifv';
-  if (!typed && !((a.type === 'unknown' || !a.type) && isVideoFile(src))) return null;
   const meta = isObj(a.meta) ? a.meta : {};
   const original = isObj(meta.original) ? meta.original : {};
   const w = num(original.width), h = num(original.height);

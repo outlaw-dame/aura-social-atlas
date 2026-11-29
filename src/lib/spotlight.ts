@@ -1,6 +1,7 @@
 /** Browser-safe Spotlight types/normalizers: provider-relative links, real ActivityPub articles and media. */
 import { decodeEntities, htmlToRich, type RichBlock } from './rich-text';
 import { isPublicHttpsUrl, type FediAuthor } from './article-author';
+import { playableAttachmentUrl } from './video-attachment-shape';
 
 export type SpotlightItem = {
   id: string; source: 'Mastodon' | 'Bonfire'; title: string; description: string; url: string;
@@ -121,9 +122,10 @@ export function fromFederatedVideos(statuses: unknown[], observedBy = 'fedizen.n
         typeof s.id !== 'string' || typeof s.url !== 'string' ||
         !isPublicHttpsUrl(s.url) || s.reblog || s.quote || s.in_reply_to_id) return [];
     const media = Array.isArray(s.media_attachments) ? s.media_attachments : [];
-    const video = media.find(m => m && typeof m === 'object' &&
-      (m as Record<string, unknown>).type === 'video' &&
-      isPublicHttpsUrl((m as Record<string, unknown>).url as string));
+    const video = media.find(m => m && typeof m === 'object' && !Array.isArray(m) &&
+      playableAttachmentUrl(m as { type?: string; url?: string; remote_url?: string }) &&
+      // GIF-like loops are a separate playback mode, not a current video story.
+      (m as Record<string, unknown>).type !== 'gifv');
     if (!video || !media.length) return [];
     const v = video as Record<string, unknown>;
     const text = strip(typeof s.content === 'string' ? s.content : '');

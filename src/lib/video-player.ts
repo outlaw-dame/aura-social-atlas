@@ -39,6 +39,9 @@ function element(): HTMLVideoElement {
   const v = document.createElement('video');
   v.playsInline = true;
   v.preload = 'metadata';
+  // Remote federated media may be served from a different CDN; don't send
+  // the reader's current Atlas URL as the video request's Referer.
+  v.setAttribute('referrerpolicy', 'no-referrer');
   v.className = 'atlas-video-el';
   const sync = () => set({ time: v.currentTime, duration: Number.isFinite(v.duration) ? v.duration : state.video?.duration });
   v.addEventListener('timeupdate', sync);
@@ -93,13 +96,29 @@ async function load(v: HTMLVideoElement, video: FediVideo): Promise<boolean> {
   if (video.hls && (nativeHls || !file)) {
     if (nativeHls) v.src = video.hls;
     else {
-      const { default: Hls } = await import('hls.js');
-      if (mine !== generation) return false;
-      if (!Hls.isSupported()) { if (file) v.src = file.src; else set({ error: true }); return true; }
-      const h = new Hls({ capLevelToPlayerSize: true });
-      h.loadSource(video.hls);
-      h.attachMedia(v);
-      hls = h;
+      try {
+        const { default: Hls } = await import('hls.js');
+        if (mine !== generation) return false;
+        if (!Hls.isSupported()) {
+          if (file) v.src = file.src;
+          else set({ loading: false, error: true });
+          return true;
+        }
+        const h = new Hls({ capLevelToPlayerSize: true });
+        h.on(Hls.Events.ERROR, (_event, details) => {
+          // hls.js fatal errors often do NOT trigger <video>'s error event:
+          // without this handler the button can spin forever. Keep the
+          // originating creator's permitted embed as the recovery action.
+          if (details.fatal && mine === generation) set({ playing: false, loading: false, error: true });
+        });
+        h.loadSource(video.hls);
+        h.attachMedia(v);
+        hls = h;
+      } catch {
+        if (mine !== generation) return false;
+        if (file) v.src = file.src;
+        else set({ loading: false, error: true });
+      }
     }
   } else if (file) v.src = file.src;
   else set({ error: true });

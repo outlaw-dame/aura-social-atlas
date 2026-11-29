@@ -65,6 +65,25 @@ describe('Spotlight instance scope and honest ranking signals', () => {
     expect(result[0].url).toBe('https://fedizen.net/post/video');
   });
 
+  it('discovers explicit video files when Bonfire labels Loops/PeerTube media unknown', () => {
+    const actor = { acct: 'creator@loops.example.org', uri: 'https://loops.example.org/ap/users/123', discoverable: true };
+    const post = (id: string, attachment: Record<string, unknown>, extra: Record<string, unknown> = {}) => ({
+      id, url: `https://fedizen.net/post/${id}`, visibility: 'public', content: 'A public short',
+      account: actor, media_attachments: [attachment], ...extra,
+    });
+    const result = fromFederatedVideos([
+      post('loops', { type: 'unknown', url: 'https://loops.example.org/storage/video/clip.mp4', preview_url: 'https://loops.example.org/storage/thumb.jpg' }),
+      post('peertube', { type: 'unknown', remote_url: 'https://tube.example.org/static/streaming/master.m3u8' }),
+      post('opaque', { type: 'unknown', url: 'https://media.example.org/file?kind=mp4' }),
+      post('picture', { type: 'image', url: 'https://cdn.example.org/clip.mp4' }),
+      post('private', { type: 'unknown', url: 'https://cdn.example.org/private.mp4' }, { visibility: 'private' }),
+      post('warned', { type: 'unknown', url: 'https://cdn.example.org/warned.mp4' }, { spoiler_text: 'CW' }),
+    ]);
+    expect(result.map(v => v.url)).toEqual(['https://fedizen.net/post/loops', 'https://fedizen.net/post/peertube']);
+    expect(result.every(v => v.sourceComplete && v.kind === 'video' && v.reason === 'recent')).toBe(true);
+    expect(result[0].image).toBe('https://loops.example.org/storage/thumb.jpg');
+  });
+
   it('discovers only quality-gated and genuinely PUBLIC link previews from the sampled federation', () => {
     const card = { url: 'https://example.org/story?utm_source=one', title: 'A substantive report',
       description: 'A documented example report that people are discussing across multiple posts.',

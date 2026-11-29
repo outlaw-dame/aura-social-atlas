@@ -61,10 +61,13 @@ describe("PeerTube videos", () => {
     expect(v.hls).toContain("master.m3u8");
   });
 
-  test("an embed is only ever PeerTube's own player on the video's own server", () => {
-    expect(embedFor(WATCH, "https://evil.example.com/videos/embed/x1234567")).toBe(`${H}/videos/embed/${UUID}`);
+  test("only an explicitly offered PeerTube embed is permitted, and only on its own server", () => {
+    expect(embedFor(WATCH, "https://evil.example.com/videos/embed/x1234567")).toBeUndefined();
     expect(embedFor(WATCH, `${H}/videos/embed/abc12345?autoplay=1`)).toBe(`${H}/videos/embed/abc12345`);
-    expect(embedFor(WATCH, `${H}/somewhere/else`)).toBe(`${H}/videos/embed/${UUID}`);
+    expect(embedFor(WATCH, `${H}/somewhere/else`)).toBeUndefined();
+    expect(embedFor(WATCH, undefined)).toBeUndefined();
+    expect(videoFromObject({ ...video, embedUrl: null, url: video.url.filter(u => u.mediaType === 'video/mp4') })?.embed).toBeUndefined();
+    expect(videoFromObject({ ...video, embedUrl: null, url: [{ type: 'Link', mediaType: 'text/html', href: WATCH }] })).toBeNull();
   });
 
   test("recognises watch, short and embed links; an embed link resolves through its watch page", () => {
