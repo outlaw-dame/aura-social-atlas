@@ -28,12 +28,18 @@ export const NATIVE_ME_DOCUMENT = `query AtlasNativeMe {
   me { accountId user { id character { username canonicalUri } profile { name icon } } }
 }`;
 
+/**
+ * Bonfire me.myFeed does not accept a FeedFilters argument and inherits the
+ * installation's default time window (normally 30 days). The same owner-bound
+ * :my feed is available through feedActivitiesPreloaded with timeLimit:0, as
+ * Bonfire's Mastodon timeline adapter uses. Require me in the SAME query and
+ * validate the authorized viewer before accepting this page.
+ */
 export const NATIVE_HOME_DOCUMENT = `query AtlasNativeHome($first:Int!, $after:String) {
-  me {
-    myFeed(first:$first, after:$after) {
-      edges { cursor node { ${ACTIVITY_SELECTION} } }
-      pageInfo { endCursor hasNextPage hasPreviousPage startCursor }
-    }
+  me { accountId }
+  home: feedActivitiesPreloaded(first:$first, after:$after, filter:{feedName:"my",timeLimit:0}) {
+    edges { cursor node { ${ACTIVITY_SELECTION} } }
+    pageInfo { endCursor hasNextPage hasPreviousPage startCursor }
   }
 }`;
 
