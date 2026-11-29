@@ -70,7 +70,11 @@ export function validateNativeBonfirePage(data: unknown, field: 'myFeed' | 'noti
   const me = (data as Record<string, unknown>).me;
   if (me === null) return null; // The caller does not have an authenticated Bonfire identity.
   if (!me || typeof me !== 'object' || Array.isArray(me)) throw new Error('Invalid Me');
-  const value = (me as Record<string, unknown>)[field];
+  // Root feedActivitiesPreloaded is still the caller's :my feed. Requiring a
+  // non-empty Me account in the SAME operation prevents anonymous fallback.
+  const value = field === 'myFeed'
+    ? ((me as Record<string, unknown>).accountId ? (data as Record<string, unknown>).home : null)
+    : (me as Record<string, unknown>).notifications;
   if (!value || typeof value !== 'object' || Array.isArray(value)) {
     throw new Error('Missing authorized native Bonfire feed');
   }
