@@ -1,6 +1,6 @@
 import { htmlToParagraphs } from './spotlight';
 import { emojiMap, htmlToRich, type EmojiMap, type RichBlock } from './rich-text';
-import { isPublicHttpsUrl, normalizeHost, parseHandle, type FediAuthor } from './article-author';
+import { activityPubImageUrl, isPublicHttpsUrl, normalizeHost, parseHandle, type FediAuthor } from './article-author';
 import { videoFromObject, type FediVideo } from './fedi-video';
 
 /**
@@ -125,7 +125,7 @@ const href = (v: unknown): string | undefined => {
   }
   return undefined;
 };
-const image = (v: unknown) => list(v).map(i => (isObj(i) ? href(i.url) : href(i))).find(Boolean);
+const image = activityPubImageUrl;
 const count = (v: unknown) => (isObj(v) && typeof v.totalItems === 'number' && v.totalItems >= 0 ? Math.floor(v.totalItems) : undefined);
 
 /** The handle an actor claims: FEP-2c59 `webfinger` when present, else preferredUsername at the actor's host. */
