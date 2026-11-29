@@ -1,5 +1,5 @@
 import { useState, type ReactNode } from 'react';
-import type { FedizenPost } from '@/lib/fedizen-feed';
+import { selectedImageAlt, type FedizenPost } from '@/lib/fedizen-feed';
 import { shortAgo } from '@/lib/feed-types';
 import { canOpen, openAuthor } from './PostPeople';
 import { ProfileHoverCard } from './ProfileHoverCard';
@@ -49,7 +49,7 @@ export function ReplyParent({ post: original, onTag, Gate, onSettings }: { post:
         : <PostBody post={p} onTag={onTag} limit={4} />}
       {!p.cw && fallback && <p className="atlas-reply-parent-preview">{fallback}</p>}
       <TranslationLineView line={tr.line} onSettings={onSettings ?? (() => undefined)} className="is-compact" />
-      {!p.cw && !p.sensitive && p.image && <img src={p.image} alt={p.alt?.[0] ?? ''} loading="lazy" referrerPolicy="no-referrer" className="atlas-reply-parent-image" />}
+      {!p.cw && !p.sensitive && p.image && <img src={p.image} alt={selectedImageAlt(p) ?? ''} loading="lazy" referrerPolicy="no-referrer" className="atlas-reply-parent-image" />}
       {!p.cw && fallback && originalLink && <a href={originalLink} target="_blank" rel="noopener noreferrer nofollow ugc" referrerPolicy="no-referrer" className="atlas-post-link">View original post</a>}
     </div>
   </section></Gate>;

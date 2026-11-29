@@ -1457,7 +1457,7 @@ html[data-theme="dim"].dark {
 .atlas-media-open:focus-visible { outline: 2px solid var(--accent, var(--f7-theme-color)); outline-offset: 2px; border-radius: 18px; }
 .atlas-media-count { position: absolute; right: 10px; bottom: 10px; display: inline-flex; align-items: center; gap: 4px; padding: 3px 8px; border-radius: 999px; background: rgba(0,0,0,.55); color: #fff; font-size: 12px; font-weight: 600; line-height: 16px; -webkit-backdrop-filter: blur(12px); backdrop-filter: blur(12px); pointer-events: none; }
 /* The viewer (PhotoSwipe): black like Photos, its bar clear of the notch, the description under the picture. */
-.atlas-pswp { --pswp-bg: #000; --pswp-icon-color: #fff; --pswp-icon-color-secondary: #000; }
+.atlas-pswp { --pswp-bg: #000; --pswp-icon-color: #fff; --pswp-icon-color-secondary: #000; pointer-events: auto; }
 .atlas-pswp .pswp__top-bar { height: calc(60px + env(safe-area-inset-top, 0px)); padding: env(safe-area-inset-top, 0px) env(safe-area-inset-right, 0px) 0 env(safe-area-inset-left, 0px); }
 .atlas-pswp .pswp__button--open-original .pswp__icn { fill: none; color: var(--pswp-icon-color); }
 .atlas-pswp .pswp__alt { position: absolute; left: 0; right: 0; bottom: 0; z-index: 10; display: flex; align-items: flex-start; gap: 8px; max-height: 40vh; overflow-y: auto; overscroll-behavior: contain;

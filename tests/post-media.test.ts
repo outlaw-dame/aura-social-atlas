@@ -68,4 +68,9 @@ describe("A post's images in the media viewer", () => {
     expect(mediaOf([{ type: 'image', url: 'https://files.example/a.jpg', meta: { focus: { x: -0.2, y: 0.6 } } }])[0].focus).toBe('40% 20%');
     expect(viewerItems({ media: [{ url: 'https://files.example/a.jpg', focus: 'url(x) 1%' }] })[0].focus).toBeUndefined();
   });
+
+  test("a preview image uses the description the reader recorded as its own, or none", () => {
+    expect(viewerItems({ image: 'https://files.example/a.jpg', alt: ['A clip', 'A harbour'], imageAltIndex: 1 })[0].alt).toBe('A harbour');
+    expect(viewerItems({ image: 'https://files.example/a.jpg', alt: ['A clip'], imageAltIndex: null })[0].alt).toBeUndefined();
+  });
 });

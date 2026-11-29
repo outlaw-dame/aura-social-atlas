@@ -12,6 +12,19 @@ import type { ViewerItem } from './post-media';
  */
 type Slide = { src: string; width: number; height: number; alt: string; msrc?: string; element?: HTMLElement; unsized: boolean };
 
+/** Pure geometry correction for an image that may have finished preloading
+ * before PhotoSwipe attached it to its active slide. */
+export function reconcileMediaDimensions(
+  slide: Pick<Slide, 'unsized' | 'width' | 'height'>,
+  image: { complete: boolean; naturalWidth: number; naturalHeight: number },
+): boolean {
+  if (!slide.unsized || !image.complete || image.naturalWidth <= 0 || image.naturalHeight <= 0) return false;
+  slide.unsized = false;
+  slide.width = image.naturalWidth;
+  slide.height = image.naturalHeight;
+  return true;
+}
+
 let open = false;
 
 /** Guess a shape until the image says (servers usually do): the preview's, else 4:3. Fixed once it loads. */
@@ -19,6 +32,11 @@ function guess(thumb: HTMLImageElement | null): { width: number; height: number 
   if (thumb && thumb.naturalWidth > 0 && thumb.naturalHeight > 0) return { width: 1600, height: Math.round((1600 * thumb.naturalHeight) / thumb.naturalWidth) };
   return { width: 1600, height: 1200 };
 }
+
+/** A local, network-free placeholder. PhotoSwipe creates a separate <img>
+ * for msrc; passing the thumbnail URL here can leak Atlas's origin because
+ * the placeholder sets its src before our contentLoadImage hook runs. */
+const LOCAL_PLACEHOLDER = 'data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 width=%221%22 height=%221%22/%3E';
 
 const ICON_OPEN = '<svg aria-hidden="true" class="pswp__icn" viewBox="0 0 32 32" width="32" height="32"><path d="M13 9h-3a2 2 0 0 0-2 2v11a2 2 0 0 0 2 2h11a2 2 0 0 0 2-2v-3M17 8h7v7M24 8 14 18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>';
 
@@ -35,9 +53,9 @@ export async function openMediaViewer(items: ViewerItem[], index: number, from?:
       const sized = !!(m.w && m.h);
       const own = i === at ? thumb : null;
       return {
-        src: m.url, alt: m.alt ?? '', unsized: !sized,
+        src: m.url, alt: m.alt ?? '', unsized: !sized, msrc: LOCAL_PLACEHOLDER,
         ...(sized ? { width: m.w!, height: m.h! } : guess(own)),
-        ...(own ? { msrc: own.currentSrc || own.src, element: own } : {}),
+        ...(own ? { element: own } : {}),
       };
     });
     const pswp = new PhotoSwipe({
@@ -52,7 +70,7 @@ export async function openMediaViewer(items: ViewerItem[], index: number, from?:
       zoomAnimationDuration: reduce ? 0 : 260,
       trapFocus: true,
       returnFocus: true,
-      preload: [1, 2],
+      preload: [1, 1],
       closeTitle: 'Close',
       zoomTitle: 'Zoom',
       arrowPrevTitle: 'Previous image',
@@ -66,16 +84,22 @@ export async function openMediaViewer(items: ViewerItem[], index: number, from?:
       const img = content.element as HTMLImageElement | undefined;
       if (img) { img.referrerPolicy = 'no-referrer'; img.decoding = 'async'; }
     });
-    // An image whose shape wasn't known: take it from the image, then lay the slide out again.
-    pswp.on('loadComplete', ({ content, isError }) => {
-      const d = content.data as unknown as Slide;
+    // Preloaded images can complete while off-slide. PhotoSwipe does not
+    // emit loadComplete for some already-preloaded content once it attaches
+    // to a slide, so reconcile dimensions on append/activate too. Do not
+    // recursively refresh from inside the current lifecycle event.
+    let destroyed = false;
+    const reconcile = (content: { data: unknown; element?: HTMLElement; index: number; slide?: unknown }, isError = false) => {
+      const d = content.data as Slide;
       const img = content.element as HTMLImageElement | undefined;
-      if (isError || !d?.unsized || !img?.naturalWidth || !img.naturalHeight) return;
-      d.unsized = false;
-      d.width = img.naturalWidth;
-      d.height = img.naturalHeight;
-      pswp.refreshSlideContent(content.index);
-    });
+      if (isError || !d || !img || !reconcileMediaDimensions(d, img)) return;
+      if (content.slide) queueMicrotask(() => {
+        if (!destroyed) pswp.refreshSlideContent(content.index);
+      });
+    };
+    pswp.on('loadComplete', ({ content, isError }) => reconcile(content, isError));
+    pswp.on('contentAppend', ({ content }) => reconcile(content));
+    pswp.on('contentActivate', ({ content }) => reconcile(content));
 
     pswp.on('uiRegister', () => {
       pswp.ui?.registerElement({
@@ -126,6 +150,7 @@ export async function openMediaViewer(items: ViewerItem[], index: number, from?:
     window.addEventListener('focusin', onFocusIn, true);
     window.addEventListener('focusout', onFocusOut, true);
     pswp.on('destroy', () => {
+      destroyed = true;
       window.removeEventListener('keydown', onKey, true);
       window.removeEventListener('focusin', onFocusIn, true);
       window.removeEventListener('focusout', onFocusOut, true);
@@ -138,6 +163,6 @@ export async function openMediaViewer(items: ViewerItem[], index: number, from?:
     // The viewer couldn't load (offline, an old cached page): open the image itself instead.
     const m = items[Math.max(0, Math.min(index, items.length - 1))];
     if (m) window.open(m.url, '_blank', 'noopener,noreferrer');
-    console.warn('Media viewer unavailable', e);
+    console.warn('Media viewer unavailable');
   }
 }
