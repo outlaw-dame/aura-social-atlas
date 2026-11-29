@@ -8,10 +8,10 @@ import { openFediProfile } from '@/lib/fedi-profile';
 const cssUrl = (u: string) => u.replace(/["\\\n\r()']/g, c => `%${c.charCodeAt(0).toString(16).padStart(2, '0')}`);
 const hostOf = (url: string) => { try { return new URL(url).hostname.replace(/^www\./, ''); } catch { return ''; } };
 
-function CreatorFace({ a }: { a: FediAuthor }) {
+function CreatorFace({ a, localOnly = false }: { a: FediAuthor; localOnly?: boolean }) {
   const [broken, setBroken] = useState(false);
   // Every creator, person or podcast, follows the reader's avatar shape.
-  return a.avatar && !broken
+  return !localOnly && a.avatar && !broken
     ? <img className="atlas-rich-face" src={a.avatar} alt="" width={36} height={36} referrerPolicy="no-referrer" loading="lazy" onError={() => setBroken(true)} />
     : <span className="atlas-rich-face" aria-hidden="true">{a.name.charAt(0)}</span>;
 }
@@ -24,11 +24,11 @@ function CreatorFace({ a }: { a: FediAuthor }) {
  * Without an image it's the same card in the page's own colours. Phone and desktop share it; `kicker` replaces the
  * publisher line (e.g. "Podcast episode · …").
  */
-export function RichLink({ article, kicker }: { article: PostArticle; kicker?: string }) {
+export function RichLink({ article, kicker, localOnly = false }: { article: PostArticle; kicker?: string; /** No remote artwork or favicon until explicit embed playback. */ localOnly?: boolean }) {
   const host = hostOf(article.url);
   const [imageOk, setImageOk] = useState(true);
   const [iconOk, setIconOk] = useState(true);
-  const image = article.image && imageOk ? article.image : undefined;
+  const image = !localOnly && article.image && imageOk ? article.image : undefined;
   const authors = article.authors ?? [];
   if (!article.title) return null;
   return <div className={`atlas-rich-link${image ? ' has-image' : ''}`}>
@@ -37,7 +37,7 @@ export function RichLink({ article, kicker }: { article: PostArticle; kicker?: s
       {image && <img className="atlas-rich-image" src={image} alt="" loading="lazy" referrerPolicy="no-referrer" onError={() => setImageOk(false)} />}
       <span className="atlas-rich-body">
         <span className="atlas-rich-meta">
-          {host && iconOk && <img src={`https://${host}/favicon.ico`} alt="" width={16} height={16} loading="lazy" referrerPolicy="no-referrer" onError={() => setIconOk(false)} />}
+          {!localOnly && host && iconOk && <img src={`https://${host}/favicon.ico`} alt="" width={16} height={16} loading="lazy" referrerPolicy="no-referrer" onError={() => setIconOk(false)} />}
           <span>{kicker ?? article.provider ?? host}</span>
         </span>
         <span className="atlas-rich-title">{article.title}</span>
@@ -48,7 +48,7 @@ export function RichLink({ article, kicker }: { article: PostArticle; kicker?: s
     {authors.length > 0 && <div className="atlas-rich-credits">
       {authors.map(a => <button key={a.acct} type="button" className="atlas-rich-creator" onClick={() => openFediProfile(a)}
         aria-label={`${CREDIT_LABEL[a.work ?? 'article']}: ${a.name} (${a.acct})`}>
-        <CreatorFace a={a} />
+        <CreatorFace a={a} localOnly={localOnly} />
         <span className="atlas-rich-creator-text"><small>{CREDIT_LABEL[a.work ?? 'article']}</small><b>{a.name}</b><span>{a.acct}</span></span>
         <ChevronRight className="atlas-rich-chevron" aria-hidden="true" />
       </button>)}

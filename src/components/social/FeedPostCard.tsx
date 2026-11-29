@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { queueForIndex } from './useSemanticIndex';
 import { Link, useNavigate } from '@tanstack/react-router';
 import { Globe2, Lock, Tag, AtSign } from 'lucide-react';
-import { foldCredits, type FedizenPost } from '@/lib/fedizen-feed';
+import { foldCredits, selectedImageAlt, type FedizenPost } from '@/lib/fedizen-feed';
 import { shortAgo, type ForYouReason } from '@/lib/feed-types';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';

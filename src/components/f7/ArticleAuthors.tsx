@@ -5,7 +5,7 @@ import type { FediAuthor } from '@/lib/article-author';
 import type { PostArticle } from '@/lib/fedizen-feed';
 import { openFediProfile } from '@/lib/fedi-profile';
 import { VideoPlayer } from '@/components/social/VideoPlayer';
-import { RichLink } from '@/components/social/RichLink';
+import { MediaOrLink, isPlayableLink } from '@/components/social/MediaEmbed';
 import { EpisodePlayer } from './EpisodePlayer';
 
 /**
@@ -15,11 +15,13 @@ import { EpisodePlayer } from './EpisodePlayer';
 export function ArticleCard({ article }: { article?: PostArticle }) {
   if (article?.episode) return <EpisodePlayer episode={article.episode} />;
   if (article?.video) return <VideoPlayer video={article.video} />;
-  if (!article || !(article.title || article.authors?.length || article.byline)) return null;
+  // YouTube, Spotify, Apple Music…: played in place, even without a preview (src/lib/media-embeds.ts).
+  const playable = isPlayableLink(article?.url);
+  if (!article || !(article.title || article.authors?.length || article.byline || playable)) return null;
   const host = (() => { try { return new URL(article.url).hostname.replace(/^www\./, ''); } catch { return ''; } })();
   const authors = article.authors ?? [];
   return <div className="atlas-article">
-    {article.title && <RichLink article={article} kicker={authors[0]?.work === 'episode' ? `Podcast episode · ${article.provider || host}` : undefined} />}
+    {(article.title || playable) && <MediaOrLink article={article} kicker={authors[0]?.work === 'episode' ? `Podcast episode · ${article.provider || host}` : undefined} />}
     {/* With a preview, its card carries the creators; these rows are for a credit without one. */}
     {!article.title && <AuthorRows authors={authors} />}
     {!article.title && !authors.length && article.byline && <p className="atlas-article-note">By {article.byline}</p>}
