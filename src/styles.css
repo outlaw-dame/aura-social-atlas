@@ -1442,3 +1442,11 @@ html[data-theme="dim"].dark {
   --f7-md-on-surface-variant: #B3B4BA;
 }
 [data-theme="dim"] .atlas-boost-menu { --atlas-menu-bg: #30353F; --atlas-menu-fg: #F3F1ED; }
+/* What a reply answers, at the top of the composer (ReplyContext). */
+.atlas-reply-context { display: flex; gap: 10px; align-items: flex-start; margin: 0 0 4px; padding: 10px 12px; border-radius: 12px; background: color-mix(in oklab, currentColor 6%, transparent); }
+.atlas-reply-context.is-phone { margin: 12px var(--f7-block-padding-horizontal, 16px) 0; }
+.atlas-reply-context-face { flex: none; display: grid; place-items: center; width: 32px; height: 32px; border-radius: var(--atlas-avatar-radius, 50%); object-fit: cover; background: color-mix(in oklab, currentColor 12%, transparent); font-weight: 600; font-size: 14px; }
+.atlas-reply-context figcaption { min-width: 0; display: flex; flex-direction: column; gap: 2px; font-size: 13px; line-height: 1.35; }
+.atlas-reply-context-who { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.atlas-reply-context-who small, .atlas-reply-context-audience { opacity: .6; font-size: 12px; }
+.atlas-reply-context-text { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; opacity: .8; }

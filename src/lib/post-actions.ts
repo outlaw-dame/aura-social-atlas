@@ -17,5 +17,25 @@ export const replyMention = (handle: string) => {
   return `@${h.endsWith('@fedizen.net') ? h.slice(0, -'@fedizen.net'.length) : h} `;
 };
 
+/**
+ * Who a reply starts by mentioning, as Mastodon's composer does: the author, then everyone the post mentions, once
+ * each, leaving out the person replying (their own handle, when known).
+ */
+export const replyMentions = (p: Pick<FedizenPost, 'handle' | 'mentions'>, me?: string | null) => {
+  const mine = me ? replyMention(me).trim().toLowerCase() : '';
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const h of [p.handle, ...(p.mentions ?? []).map(m => m.acct)]) {
+    const m = replyMention(h ?? '').trim();
+    if (!m || m.toLowerCase() === mine || seen.has(m.toLowerCase())) continue;
+    seen.add(m.toLowerCase());
+    out.push(m);
+  }
+  return out.length ? `${out.join(' ')} ` : '';
+};
+
+/** How widely each audience reaches. A reply goes no wider than the post it answers (Mastodon's rule). */
+export const AUDIENCE_REACH: Record<NonNullable<FedizenPost['visibility']>, number> = { public: 3, unlisted: 2, private: 1, direct: 0 };
+
 /** 1234 → "1.2K", as in the app's other counts. */
 export const compactCount = (n: number) => (n <= 0 ? '' : new Intl.NumberFormat(undefined, { notation: 'compact', maximumFractionDigits: 1 }).format(n));

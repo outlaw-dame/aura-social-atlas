@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { compactCount, replyMention, replyVisibility } from "../src/lib/post-actions";
+import { AUDIENCE_REACH, compactCount, replyMention, replyMentions, replyVisibility } from "../src/lib/post-actions";
 import { _clearSeenForTests, _readSeenForTests, hasNew, markFeedSeen, newestOf, shortAgo } from "../src/lib/feed-types";
 import { fromStatuses } from "../src/lib/fedizen-feed";
 
@@ -15,6 +15,15 @@ describe("Post actions", () => {
     expect(replyMention("@ann@mastodon.social")).toBe("@ann@mastodon.social ");
     expect(replyMention("@")).toBe("");
     expect(replyMention("@a b@x")).toBe("");
+  });
+  test("a reply starts with the author and everyone the post mentions, once each, never yourself", () => {
+    const post = { handle: "@ann@mastodon.social", mentions: [{ acct: "rosa@fedizen.net", username: "rosa" }, { acct: "Ann@mastodon.social", username: "ann" }, { acct: "me@fedizen.net", username: "me" }, { acct: "a b", username: "x" }] };
+    expect(replyMentions(post, "@me@fedizen.net")).toBe("@ann@mastodon.social @rosa ");
+    expect(replyMentions({ handle: "@me@fedizen.net" }, "me")).toBe("");
+    expect(replyMentions({ handle: "@sam@example.social" }, null)).toBe("@sam@example.social ");
+  });
+  test("a reply's audience can only narrow", () => {
+    expect(AUDIENCE_REACH.public > AUDIENCE_REACH.unlisted && AUDIENCE_REACH.unlisted > AUDIENCE_REACH.private && AUDIENCE_REACH.private > AUDIENCE_REACH.direct).toBe(true);
   });
   test("counts are compact and zero shows nothing", () => {
     expect(compactCount(0)).toBe("");
