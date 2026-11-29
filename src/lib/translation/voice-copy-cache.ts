@@ -9,7 +9,7 @@
  */
 export type VoiceCopyInput = { handle: string; bio: string; topic: string; target: string };
 export type VoiceCopyTranslation = { bio: string; topic: string; via: 'device' | 'deepl' | 'ai'; detected?: string };
-type RecordEntry = VoiceCopyInput & VoiceCopyTranslation & { savedAt: number };
+type RecordEntry = VoiceCopyTranslation & { handle: string; sourceBio: string; sourceTopic: string; target: string; savedAt: number };
 type Cache = { version: 1; entries: RecordEntry[] };
 type Store = Pick<Storage, 'getItem' | 'setItem'>;
 const KEY = 'atlas-public:voice-copy-translations-v1';
@@ -24,8 +24,8 @@ const valid = (v: unknown, now: number): v is RecordEntry => {
   const e = v as Partial<RecordEntry>;
   return typeof e.savedAt === 'number' && Number.isFinite(e.savedAt) &&
     e.savedAt <= now && now - e.savedAt <= VOICE_COPY_CACHE_MS &&
-    safeField(e.handle) && typeof e.bio === 'string' && e.bio.length <= MAX_FIELD &&
-    safeField(e.topic) && safeField(e.target) && safeField(e.via) &&
+    safeField(e.handle) && typeof e.sourceBio === 'string' && e.sourceBio.length <= MAX_FIELD &&
+    safeField(e.sourceTopic) && safeField(e.target) &&
     (e.via === 'deepl' || e.via === 'device' || e.via === 'ai') &&
     safeField(e.bio) && safeField(e.topic);
 };
@@ -43,9 +43,9 @@ function entries(storage: Store, now: number): RecordEntry[] {
     return cache.entries.slice(0, MAX_ENTRIES).filter(e => valid(e, now));
   } catch { return []; }
 }
-const matches = (a: VoiceCopyInput, b: VoiceCopyInput) =>
+const matches = (a: RecordEntry, b: VoiceCopyInput) =>
   a.handle.toLowerCase() === b.handle.toLowerCase() &&
-  a.bio === b.bio && a.topic === b.topic && a.target === b.target;
+  a.sourceBio === b.bio && a.sourceTopic === b.topic && a.target === b.target;
 
 /** An exact input/content/locale match, not just the public handle. */
 export function getVoiceCopy(input: VoiceCopyInput, storage?: Store, now = Date.now()): VoiceCopyTranslation | null {
@@ -63,7 +63,8 @@ export function putVoiceCopy(input: VoiceCopyInput, translation: VoiceCopyTransl
     !safeField(input.handle) || !safeField(input.topic) ||
     typeof input.bio !== 'string' || input.bio.length > MAX_FIELD ||
     !safeField(input.target) || !['deepl', 'device', 'ai'].includes(translation.via)) return false;
-  const entry: RecordEntry = { ...input, ...translation, savedAt: now };
+  const entry: RecordEntry = { handle: input.handle, sourceBio: input.bio, sourceTopic: input.topic,
+    target: input.target, ...translation, savedAt: now };
   const previous = entries(s, now).filter(e => !matches(e, input));
   // Most recent first, evict old entries and stop before the byte budget.
   const next: RecordEntry[] = [entry];
