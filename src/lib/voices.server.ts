@@ -157,34 +157,102 @@ async function inkwellWriters(): Promise<Voice[]> {
   return list;
 }
 
-/** Whether every source answered: only then is a list kept for the day (a partial one would hide a source that long). */
-const complete = (s: { fedidb?: boolean; castopodIndex?: boolean; inkwell?: boolean } | undefined) => !!s?.fedidb && !!s.castopodIndex && s.inkwell === true;
+/** Fixed, documented public endpoints. These never receive a Fedizen
+ * token; remote dynamic sources are independent and fail separately.
+ * Daily positive caching, brief negative caching and in-flight dedupe prevent
+ * a directory outage from becoming a repeated slow call per reader. */
+export type VoiceSources = {
+  fedidb: boolean; castopodIndex: boolean; inkwell?: boolean;
+  loops?: boolean; misskey?: boolean; mastodonDirectories?: boolean;
+};
+type DiscoveryResult = { voices: Voice[]; sources: Pick<VoiceSources, 'loops' | 'misskey' | 'mastodonDirectories'> };
+let directoriesCache: { at: number; result: DiscoveryResult } | null = null;
+let directoriesFlight: Promise<DiscoveryResult> | null = null;
+async function discoverPublicDirectories(): Promise<DiscoveryResult> {
+  const now = Date.now();
+  if (directoriesCache && now - directoriesCache.at < (
+    directoriesCache.result.sources.loops && directoriesCache.result.sources.misskey && directoriesCache.result.sources.mastodonDirectories
+      ? DAY : 15 * 60_000
+  )) return directoriesCache.result;
+  directoriesFlight ??= (async () => {
+    const [loops, misskey, mastodon] = await Promise.all([
+      getJson('https://loops.video/api/v1/starter-kits/top-creators', 300_000, 5000)
+        .then(loopsDirectoryVoices).catch(() => null),
+      Promise.all(MISSKEY_PROVIDERS.map(async provider =>
+        getJson(`https://${provider.host}/api/users`, 650_000, 5000,
+          { limit: 40, sort: '+follower', state: 'alive', origin: 'local' })
+          .then(raw => misskeyDirectoryVoices(raw, provider)).catch(() => null))),
+      Promise.all(MASTODON_DIRECTORIES.map(async source =>
+        getJson(`https://${source.host}/api/v1/directory?limit=40&order=active&local=true`, 700_000, 5000)
+          .then(raw => mastodonDirectoryVoices(raw, source)).catch(() => null))),
+    ]);
+    const result: DiscoveryResult = {
+      voices: [...(loops ?? []), ...misskey.flatMap(m => m ?? []), ...mastodon.flatMap(m => m ?? [])],
+      sources: {
+        loops: loops !== null,
+        misskey: misskey.some(x => x !== null),
+        mastodonDirectories: mastodon.some(x => x !== null),
+      },
+    };
+    directoriesCache = { at: Date.now(), result };
+    return result;
+  })().finally(() => { directoriesFlight = null; });
+  return directoriesFlight;
+}
 
-/** Every voice, curated first within each category, without duplicates. */
-export async function allVoices(): Promise<{ voices: Voice[]; sources: { fedidb: boolean; castopodIndex: boolean; inkwell?: boolean } }> {
-  // Memory empty (a fresh or woken server): the list kept in Supabase from earlier today (lookup-cache.server.ts).
+let combinedCache: { at: number; value: { voices: Voice[]; sources: VoiceSources } } | null = null;
+/** Only complete multi-source snapshots persist for a full day. A partial
+ * snapshot is cached in process for 15 min, not re-fetched for every user. */
+const complete = (s: VoiceSources | undefined) => !!s?.fedidb && !!s.castopodIndex &&
+  s.inkwell === true && s.loops === true && s.misskey === true && s.mastodonDirectories === true;
+
+/** Public directory sources, never user-specific; following is filtered only
+ * in the authenticated reader's React query after complete verification. */
+export async function allVoices(): Promise<{ voices: Voice[]; sources: VoiceSources }> {
+  if (combinedCache && Date.now() - combinedCache.at < (complete(combinedCache.value.sources) ? DAY : 15 * 60_000))
+    return combinedCache.value;
   const { readLookups, writeLookup } = await import('./lookup-cache.server');
-  if (!popularCache && !podcastCache) {
-    const kept = (await readLookups<{ voices: Voice[]; sources: { fedidb: boolean; castopodIndex: boolean; inkwell?: boolean } }>('voices', ['all'])).get('all');
-    // Only a list every source answered for is reused: one kept while a source was down (or from before Inkwell
-    // was one) is read fresh.
-    if (kept && Array.isArray(kept.voices) && complete(kept.sources)) return kept;
+  if (!popularCache && !podcastCache && !inkwellCache) {
+    const kept = (await readLookups<{ voices: Voice[]; sources: VoiceSources }>('voices', ['all-v2'])).get('all-v2');
+    if (kept && Array.isArray(kept.voices) && complete(kept.sources)) {
+      combinedCache = { at: Date.now(), value: kept };
+      return kept;
+    }
   }
   const result = await allVoicesFresh();
-  if (complete(result.sources)) writeLookup('voices', 'all', result, 24 * 3_600_000);
+  combinedCache = { at: Date.now(), value: result };
+  if (complete(result.sources)) writeLookup('voices', 'all-v2', result, DAY);
   return result;
 }
 
-async function allVoicesFresh(): Promise<{ voices: Voice[]; sources: { fedidb: boolean; castopodIndex: boolean; inkwell?: boolean } }> {
-  const [pop, pods, ink] = await Promise.all([popular().catch(() => null), castopodPopular().catch(() => null), inkwellWriters().catch(() => null)]);
+async function allVoicesFresh(): Promise<{ voices: Voice[]; sources: VoiceSources }> {
+  const [pop, pods, ink, dirs] = await Promise.all([
+    popular().catch(() => null), castopodPopular().catch(() => null), inkwellWriters().catch(() => null),
+    discoverPublicDirectories().catch(() => ({
+      voices: [] as Voice[], sources: { loops: false, misskey: false, mastodonDirectories: false },
+    })),
+  ]);
   const seen = new Set<string>();
   const out: Voice[] = [];
-  for (const v of [...writerVoices.map(v => ({ ...v, category: 'writer' as const })), ...(ink ?? []), ...podcastVoices, ...videoVoices, ...(pods ?? []), ...(pop ?? [])]) {
+  // Keep each provider's actual original handle. Never collapse creators
+  // merely for having the same display name or linking to the same website.
+  for (const v of [
+    ...writerVoices.map(v => ({ ...v, category: 'writer' as const })),
+    ...ghostVoices,
+    ...(ink ?? []), ...podcastVoices, ...videoVoices,
+    ...dirs.voices, ...(pods ?? []), ...(pop ?? []),
+  ]) {
     const key = v.handle.toLowerCase();
     if (seen.has(key)) continue;
     seen.add(key);
     out.push(v);
   }
-  return { voices: out, sources: { fedidb: !!pop, castopodIndex: !!pods, inkwell: !!ink } };
+  return { voices: out, sources: {
+    fedidb: !!pop, castopodIndex: !!pods, inkwell: !!ink,
+    ...dirs.sources,
+  } };
 }
-export function _clearVoiceCaches() { popularCache = null; podcastCache = null; inkwellCache = null; }
+export function _clearVoiceCaches() {
+  popularCache = null; podcastCache = null; inkwellCache = null;
+  directoriesCache = null; directoriesFlight = null; combinedCache = null;
+}
