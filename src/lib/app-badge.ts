@@ -22,6 +22,22 @@ export async function setAppBadge(n: number): Promise<void> {
     if (nav?.setAppBadge && count > 0) await nav.setAppBadge(count);
     else if (nav?.clearAppBadge) await nav.clearAppBadge();
   } catch { /* not allowed here (not installed, or notification permission not granted): nothing to show */ }
-  // The service worker keeps counting from here while the app is closed.
-  try { navigator.serviceWorker?.controller?.postMessage({ type: 'atlas-badge', count }); } catch { /* no worker */ }
+  tellWorker(count);
+}
+
+/* The service worker keeps counting from here while the app is closed. It is told through the ready registration,
+   not navigator.serviceWorker.controller: on a first visit the count is often known before the worker has finished
+   installing, and a count sent to no controller would be lost (the next push would then count from 0). Only the
+   newest count is sent once the worker is ready. */
+let latest = 0;
+let waiting = false;
+function tellWorker(count: number) {
+  latest = count;
+  const sw = typeof navigator !== 'undefined' ? navigator.serviceWorker : undefined;
+  if (!sw || waiting) return;
+  waiting = true;
+  sw.ready
+    .then(reg => { reg.active?.postMessage({ type: 'atlas-badge', count: latest }); })
+    .catch(() => undefined)
+    .finally(() => { waiting = false; });
 }

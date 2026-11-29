@@ -93,3 +93,27 @@ describe('Service worker push', () => {
     expect(w.badges.at(-1)).toBeNull();
   });
 });
+
+describe('Telling the service worker the count', () => {
+  test('waits for the worker to be ready and sends the newest count, even with no controller yet', async () => {
+    const sent: unknown[] = [];
+    let ready!: (r: unknown) => void;
+    const nav = globalThis.navigator as unknown as Record<string, unknown>;
+    const before = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+    Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { ...nav, serviceWorker: { controller: null, ready: new Promise(r => { ready = r; }) } } });
+    try {
+      const { setAppBadge } = await import('../src/lib/app-badge');
+      await setAppBadge(7);
+      await setAppBadge(9);
+      expect(sent).toEqual([]);
+      ready({ active: { postMessage: (m: unknown) => sent.push(m) } });
+      await new Promise(r => setTimeout(r, 0));
+      expect(sent).toEqual([{ type: 'atlas-badge', count: 9 }]);
+      await setAppBadge(0);
+      await new Promise(r => setTimeout(r, 0));
+      expect(sent.at(-1)).toEqual({ type: 'atlas-badge', count: 0 });
+    } finally {
+      if (before) Object.defineProperty(globalThis, 'navigator', before);
+    }
+  });
+});
