@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 import { previewDetectionText, textsJob, translationJob } from '../src/lib/translation/segments';
 import { engines, offer } from '../src/lib/translation/plan';
-import type { FedizenPost } from '../src/lib/fedizen-feed';
+import { fromStatuses, selectedImageAlt, type FedizenPost } from '../src/lib/fedizen-feed';
 import type { TranslationPrefs } from '../src/lib/translation/prefs';
 
 const post = (extra: Partial<FedizenPost>): FedizenPost => ({ id: '1', statusId: '1', author: 'a', handle: '@a@x.example', paragraphs: [], url: 'https://x.example/1', ...extra });
@@ -26,6 +26,39 @@ describe('Translating image descriptions', () => {
     expect(job.build(['x', 'Photo by {0} at {1} {2}']).alt).toEqual(['Photo by @ana@example.social at #Nacht https://x.example/a']);
     // An engine that lost a placeholder still gets it back.
     expect(job.build(['x', 'Photo by {0} at night']).alt?.[0]).toContain('#Nacht');
+  });
+
+  test('first image without ALT must not inherit a later attachment description', () => {
+    const [p] = fromStatuses([{
+      id: 'fed1', media_attachments: [
+        { type: 'image', preview_url: 'https://media.example/first.jpg', description: null },
+        { type: 'image', preview_url: 'https://media.example/later.jpg', description: 'Second image of a moon' },
+      ],
+    }]);
+    expect(p.image).toBe('https://media.example/first.jpg');
+    expect(p.alt).toEqual(['Second image of a moon']);
+    expect(p.imageAltIndex).toBeNull();
+    expect(selectedImageAlt(p)).toBeUndefined();
+    const translated = translationJob(p, 'plain').build(['Second image shows the moon']);
+    expect(selectedImageAlt(translated)).toBeUndefined();
+  });
+
+  test('ALT for a chosen image remains paired after descriptions of other attachment types and translation', () => {
+    const [p] = fromStatuses([{
+      id: 'fed2', media_attachments: [
+        { type: 'video', description: 'Soundtrack of the night' },
+        { type: 'image', preview_url: 'https://media.example/first.jpg', description: 'Crescent moon' },
+        { type: 'image', preview_url: 'https://media.example/second.jpg', description: 'Sunset over water' },
+      ],
+    }]);
+    expect(p.alt).toEqual(['Soundtrack of the night', 'Crescent moon', 'Sunset over water']);
+    expect(p.imageAltIndex).toBe(1);
+    expect(selectedImageAlt(p)).toBe('Crescent moon');
+    const translated = translationJob(p, 'plain').build([
+      'Music for the night', 'Waxing crescent', 'Sunset over the sea',
+    ]);
+    expect(translated.alt).toEqual(['Music for the night', 'Waxing crescent', 'Sunset over the sea']);
+    expect(selectedImageAlt(translated)).toBe('Waxing crescent');
   });
 
   test('a post without descriptions is unchanged', () => {
