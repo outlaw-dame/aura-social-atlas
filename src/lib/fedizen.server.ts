@@ -5,7 +5,7 @@ import { BREAKER, mayAskFedizen, noteFedizenAnswered, noteFedizenTimeout, noteFe
 import { noteFedizenFetch as noteFetch } from './fedizen-request-stages.server';
 import { FEDIZEN_USER_AGENT, transportDetail, type FedizenTransportFailure } from './fedizen-http';
 import { FEDIZEN, FEDIZEN_API_SCOPE } from './fedizen-feed';
-import { accountKey, accountReadEpoch, isCurrentReadEpoch, cachedStatus, forgetAccountReads, holdForLimit, keepStatus, noteRateLimited, waitLeft } from './fedizen-rate-limit';
+import { accountKey, accountReadEpoch, isCurrentReadEpoch, isUsableAccountGrant, retireAccountGrant, validateAccountGrant, cachedStatus, forgetAccountReads, holdForLimit, keepStatus, noteRateLimited, waitLeft } from './fedizen-rate-limit';
 import { forgetModeration } from './moderation-cache.server';
 import { z } from 'zod';
 
@@ -295,7 +295,7 @@ export async function finishConnect(userId: string, code: string, state: string)
   await forgetConnection(userId);
   // The cache may no longer know an older grant; fence the durable previous
   // grant as well before acknowledging the connection change.
-  if (previousGrant?.access_token) forgetAccountReads(await accountKey(previousGrant.access_token));
+  if (previousGrant?.access_token) retireAccountGrant(await accountKey(previousGrant.access_token));
   if (saveError) throw new Error('Could not save Fedizen connection.');
   return { ok: true as const };
 }
@@ -328,8 +328,15 @@ export async function tokenFor(userId: string) {
   // this entry. Returning that late grant would let new requests use a
   // revoked connection even if the cache had already been invalidated.
   const entry: ConnectionEntry = { until: Date.now() + CONNECTION_MS, value: Promise.resolve(null) };
-  const value = admin().then(db => connectionFor(db, userId)).then(conn => {
+  const value = admin().then(db => connectionFor(db, userId)).then(async conn => {
     if (connections.get(userId) !== entry) return null;
+    if (conn?.access_token) {
+      const key = await accountKey(conn.access_token);
+      // A disconnected account must not resurrect a previously retired
+      // grant through a stale Supabase result that completed after eviction.
+      if (connections.get(userId) !== entry) return null;
+      validateAccountGrant(key);
+    }
     entry.resolved = conn;
     return conn;
   });
@@ -352,7 +359,7 @@ export async function forgetConnection(userId: string): Promise<void> {
   // Supabase lookup that could stall indefinitely. The caller must await
   // this hash and epoch fence before completing reconnect/disconnect.
   if (previous?.resolved?.access_token) {
-    forgetAccountReads(await accountKey(previous.resolved.access_token));
+    retireAccountGrant(await accountKey(previous.resolved.access_token));
   }
 }
 
@@ -427,7 +434,7 @@ export async function disconnect(userId: string): Promise<{ revoked: boolean }> 
   await forgetConnection(userId); // and again, in case a read landed in between
   // Some valid old reads may have outlived a TTL-evicted connection cache.
   // The durable pre-delete grant provides the final old-owner epoch fence.
-  if (conn?.access_token) forgetAccountReads(await accountKey(conn.access_token));
+  if (conn?.access_token) retireAccountGrant(await accountKey(conn.access_token));
   if (error) throw new Error('Could not disconnect Fedizen account.');
   return { revoked };
 }
@@ -784,6 +791,10 @@ export async function fedizenGet(token: string, path: string, opts: { requireCom
   // Fedizen's rate limit (fedizen-rate-limit.ts): wait it out rather than ask again; a post read moments ago is reused.
   void import('./fedizen-request-stages.server').then(m => m.watchFedizenRequests());
   const account = await accountKey(token);
+  if (!isUsableAccountGrant(account)) {
+    fedizenReadMetrics.recordRefusal('stale');
+    return { status: 401, data: [], failure: 'refused' };
+  }
   const callerEpoch = accountReadEpoch(account);
   // Reads must not create an unbounded collection of sleeping request
   // handlers during Retry-After; clients can try later. Writes retain
@@ -822,11 +833,12 @@ export async function fedizenGet(token: string, path: string, opts: { requireCom
       // Reject a queued read after a like, block, GraphQL write or account
       // reconnect. Its caller epoch is already invalid and starting another
       // outbound Fedizen request would waste an upstream rate-limit slot.
-      () => waitLeft(account) <= 0 && isCurrentReadEpoch(account, callerEpoch),
+      () => waitLeft(account) <= 0 && isUsableAccountGrant(account) &&
+        isCurrentReadEpoch(account, callerEpoch),
     ));
   // A write can complete after this GET started but before its result is
   // returned to the caller. Do not reveal or render that old owner state.
-  if (!isCurrentReadEpoch(account, callerEpoch)) {
+  if (!isCurrentReadEpoch(account, callerEpoch) || !isUsableAccountGrant(account)) {
     // A completed outbound read may itself become obsolete after the write.
     // A denied queued request is already counted above; do not count twice.
     if (!admittedRefusalRecorded) fedizenReadMetrics.recordRefusal('stale');
@@ -841,6 +853,7 @@ const SLOW_READ_MS = 2_500;
 async function sendRead(token: string, path: string, account: string, read: (typeof READS)[number], isStatus: boolean, opts: { requireCompleteModeration?: boolean }): Promise<{ status: number; data: unknown[]; next?: string; prev?: string; failure?: FedizenReadFailure; issues?: FedizenReadIssue[] }> {
   // Fedizen stopped answering moments ago (fedizen-breaker.ts): say so at once rather than wait out another 10 s.
   if (!mayAskFedizen()) return { status: 503, data: [], failure: 'unreachable' };
+  if (!isUsableAccountGrant(account)) return { status: 401, data: [], failure: 'refused' };
 
   // Captured at actual dispatch. A late result after a like/block/GraphQL
   // mutation must never recreate the 30-second per-owner status cache.
@@ -912,7 +925,7 @@ async function sendRead(token: string, path: string, account: string, read: (typ
     console.warn('Fedizen read did not match', { route: readRoute(path), issues });
     return { status: 502, data: [], failure: 'mismatch', issues };
   }
-  if (!isCurrentReadEpoch(account, dispatchEpoch)) {
+  if (!isCurrentReadEpoch(account, dispatchEpoch) || !isUsableAccountGrant(account)) {
     return { status: 503, data: [], failure: 'unreachable' };
   }
   if (isStatus) keepStatus(account, path, parsed.data);
@@ -1045,7 +1058,9 @@ export async function fedizenSend(token: string, method: 'POST' | 'PUT' | 'DELET
   const payload = route.body ? route.body.safeParse(body) : null;
   if (payload && !payload.success) throw new Error('Unsupported Fedizen write body.');
   const account = await accountKey(token);
+  if (!isUsableAccountGrant(account)) return { status: 401, data: null };
   if (!(await holdForLimit(account))) return { status: 429, data: null };
+  if (!isUsableAccountGrant(account)) return { status: 401, data: null };
   // Whatever this account changes, its earlier reads may no longer be true (its own like, boost or reply).
   forgetAccountReads(account);
   let response: Response;
