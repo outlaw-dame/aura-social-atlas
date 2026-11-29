@@ -1,5 +1,5 @@
 import { FEDIZEN_USER_AGENT, transportDetail } from './fedizen-http';
-import { accountKey, forgetAccountReads, noteRateLimited, waitLeft } from './fedizen-rate-limit';
+import { accountKey, forgetAccountReads, isUsableAccountGrant, noteRateLimited, waitLeft } from './fedizen-rate-limit';
 /**
  * Server-only Bonfire GraphQL transport.
  *
@@ -132,6 +132,7 @@ export async function requestBonfireGraphQL<T>(request: BonfireGraphQLRequest<T>
   }
   // Signed-out reads share one allowance; each account has its own (fedizen-rate-limit.ts).
   const account = accessToken ? await accountKey(accessToken) : 'signed-out';
+  if (accessToken && !isUsableAccountGrant(account)) throw new BonfireGraphQLError('http', 401);
   if (waitLeft(account) > 0) throw new BonfireGraphQLError('http', 429);
   // A write may change what this account read before (its own posts, likes and profile).
   if (operation === 'mutation') forgetAccountReads(account);
@@ -142,6 +143,7 @@ export async function requestBonfireGraphQL<T>(request: BonfireGraphQLRequest<T>
       // Another concurrent REST/GraphQL request can establish Retry-After
       // while this safe query is backing off. Never dispatch its next attempt
       // into a known rate limit; mutations remain single-attempt.
+      if (accessToken && !isUsableAccountGrant(account)) throw new BonfireGraphQLError('http', 401);
       if (waitLeft(account) > 0) throw new BonfireGraphQLError('http', 429);
       const pause = () => waitImpl(Math.random() * Math.min(1000, 200 * 2 ** attempt), signal);
       let response: Response;
@@ -223,8 +225,13 @@ export async function requestBonfireGraphQL<T>(request: BonfireGraphQLRequest<T>
         throw new BonfireGraphQLError('invalid-response');
       }
       try {
-        return validate(obj.data);
-      } catch {
+        const result = validate(obj.data);
+        // An old grant can be retired while a query's response streams in.
+        // Never hand that owner-bound payload to its awaiting caller.
+        if (accessToken && !isUsableAccountGrant(account)) throw new BonfireGraphQLError('http', 401);
+        return result;
+      } catch (e) {
+        if (e instanceof BonfireGraphQLError && e.kind === 'http') throw e;
         throw new BonfireGraphQLError('invalid-response');
       }
     }
