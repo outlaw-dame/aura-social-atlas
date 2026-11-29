@@ -74,6 +74,10 @@ describe('public origin verification and hostile data rejection', () => {
     expect(recentOutboxPublicDate({ orderedItems: [{ ...creation, actor: 'https://evil.example/actor' }] }, actor, NOW)).toBeNull();
     expect(recentOutboxPublicDate({ orderedItems: [{ ...creation, type: 'Announce' }] }, actor, NOW)).toBeNull();
     expect(recentOutboxPublicDate({ orderedItems: [{ ...creation, to: [] }] }, actor, NOW)).toBeNull();
+    // Public in cc is 'unlisted'; it must never establish active eligibility.
+    const unlisted = { ...creation, to: ['https://mastodon.social/users/artist/followers'], cc: [PUBLIC],
+      object: { ...creation.object, to: ['https://mastodon.social/users/artist/followers'], cc: [PUBLIC] } };
+    expect(recentOutboxPublicDate({ orderedItems: [unlisted] }, actor, NOW)).toBeNull();
     expect(recentOutboxPublicDate({ orderedItems: [{ ...creation, object: { ...creation.object, attributedTo: 'https://evil.example/users/x' } }] }, actor, NOW)).toBeNull();
     expect(recentOutboxPublicDate({ orderedItems: [{ ...creation, object: { ...creation.object, id: 'https://evil.example/post' } }] }, actor, NOW)).toBeNull();
   });
@@ -109,5 +113,7 @@ describe('candidate directory provenance and UI eligibility', () => {
     expect(hook).not.toContain('data?.voices ?? [...writers');
     expect(hook).toContain('setClockNow(Date.now())');
     expect(readFileSync('src/components/f7/Discover.tsx', 'utf8')).toContain('v.activityChecking');
+    expect(readFileSync('device-lab/src/server/index.ts', 'utf8')).toContain("'voice-activity': voiceActivity as Mod");
+    expect(readFileSync('device-lab/src/server/handlers.ts', 'utf8')).toContain('getVoiceActivity: (data: { handles: string[] })');
   });
 });
