@@ -36,7 +36,8 @@ describe('deployed schema-verified Bonfire native read operations', () => {
 
   test('keeps static GraphQL documents and shares public Activity selection', () => {
     expect(NATIVE_ME_DOCUMENT).toContain('accountId user { id character');
-    expect(NATIVE_HOME_DOCUMENT).toContain('myFeed(first:$first, after:$after)');
+    expect(NATIVE_HOME_DOCUMENT).toContain('feedActivitiesPreloaded(first:$first, after:$after, filter:{feedName:"my",timeLimit:0})');
+    expect(NATIVE_HOME_DOCUMENT).toContain('me { accountId }');
     expect(NATIVE_NOTIFICATIONS_DOCUMENT).toContain('notifications(first:$first, after:$after)');
     expect(publicFeedDocument('local')).toContain('feedName:"local"');
     expect(publicFeedDocument('articles')).toContain('feedName:"articles"');
@@ -111,12 +112,12 @@ describe('deployed schema-verified Bonfire native read operations', () => {
       expect(body.variables).toEqual({ first: 20, after: 'opaque-cursor' });
       expect(body.query).toContain('query AtlasNativeHome');
       return response({ data: {
-        me: { myFeed: {
+        me: { accountId: 'bonfire-account-1' }, home: {
           edges: [{ cursor: 'c0', node: { id: 'post-1', objectPostContent: {
             name: 'Hi', htmlBody: '<p>Visible post</p>',
           } } }],
           pageInfo,
-        } },
+        },
       } });
     }) as typeof fetch;
     const result = await readNativeBonfirePage('test-token', 'myFeed', 'opaque-cursor', { fetchImpl });
@@ -143,7 +144,8 @@ describe('deployed schema-verified Bonfire native read operations', () => {
 
   test('missing native owner feed is unavailable, never a fake empty Home', () => {
     expect(() => validateNativeBonfirePage({ me: {} }, 'myFeed')).toThrow();
-    expect(() => validateNativeBonfirePage({ me: { myFeed: null } }, 'myFeed')).toThrow();
+    expect(() => validateNativeBonfirePage({ me: { accountId: 'owner' }, home: null }, 'myFeed')).toThrow();
+    expect(() => validateNativeBonfirePage({ me: {}, home: { edges: [], pageInfo } }, 'myFeed')).toThrow();
     expect(validateNativeBonfirePage({ me: null }, 'myFeed')).toBeNull();
   });
 
@@ -153,7 +155,7 @@ describe('deployed schema-verified Bonfire native read operations', () => {
     expect(() => validatedBonfireNodes(Array.from({ length: 21 }, (_, i) =>
       ({ node: { id: String(i) } })))).toThrow();
     expect(() => validateNativeBonfirePage({
-      me: { myFeed: { edges: [], pageInfo: { hasNextPage: 'yes' } } },
+      me: { accountId: 'owner' }, home: { edges: [], pageInfo: { hasNextPage: 'yes' } },
     }, 'myFeed')).toThrow();
     let calls = 0;
     const fetchImpl = mock(async () => { calls++; return response({ data: {} }); }) as typeof fetch;
