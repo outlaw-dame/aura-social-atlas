@@ -1,4 +1,18 @@
 import { describe, expect, test } from 'bun:test';
+import { checkedOlderPage } from '../src/components/social/useOlderPages';
+
+describe('older feed recovery semantics', () => {
+  test('accepts a real next cursor without replacing existing posts', () => {
+    expect(checkedOlderPage({ posts: [{ id: 'older-1' }], next: 'cursor-2' }))
+      .toEqual({ posts: [{ id: 'older-1' }], next: 'cursor-2' });
+  });
+  test('rejects a failed first or subsequent page instead of caching an empty terminal page', () => {
+    expect(() => checkedOlderPage({ posts: [], error: 'unavailable' })).toThrow('Older feed page unavailable');
+    expect(() => checkedOlderPage({ posts: [], error: 'rate-limited' })).toThrow('Older feed page unavailable');
+    expect(checkedOlderPage({ posts: [] })).toEqual({ posts: [] });
+  });
+});
+
 
 // fetch is stubbed; nothing is sent.
 describe('older pages of each feed are allowed reads, and nothing else is', () => {
