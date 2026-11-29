@@ -59,6 +59,21 @@ describe('Fedizen REST admission control (no real upstream requests)', () => {
     expect(await waiting).toBe('queued-read');
   });
 
+  test('a second owner can use a free ordinary slot despite a full queue from a saturated owner', async () => {
+    const gate = new FedizenReadBudget({ ...limits, ordinary: 2, maxWaiting: 1 });
+    const slow = deferred<string>();
+    const first = gate.schedule('same', 'ordinary', () => slow.promise, () => 'refused', () => true);
+    const waiting = gate.schedule('same', 'ordinary', async () => 'next', () => 'refused', () => true);
+    expect(gate.snapshot.waiting).toBe(1);
+    // Ordinary capacity remains available; the queued owner has already
+    // consumed its per-account allowance, so a different owner is admitted.
+    expect(await gate.schedule('different', 'ordinary', async () => 'other owner',
+      () => 'refused', () => true)).toBe('other owner');
+    slow.resolve('first');
+    expect(await first).toBe('first');
+    expect(await waiting).toBe('next');
+  });
+
   test('an upstream 429 observed while queued prevents any subsequent send', async () => {
     const gate = new FedizenReadBudget({ ...limits, ordinary: 1 });
     const hold = deferred<string>();
