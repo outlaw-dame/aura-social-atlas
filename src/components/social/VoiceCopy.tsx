@@ -22,7 +22,7 @@ export type VoiceTranslationService = {
   /** Non-secret, per-account generation/consent/locale fence. */
   scope: string;
   target: string;
-  translate: (texts: string[], source: string | undefined, manual: boolean) => Promise<Result>;
+  translate: (texts: string[], source: string | undefined, manual: boolean, permitted: () => boolean) => Promise<Result>;
 };
 
 /** Every translation preference is already shared with posts in Settings → Intelligence.
@@ -54,12 +54,13 @@ export function useVoiceTranslationService(): VoiceTranslationService {
   // New provider, permissions, account or locale invalidates pending work.
   const scope = JSON.stringify([user?.id ?? null, target, prefs.enabled, prefs.auto,
     prefs.autoCloud, prefs.cloud, prefs.useDevice, device, cloud]);
-  const translate = useCallback(async (texts: string[], source: string | undefined, manual: boolean): Promise<Result> => {
-    if (!prefs.enabled || !texts.length || texts.length > 6 || texts.some(t => !t || t.length > 1800)) return null;
+  const translate = useCallback(async (texts: string[], source: string | undefined, manual: boolean, permitted: () => boolean): Promise<Result> => {
+    if (!permitted() || !prefs.enabled || !texts.length || texts.length > 6 || texts.some(t => !t || t.length > 1800)) return null;
     if (device && source) {
       const from = browserCode(source), to = browserCode(target);
       if (!sameLanguage(from, to)) {
         const ready = manual || await onDeviceStatus(from, to) === 'available';
+        if (!permitted()) return null;
         if (ready) {
           const result = await translateOnDevice(texts, from, to).catch(() => ({ error: 'failed' as const }));
           if ('texts' in result) {
@@ -71,7 +72,7 @@ export function useVoiceTranslationService(): VoiceTranslationService {
     }
     // Public descriptions leave the device only when the person explicitly
     // chose that provider, and enabled cloud auto-translation (or tapped).
-    if (!cloud || !user || (!manual && !prefs.autoCloud)) return null;
+    if (!permitted() || !cloud || !user || (!manual && !prefs.autoCloud)) return null;
     if (prefs.cloud === 'deepl') {
       const response = await deeplFn({ data: {
         expectedAtlasUserId: user.id, texts,
@@ -198,7 +199,7 @@ export function VoiceCopy({ voice, service, phone = false }: {
         if (!allowed()) return null;
         const protectedFields = group.texts.map(protectVoiceTokens);
         const response = await currentRequest.current.service.translate(
-          protectedFields.map(x => x.prepared), group.source, manual,
+          protectedFields.map(x => x.prepared), group.source, manual, allowed,
         );
         if (!allowed() || !response) return null;
         const restored = response.texts.map((s, i) => protectedFields[i]!.restore(s));
