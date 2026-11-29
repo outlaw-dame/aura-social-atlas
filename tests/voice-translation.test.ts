@@ -133,6 +133,9 @@ describe('queued cloud translation consent, account and freshness fencing', () =
     expect(source).toContain('const started = { key, scope: service.scope }');
     expect(source).toContain('if (!allowed()) return null;');
     expect(source).toContain('currentRequest.current.service.translate(');
+    expect(source).toContain('manual, allowed,');
+    expect(source).toContain('if (!permitted() || !cloud || !user || (!manual && !prefs.autoCloud)) return null;');
+    expect(source).toContain('if (!permitted()) return null;');
     expect(source).toContain('if (!allowed()) return;');
     expect(source).toContain('useLayoutEffect(() => { currentRequest.current = { key, service }; }');
   });
