@@ -310,29 +310,41 @@ export async function connectionFor(
  * another replica could keep using a just-disconnected token for up to CONNECTION_MS; Fedizen has revoked it by then.)
  */
 const CONNECTION_MS = 15_000;
-const connections = new Map<string, { until: number; value: ReturnType<typeof connectionFor> }>();
+type ConnectionValue = Awaited<ReturnType<typeof connectionFor>>;
+type ConnectionEntry = { until: number; value: Promise<ConnectionValue>; resolved?: ConnectionValue };
+const connections = new Map<string, ConnectionEntry>();
 export async function tokenFor(userId: string) {
   const hit = connections.get(userId);
   if (hit && hit.until > Date.now()) return hit.value;
-  const value = admin().then(db => connectionFor(db, userId));
-  connections.set(userId, { until: Date.now() + CONNECTION_MS, value });
+  // A Supabase lookup may complete after disconnect/reconnect has evicted
+  // this entry. Returning that late grant would let new requests use a
+  // revoked connection even if the cache had already been invalidated.
+  const entry: ConnectionEntry = { until: Date.now() + CONNECTION_MS, value: Promise.resolve(null) };
+  const value = admin().then(db => connectionFor(db, userId)).then(conn => {
+    if (connections.get(userId) !== entry) return null;
+    entry.resolved = conn;
+    return conn;
+  });
+  entry.value = value;
+  connections.set(userId, entry);
   if (connections.size > 1000) connections.delete(connections.keys().next().value!);
-  value.catch(() => { if (connections.get(userId)?.value === value) connections.delete(userId); });
+  // A failed read isn't cached. Failed lookups never authorize a session.
+  value.catch(() => { if (connections.get(userId) === entry) connections.delete(userId); });
   return value;
 }
-/** This person's connection changed: read it again next time. */
-/** The connection changed (connected, reconnected, disconnected): its token and what was kept for it are read afresh. */
+/** The connection changed (connected, reconnected, disconnected). */
 export async function forgetConnection(userId: string): Promise<void> {
   const previous = connections.get(userId);
   connections.delete(userId);
-  // Synchronously discard all moderation snapshots before any await.
+  // Discard moderation state before the first await, including all pending
+  // snapshots. An unresolved prior tokenFor now resolves NULL after eviction
+  // and cannot start any new GET with its old access token.
   forgetModeration(userId);
-  // The caller MUST await the prior token's hashed read invalidation.
-  // Otherwise an old GET can return its pre-reconnect data while hashing
-  // is pending, even if the database mutation has already completed.
-  if (previous) {
-    const conn = await previous.value.catch(() => null);
-    if (conn?.access_token) forgetAccountReads(await accountKey(conn.access_token));
+  // Await invalidation only for a resolved prior grant; never wait on a
+  // Supabase lookup that could stall indefinitely. The caller must await
+  // this hash and epoch fence before completing reconnect/disconnect.
+  if (previous?.resolved?.access_token) {
+    forgetAccountReads(await accountKey(previous.resolved.access_token));
   }
 }
 
