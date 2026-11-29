@@ -77,8 +77,6 @@ export function MobileVoicesToKnow() {
     </BlockFooter>}
     {v.activityChecking && !v.voices.length && v.followStatus !== 'unavailable' && <BlockFooter>Checking creators’ public posts from the last 45 days…</BlockFooter>}
     {!v.activityChecking && !v.voices.length && (v.followStatus === 'public' || v.followStatus === 'verified') && <BlockFooter>No recently active public creators could be verified from these sources.</BlockFooter>}
-    {v.translation.enabled && !v.translation.hasEngine && !!v.voices.length &&
-      <BlockFooter>To translate creator descriptions, set up a translation service in Settings → Intelligence.</BlockFooter>}
     <List strong inset dividers mediaList>
       {v.voices.map(x => <ListItem key={x.id} link="#" onClick={() => v.open(x)} title={x.name} subtitle={x.handle}
 >
