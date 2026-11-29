@@ -150,10 +150,14 @@ async function outboxRecent(fullHandle: string, f: FetchLike, dns: Lookup, now: 
 /** One public account; null means stale, undiscoverable or unverified. */
 export async function checkVoiceActivity(
   handle: string, f: FetchLike = fetch, dns: Lookup = dohLookup, now = Date.now(),
+  preferActivityPub = false,
 ): Promise<string | null> {
   const parsed = parsedHandle(handle);
   if (!parsed) return null;
   try {
+    // Ghost, Owncast, Loops and PeerTube publish ActivityPub actors, not
+    // necessarily a Mastodon API; skip a guaranteed wasted origin probe.
+    if (preferActivityPub) return await outboxRecent(parsed.key, f, dns, now);
     const mastodon = await mastodonRecent(parsed, f, dns, now);
     if (mastodon.known) return mastodon.date;
     return await outboxRecent(parsed.key, f, dns, now);
@@ -167,9 +171,9 @@ const waiters: (() => void)[] = [];
 let active = 0;
 
 /** Bounded global concurrency even when several users request recommendations. */
-async function limited<T>(fn: () => Promise<T>): Promise<T | null> {
+async function limited<T>(fn: () => Promise<T>): Promise<T | undefined> {
   if (active >= MAX_PARALLEL) {
-    if (waiters.length >= MAX_WAITING) return null;
+    if (waiters.length >= MAX_WAITING) return undefined;
     await new Promise<void>(resolve => waiters.push(resolve));
   }
   active++;
@@ -178,7 +182,7 @@ async function limited<T>(fn: () => Promise<T>): Promise<T | null> {
     waiters.shift()?.();
   }
 }
-async function cachedActivity(handle: string): Promise<string | null> {
+async function cachedActivity(handle: string, network: string): Promise<string | null> {
   const now = Date.now();
   const previous = cache.get(handle);
   const ttl = previous && isRecentVoiceActivity(previous.date, now) ? 3 * 60 * 60_000
@@ -186,7 +190,10 @@ async function cachedActivity(handle: string): Promise<string | null> {
   if (previous && now - previous.at < ttl) return previous.date;
   const flight = flights.get(handle);
   if (flight) return flight;
-  const task = limited(() => checkVoiceActivity(handle)).then(date => {
+  const preferActivityPub = ['Ghost', 'Owncast', 'Loops', 'PeerTube', 'Castopod'].includes(network);
+  const task = limited(() => checkVoiceActivity(handle, fetch, dohLookup, Date.now(), preferActivityPub)).then(date => {
+    // Queue overload is unknown, not a negative result to cache for 10min.
+    if (date === undefined) return null;
     if (cache.size >= MAX_ACTIVE) cache.delete(cache.keys().next().value!);
     cache.set(handle, { at: Date.now(), date });
     return date;
@@ -202,11 +209,12 @@ async function cachedActivity(handle: string): Promise<string | null> {
  */
 export async function activityDatesForCandidates(handles: readonly string[]): Promise<Record<string, string | null>> {
   if (handles.length > MAX_BULK) return {};
-  const candidateSet = new Set((await allVoices()).voices.map(v => v.handle.replace(/^@/, '').toLowerCase()));
+  const candidates = new Map((await allVoices()).voices.map(v =>
+    [v.handle.replace(/^@/, '').toLowerCase(), v.network] as const));
   const selected = [...new Set(handles.map(h => h.replace(/^@/, '').toLowerCase()))]
-    .filter(h => parsedHandle(h) && candidateSet.has(h));
+    .filter(h => parsedHandle(h) && candidates.has(h));
   const pairs = await Promise.all(selected.map(async handle =>
-    [handle, await cachedActivity(handle)] as const));
+    [handle, await cachedActivity(handle, candidates.get(handle)!)] as const));
   return Object.fromEntries(pairs);
 }
 
