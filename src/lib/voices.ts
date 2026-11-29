@@ -49,6 +49,10 @@ export const podcastVoices: Voice[] = [
   { id: 'cp-castopod', name: 'Castopod on Castopod', handle: '@castopod@on.castopod.org', network: 'Castopod', topic: 'Technology', bio: 'News and conversations from the people making Castopod. #podcasting', url: 'https://on.castopod.org/@castopod', category: 'podcast' },
 ];
 
+/** User-local, in-memory follow/request exclusions. Never stored in the
+ * public Voices cache or re-used across Atlas accounts. */
+export const voiceExclusionKey = (userId: string | undefined) => ['voice-local-exclusions', userId] as const;
+
 export const VOICES_PER_PAGE = 6;
 
 export const voices: Voice[] = [
