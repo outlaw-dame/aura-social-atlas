@@ -45,7 +45,7 @@ function verifiedAccount(raw: unknown, actor: string): OriginAccount | null {
 /** URL of a verified replacement not equal to the browser-failed source. */
 export async function originAccountAvatar(
   actor: string,
-  failedUrl?: string,
+  failedUrls?: string | readonly string[],
   fetchAccount: FetchAccount = fetchOriginAccount,
   now = Date.now(),
 ): Promise<string | null> {
@@ -67,11 +67,12 @@ export async function originAccountAvatar(
     if (cache.size >= LIMIT) cache.delete(cache.keys().next().value as string);
     cache.set(actor, { at: now, account });
   }
+  const rejected = new Set(typeof failedUrls === 'string' ? [failedUrls] : failedUrls ?? []);
   // An animated avatar may be inaccessible or unsupported by the browser;
   // static is a valid same-account alternative, not an arbitrary third-party
   // image. Preserve public HTTPS-only validation on both returned URLs.
   for (const candidate of [account?.avatar_static, account?.avatar]) {
-    if (typeof candidate === 'string' && candidate !== failedUrl && isPublicHttpsUrl(candidate)) return candidate;
+    if (typeof candidate === 'string' && !rejected.has(candidate) && isPublicHttpsUrl(candidate)) return candidate;
   }
   return null;
 }
