@@ -7,13 +7,12 @@ import { shortAgo, type ForYouReason } from '@/lib/feed-types';
 import { PostActionBar } from './PostActionBar';
 import { BoostedBy, canOpen, openAuthor } from './PostPeople';
 import { ProfileHoverCard } from './ProfileHoverCard';
-import { AltText, ReplyParent, ReplyParentUnavailable } from './ReplyParent';
+import { ReplyParent, ReplyParentUnavailable } from './ReplyParent';
 import { PollView } from './PollView';
 import { useIsDeleted, useIsMine } from './useOwnPosts';
 import { useTagLine } from './useFeeds';
 import { CollectionLinks } from './CollectionsDesktop';
 import { AuthorCards, PostArticleCard } from './ArticleAuthors';
-import { VideoPlayer } from './VideoPlayer';
 import { useSaveToggle } from './useFedizenLibrary';
 import { FilterGate } from './FilterGate';
 import { PostMoreMenu } from './FilterLikeThis';
@@ -25,9 +24,8 @@ import { isPostClick, isStatusId, rememberSeed } from '@/lib/open-post';
 import { PostBody } from './PostBody';
 import { TranslationLineView, TranslationScope, usePostTranslation, usePreviewTranslation } from './useTranslation';
 import { useLiveAvatar } from './useLiveAvatar';
+import { PostMediaView, hasPostMedia } from './PostMedia';
 import { ReplyComposer } from './ReplyComposer';
-import { ViewableMedia } from './ViewableMedia';
-import { viewerItems } from '@/lib/post-media';
 
 function ChipGroupFace({ name, avatar }: { name: string; avatar?: string }) {
   const [broken, setBroken] = useState(false);
@@ -148,7 +146,7 @@ export function PostContent({ post: original, large = false }: { post: FedizenPo
     <AuthorWarning cw={p.cw} article={p.longform} credits={<AuthorCards authors={foldCredits(p)} className="mt-3" />} after={<AuthorCards authors={p.credits} />}>
       <div className={cn('mt-3 space-y-2 leading-relaxed', large ? 'text-base' : 'text-sm')}><PostBody post={p} onTag={tag => void navigate({ to: '/tags/$tag', params: { tag } })} /></div>
       <TranslationLineView line={tr.line} onSettings={() => void navigate({ to: '/settings/intelligence' })} />
-      <SensitiveMedia sensitive={p.sensitive}>{p.video ? <VideoPlayer video={p.video} /> : p.image && <><ViewableMedia items={viewerItems(p)}><img src={p.image} alt={viewerItems(p)[0]?.alt ?? ''} loading="lazy" referrerPolicy="no-referrer" className="mt-3 max-h-80 w-full rounded-2xl bg-muted object-cover" {...reserve(p.imageSize)} /></ViewableMedia><AltText text={viewerItems(p)[0]?.alt} /></>}</SensitiveMedia>
+      {hasPostMedia(p) && <SensitiveMedia sensitive={p.sensitive}><PostMediaView post={p} imageClassName="max-h-80 w-full rounded-2xl bg-muted object-cover" /></SensitiveMedia>}
       {p.pollState && <PollView poll={p.pollState} mine={mine} />}
       <CollectionLinks links={p.collections} />
       <div ref={pv.ref} lang={pv.lang}><PostArticleCard article={pv.shown} /></div>
@@ -168,6 +166,4 @@ function FocusDetails({ post: p }: { post: FedizenPost }) {
   </div>;
 }
 
-/** Width, height and aspect ratio for an image whose size is known, so the card keeps its height while it loads. */
-const reserve = (size?: { w: number; h: number }) => (size ? { width: size.w, height: size.h, style: { aspectRatio: `${size.w} / ${size.h}` } } : {});
 

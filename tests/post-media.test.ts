@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'bun:test';
-import { fromStatuses, mediaOf } from '../src/lib/fedizen-feed';
-import { viewerItems } from '../src/lib/post-media';
+import { attachmentsOf, fromStatuses, mediaOf } from '../src/lib/fedizen-feed';
+import { videoFromAttachment } from '../src/lib/fedi-video';
+import { focusOf, viewerItems } from '../src/lib/post-media';
 
 const meta = (w: number, h: number) => ({ original: { width: w, height: h }, small: { width: w / 4, height: h / 4 } });
 
@@ -37,6 +38,35 @@ describe("A post's images in the media viewer", () => {
     expect(viewerItems({ image: '//evil.example/x.jpg' })).toEqual([]);
     expect(viewerItems({ image: 'http://plain.example/x.jpg' })).toEqual([]);
     expect(viewerItems({})).toEqual([]);
+  });
+
+  test('sounds, unprocessed images and the video each keep their own description', () => {
+    const a = attachmentsOf([
+      { type: 'video', url: 'https://files.example/v.mp4', description: 'A dog catching a ball' },
+      { type: 'audio', url: 'https://files.example/s.mp3', preview_url: 'https://files.example/cover.jpg', description: 'Birdsong at dawn', meta: { original: { duration: 61.4 } } },
+      // Fedizen couldn't process it: the original, named as an image, is shown from where it came from.
+      { type: 'unknown', url: 'https://fedizen.example/missing', remote_url: 'https://remote.example/media/photo.JPG', description: 'A remote photo' },
+      { type: 'unknown', remote_url: 'https://remote.example/media/notes.pdf' },
+      { type: 'audio', url: 'http://plain.example/s.mp3' },
+    ]);
+    expect(a.videoAltIndex).toBe(0);
+    expect(a.audio).toEqual([{ url: 'https://files.example/s.mp3', cover: 'https://files.example/cover.jpg', duration: 61, altIndex: 1 }]);
+    expect(a.media).toEqual([{ url: 'https://remote.example/media/photo.JPG', altIndex: 2 }]);
+  });
+
+  test("an attached video's description is alt text, not a title, for the card to badge", () => {
+    expect(videoFromAttachment({ type: 'gifv', url: 'https://files.mastodon.social/g.mp4', description: 'A cat waving' }, 'https://x.example/1')).toMatchObject({ gif: true, alt: 'A cat waving' });
+    expect(videoFromAttachment({ type: 'video', url: 'https://files.mastodon.social/v.mp4' }, 'https://x.example/1')?.alt).toBeUndefined();
+  });
+
+  test("a cropped image keeps the author's focal point in view", () => {
+    expect(focusOf({ focus: { x: 0.5, y: -0.5 } })).toBe('75% 75%');
+    expect(focusOf({ focus: { x: -1, y: 1 } })).toBe('0% 0%');
+    expect(focusOf({ focus: { x: 0, y: 0 } })).toBeUndefined();
+    expect(focusOf({ focus: { x: 2, y: 0 } })).toBeUndefined();
+    expect(focusOf({ focus: { x: 'a', y: 0 } })).toBeUndefined();
+    expect(mediaOf([{ type: 'image', url: 'https://files.example/a.jpg', meta: { focus: { x: -0.2, y: 0.6 } } }])[0].focus).toBe('40% 20%');
+    expect(viewerItems({ media: [{ url: 'https://files.example/a.jpg', focus: 'url(x) 1%' }] })[0].focus).toBeUndefined();
   });
 
   test("a preview image uses the description the reader recorded as its own, or none", () => {

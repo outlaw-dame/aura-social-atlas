@@ -7,11 +7,10 @@ import { openCollection } from '@/lib/collections';
 import { openGroup } from '@/lib/groups';
 import { openTag } from '@/lib/hashtags';
 import { BoostedBy, canOpen, openAuthor } from '@/components/social/PostPeople';
-import { AltText, ReplyParent, ReplyParentUnavailable } from '@/components/social/ReplyParent';
+import { ReplyParent, ReplyParentUnavailable } from '@/components/social/ReplyParent';
 import { PollView } from '@/components/social/PollView';
 import { useIsDeleted, useIsMine } from '@/components/social/useOwnPosts';
 import { useTagLine } from '@/components/social/useFeeds';
-import { VideoPlayer } from '@/components/social/VideoPlayer';
 import { useSaveToggle } from '@/components/social/useFedizenLibrary';
 import { useReactions } from '@/components/social/usePostActions';
 import { ArticleCard, AuthorRows } from './ArticleAuthors';
@@ -27,8 +26,7 @@ import type { CardMode } from '@/components/social/FeedPostCard';
 import { isPostClick, isStatusId, openPost } from '@/lib/open-post';
 import { PostBody } from '@/components/social/PostBody';
 import { useLiveAvatar } from '@/components/social/useLiveAvatar';
-import { ViewableMedia } from '@/components/social/ViewableMedia';
-import { viewerItems } from '@/lib/post-media';
+import { PostMediaView, hasPostMedia } from '@/components/social/PostMedia';
 
 /** A group's avatar in a reason chip: its picture, else its initial, as a rounded square (groups are squares). */
 function ChipGroupFace({ name, avatar }: { name: string; avatar?: string }) {
@@ -92,7 +90,7 @@ export function MobilePostContent({ post: original }: { post: FedizenPost }) {
       <AuthorWarning cw={p.cw} article={p.longform} credits={foldCredits(p).length ? <div className="atlas-article"><AuthorRows authors={foldCredits(p)} /></div> : null} after={p.credits?.length ? <div className="atlas-article"><AuthorRows authors={p.credits} /></div> : null} phone>
     <PostBody post={p} onTag={openTag} pClassName="atlas-post-text" />
     <TranslationLineView line={tr.line} onSettings={() => pushPage('/intelligence/')} className="is-phone" />
-    <SensitiveMedia sensitive={p.sensitive} cta="Tap to view">{p.video ? <VideoPlayer video={p.video} /> : p.image && <><ViewableMedia items={viewerItems(p)}><img className="atlas-post-image" src={p.image} alt={viewerItems(p)[0]?.alt ?? ''} loading="lazy" referrerPolicy="no-referrer" {...(p.imageSize ? { width: p.imageSize.w, height: p.imageSize.h, style: { aspectRatio: `${p.imageSize.w} / ${p.imageSize.h}` } } : {})} /></ViewableMedia><AltText text={viewerItems(p)[0]?.alt} phone /></>}</SensitiveMedia>
+    {hasPostMedia(p) && <SensitiveMedia sensitive={p.sensitive} cta="Tap to view"><PostMediaView post={p} phone imageClassName="atlas-post-image" /></SensitiveMedia>}
     {p.pollState && <PollView poll={p.pollState} mine={mine} phone />}
     {p.collections?.map(link => <button key={link} type="button" className="atlas-coll-link" onClick={() => openCollection(link)}>
       <Icon ios="f7:square_stack_3d_up" md="material:collections_bookmark" /><span><b>Collection</b><small>{new URL(link).hostname}</small></span><Icon ios="f7:chevron_right" md="material:chevron_right" />

@@ -4,6 +4,7 @@
  * features the app draws: media with sizes, a poll, a content warning, a boost, a quote, a link card, other
  * languages for translation, mentions and hashtags. Times are relative to when the page loads.
  */
+import type { FediVideo } from '@/lib/fedi-video';
 import type { FedizenPost } from '@/lib/fedizen-feed';
 import space from '@/assets/news-space.jpg';
 import design from '@/assets/news-design.jpg';
@@ -38,6 +39,8 @@ export function post(text: string | string[], o: Opt = {}): FedizenPost {
 }
 
 const img = (src: string, w = 1600, h = 900) => ({ image: src, imageSize: { w, h } });
+/** A post with an attached video: the video's page is the post (so each sample is its own video). */
+const withVideo = (p: FedizenPost, v: Omit<FediVideo, 'url'>): FedizenPost => ({ ...p, video: { url: p.url, ...v } });
 
 /* ── One long conversation (prototype A with Atlas folds; the Lab's "Conversation" button opens it) ─────────── */
 export const ISS = post('Tonight’s ISS pass is visible across most of the northern hemisphere around 21:40 local time. Look west-southwest; it climbs to about 70°. Who’s going out? #space', {
@@ -117,6 +120,20 @@ export const HOME: FedizenPost[] = [
   post('A gentle reminder that “the algorithm” can be a list of people you chose, in the order they posted.', { by: 'mara', min: 540, counts: { replies: 9, boosts: 44, likes: 180 }, liked: true }),
   post('¿Alguien más usando un filtro de banda estrecha en la ciudad? Las fotos de la nebulosa de Orión cambiaron por completo.', { by: 'tomas', min: 600, language: 'es', counts: { replies: 1, boosts: 0, likes: 9 } }),
   post('Starlink trains are lovely and terrible. Lovely to watch, terrible across a 4-minute exposure.', { by: 'priya', min: 660, counts: { replies: 7, boosts: 5, likes: 72 }, bookmarked: true }),
+  // Every kind of media a post can carry (Device Lab media: synthetic test patterns and tones in device-lab/public/media).
+  withVideo(post('Tiny loop I made while testing a shader. #gif', { by: 'sam', min: 600, alt: ['A fractal zooming in and out, looping'], videoAltIndex: 0 }),
+    { sources: [{ src: '/media/lab-loop.mp4', type: 'video/mp4' }], gif: true, aspect: 1, alt: 'A fractal zooming in and out, looping' }),
+  withVideo(post('Calibrating the new projector before tonight’s screening. #video', { by: 'theo', min: 620, alt: ['Colour bars with a moving test pattern'], videoAltIndex: 0, counts: { replies: 1, boosts: 2, likes: 9 } }),
+    { sources: [{ src: '/media/lab-clip.mp4', type: 'video/mp4' }], poster: '/media/lab-clip-poster.jpg', aspect: 16 / 9, duration: 4, title: 'Colour bars with a moving test pattern', alt: 'Colour bars with a moving test pattern' }),
+  post('Spider macro from the garden, as promised.', { by: 'lea', min: 640, ...img(space, 1600, 900), sensitive: true, alt: ['A large spider on a leaf (the Lab shows a stand-in photo)'], media: [{ url: space, w: 1600, h: 900, altIndex: 0 }] }),
+  post('Flash warning for this one: the facade strobes at sunset.', { by: 'studio', min: 660, cw: 'Flashing light', ...img(architecture, 1600, 1067), alt: ['A glass facade flaring orange'], media: [{ url: architecture, w: 1600, h: 1067, altIndex: 0 }] }),
+  post('Two from the trip, warnings on for a reason.', { by: 'hearth', min: 680, cw: 'Heights', sensitive: true, ...img(travel, 1600, 1067), alt: ['A cliff edge above the sea', 'Looking straight down at the water'],
+    media: [{ url: travel, w: 1600, h: 1067, altIndex: 0 }, { url: space, w: 1600, h: 900, altIndex: 1 }] }),
+  post('No description on this one, sorry.', { by: 'tomas', min: 700, ...img(space, 1600, 900), media: [{ url: space, w: 1600, h: 900 }] }),
+  post('Two tones, a fifth apart, for tuning by ear.', { by: 'grace', min: 720, alt: ['Two sine tones played together, a fifth apart'], audio: [{ url: '/media/lab-tone.mp3', duration: 5, altIndex: 0 }] }),
+  withVideo(post('The clip and two stills from it.', { by: 'theo', min: 740, ...img(architecture, 1600, 1067), alt: ['Test pattern clip', 'First still', 'Second still'], videoAltIndex: 0,
+    media: [{ url: architecture, w: 1600, h: 1067, altIndex: 1 }, { url: travel, w: 1600, h: 1067, altIndex: 2 }] }),
+    { sources: [{ src: '/media/lab-clip.mp4', type: 'video/mp4' }], poster: '/media/lab-clip-poster.jpg', aspect: 16 / 9, duration: 4, title: 'Test pattern clip', alt: 'Test pattern clip' }),
   // Links Atlas plays in place (src/lib/media-embeds.ts): nothing loads from the service until Play is tapped.
   // Big Buck Bunny is the Blender Foundation's open film (CC BY 3.0).
   post('Still the best test reel for a new screen: the Blender Foundation’s open film, start to finish. #animation', {
