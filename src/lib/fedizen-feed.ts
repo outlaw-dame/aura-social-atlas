@@ -76,7 +76,13 @@ const http = (u?: string | null) => (u && /^https?:\/\//i.test(u) ? u : undefine
 export function isPlaceholderAvatar(u?: string | null): boolean {
   try { const x = new URL(u ?? ''); return x.hostname === new URL(FEDIZEN).hostname && x.pathname === '/images/avatar.png'; } catch { return false; }
 }
-const avatarOf = (a?: Acct) => { const u = http(a?.avatar); return u && !isPlaceholderAvatar(u) ? u : undefined; };
+const avatarOf = (a?: Acct) => {
+  // Remote account pictures are untrusted browser navigations. Never ask the
+  // reader's browser to load an HTTP, private-IP, localhost or credentialed
+  // URL supplied by a federated status or intermediary.
+  const u = a?.avatar;
+  return isPublicHttpsUrl(u) && !isPlaceholderAvatar(u) ? u : undefined;
+};
 /** Their display name, or else the first part of their handle. Bonfire gives a remote account's full handle as its
  *  username, and for accounts with no display name (many Lemmy and PieFed ones) as its display name too, so a
  *  display name that is just the handle counts as none ("Unboxious", not "Unboxious@ani.social" twice). */
