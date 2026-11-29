@@ -48,9 +48,13 @@ export function MediaEmbedCard({ article, embed }: { article: PostArticle; embed
     : { height: `${embed.height ?? 152}px` };
   return <div className={`atlas-embed atlas-embed-${embed.kind}${embed.kind === 'video' && (embed.aspect ?? 1.7) < 1 ? ' is-portrait' : ''}`} data-provider={embed.provider}>
     <div ref={slot} className={`atlas-embed-stage${mine ? ' is-playing' : ''}`} style={stage}>
-      {mine
+      {mine && (player.now?.hosted || player.slots[0] !== slot.current)
         // The player is drawn over this box; while it's docked, the box says where it went.
-        ? <button type="button" className="atlas-embed-away" onClick={() => setEmbedCollapsed(false)}>Playing in the mini player</button>
+        ? <button type="button" className="atlas-embed-away" onClick={() => setEmbedCollapsed(false)}>{player.now?.hosted ? 'Playing in the mini player' : 'Playing in another post'}</button>
+        : mine && player.slots[0] === slot.current
+        // No stage on this page: play in place, as before the mini player (in one post only, so it plays once).
+        ? <iframe src={embed.src} title={article.title ? `${embed.name}: ${article.title}` : `${embed.name} player`} allow={embed.allow}
+            sandbox={embed.sandbox} allowFullScreen referrerPolicy="strict-origin-when-cross-origin" className="atlas-embed-frame" />
         : <button type="button" className={`atlas-embed-facade${image ? ' has-image' : ''}`} onClick={play} aria-label={label}>
             {image && <img src={image} alt="" loading="lazy" referrerPolicy="no-referrer" onError={() => setImageOk(false)} />}
             {embed.kind === 'audio' && image && <img className="atlas-embed-art" src={image} alt="" loading="lazy" referrerPolicy="no-referrer" />}

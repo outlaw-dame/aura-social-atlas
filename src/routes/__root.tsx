@@ -15,6 +15,7 @@ import { SocialProvider } from "@/components/social/SocialState";
 import { AtlasAuthProvider } from "@/components/social/AuthState";
 import { ContentFilterProvider } from "@/components/social/useIntelligence";
 import { THEME_BOOT_SCRIPT } from '@/lib/theme-mode';
+import { EmbedStage } from '@/components/social/EmbedStage';
 
 function NotFoundComponent() {
   return (
@@ -159,6 +160,8 @@ function RootComponent() {
       <AtlasAuthProvider>
         <SocialProvider><ContentFilterProvider><Outlet /></ContentFilterProvider></SocialProvider>
       </AtlasAuthProvider>
+      {/* The playing YouTube/Spotify/… player: here, above the routes, so moving between pages never reloads it. */}
+      <EmbedStage />
     </QueryClientProvider>
   );
 }
