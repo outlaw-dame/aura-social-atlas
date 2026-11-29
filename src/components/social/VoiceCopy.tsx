@@ -255,10 +255,12 @@ export function VoiceCopy({ voice, service, phone = false }: {
         {original ? 'Show translation' : `Translated into ${languageName(service.target)} · Show original`}
       </button>
       : busy ? <span role="status" className="mt-1 block text-[10px] text-muted-foreground">Translating…</span>
-        : needs && service.enabled && service.hasEngine
-          ? <button type="button" className="mt-1 block text-[10px] text-muted-foreground underline" onClick={control(() => { attempted.current = attemptKey; void run(true); })}>
-            {failed ? 'Retry translation' : 'Translate'}
-          </button>
-          : null}
+        : needs && service.enabled && !service.hasEngine
+          ? <span className="mt-1 block text-[10px] text-muted-foreground">Translation needs a service in Settings → Intelligence.</span>
+          : needs && service.enabled && service.hasEngine
+            ? <button type="button" className="mt-1 block text-[10px] text-muted-foreground underline" onClick={control(() => { attempted.current = attemptKey; void run(true); })}>
+              {failed ? 'Retry translation' : 'Translate'}
+            </button>
+            : null}
   </div>;
 }
