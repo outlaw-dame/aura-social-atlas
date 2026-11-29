@@ -73,7 +73,7 @@ export async function withArticleAuthorsAndFaces(posts: FedizenPost[], budgetMs 
   return withAuthors.map(p => {
     const a = !p.avatar && p.actor ? faces.get(p.actor) : undefined;
     const b = p.booster && !p.booster.avatar && p.booster.actor ? faces.get(p.booster.actor) : undefined;
-    const origin = !p.video && p.uri ? originVideos.get(p.uri) : undefined;
+    const origin = !p.video && !p.article?.video && p.uri ? originVideos.get(p.uri) : undefined;
     // An AP origin may explicitly label its video sensitive even when the
     // intermediary omitted its media flags. Never downgrade sensitivity.
     return a || b || origin ? {
