@@ -110,7 +110,7 @@ describe('moderation read once a while, not per conversation', () => {
     expect(knownAuthor(a, 'x@y.example', 1)).toBeUndefined();
     const server = readFileSync('src/lib/fedizen.server.ts', 'utf8');
     const invalidation = server.slice(server.indexOf('export async function forgetConnection'));
-    expect(invalidation).toMatch(/connections\\.delete\\(userId\\);[\\s\\S]*forgetModeration\\(userId\\);/);
+    expect(invalidation).toMatch(/connections\.delete\(userId\);[\s\S]*forgetModeration\(userId\);/);
     expect(server).toContain('if (connections.get(userId) !== entry) return null;');
   });
   test('replies from other servers refresh every 5 minutes while on screen', () => {
