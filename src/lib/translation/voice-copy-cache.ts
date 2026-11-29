@@ -5,7 +5,7 @@
  * account-specific follows. Identity, links, names and original text are not
  * translated. Entries are bound to exact original content and target locale,
  * capped, versioned and expired so edits/locale switches cannot reuse stale
- * translations (or a colliding hash).
+ * translations (or a reused identifier).
  */
 export type VoiceCopyInput = { handle: string; bio: string; topic: string; target: string };
 export type VoiceCopyTranslation = { bio: string; topic: string; via: 'device' | 'deepl' | 'ai' | 'mixed'; detected?: string };
@@ -27,7 +27,8 @@ const valid = (v: unknown, now: number): v is RecordEntry => {
     safeField(e.handle) && typeof e.sourceBio === 'string' && e.sourceBio.length <= MAX_FIELD &&
     safeField(e.sourceTopic) && safeField(e.target) &&
     (e.via === 'deepl' || e.via === 'device' || e.via === 'ai' || e.via === 'mixed') &&
-    safeField(e.bio) && safeField(e.topic);
+    typeof e.bio === 'string' && e.bio.length <= MAX_FIELD &&
+    (e.sourceBio === '' || e.bio.length > 0) && safeField(e.topic);
 };
 const store = (storage?: Store): Store | null => {
   if (storage) return storage;
@@ -59,7 +60,8 @@ export function getVoiceCopy(input: VoiceCopyInput, storage?: Store, now = Date.
 /** Returns false on storage denial/size cap; never blocks the caller. */
 export function putVoiceCopy(input: VoiceCopyInput, translation: VoiceCopyTranslation, storage?: Store, now = Date.now()): boolean {
   const s = store(storage);
-  if (!s || !safeField(translation.bio) || !safeField(translation.topic) ||
+  if (!s || (input.bio === '' ? translation.bio !== '' : !safeField(translation.bio)) ||
+    !safeField(translation.topic) ||
     !safeField(input.handle) || !safeField(input.topic) ||
     typeof input.bio !== 'string' || input.bio.length > MAX_FIELD ||
     !safeField(input.target) || !['deepl', 'device', 'ai', 'mixed'].includes(translation.via)) return false;
@@ -112,4 +114,16 @@ export function protectVoiceTokens(source: string): { prepared: string; restore:
       return text.trim() || null;
     },
   };
+}
+
+
+/** Prevent a queued operation from using a prior account, locale, consent
+ * choice or provider. Rechecked before *each* outbound request and before
+ * mutating the visible card; a request already dispatched cannot be unsent. */
+export function mayContinueVoiceTranslation(
+  started: { key: string; scope: string },
+  current: { key: string; scope: string; enabled: boolean },
+  mounted: boolean,
+): boolean {
+  return mounted && current.enabled && started.key === current.key && started.scope === current.scope;
 }
