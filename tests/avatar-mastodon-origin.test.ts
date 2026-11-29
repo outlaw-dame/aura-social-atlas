@@ -33,6 +33,10 @@ describe('verified Mastodon origin avatar fallback', () => {
     expect(await originAccountAvatar(actor, undefined, remote)).toBe(still);
     expect(await originAccountAvatar(actor, still, remote)).toBe(picture);
     expect(await originAccountAvatar(actor, picture, remote)).toBe(still);
+    // Static B fails after an earlier cached actor icon A. Do not circle
+    // back to either, and use the remaining verified animated avatar C.
+    expect(await originAccountAvatar(actor, [still], remote)).toBe(picture);
+    expect(await originAccountAvatar(actor, [still, picture], remote)).toBeNull();
   });
   test('never accepts unsafe remote avatar redirects or credentials', async () => {
     for (const url of ['javascript:alert(1)', 'data:image/png;base64,x', 'http://mastodon.social/avatar.jpg',
