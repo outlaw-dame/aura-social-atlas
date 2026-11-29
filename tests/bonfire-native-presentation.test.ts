@@ -122,8 +122,10 @@ describe('Native Home cursor and account-scoped pagination', () => {
     expect(nextNativeHomeCursor([next('broken', null, true)], [null])).toBeUndefined();
     expect(nextNativeHomeCursor([native], [null, 'cursor'])).toBeUndefined();
     expect(nextNativeHomeCursor([native, { ...next('n2', 'cursor-2', true), restAccountHandle: 'other' }], [null, 'cursor'])).toBeUndefined();
-    expect(nextNativeHomeCursor(Array.from({ length: 10 }, (_, i) => next(String(i), 'next-cursor', true)),
-      [null, 'a','b','c','d','e','f','g','h','i'])).toBeUndefined();
+    const pages = Array.from({ length: 40 }, (_, i) => next(String(i), 'cursor-' + i, true));
+    const cursors = [null, ...Array.from({ length: 39 }, (_, i) => 'previous-' + i)];
+    expect(nextNativeHomeCursor(pages.slice(0, 10), cursors.slice(0, 10))).toBe('cursor-9');
+    expect(nextNativeHomeCursor(pages, cursors)).toBeUndefined();
   });
 
   test('refuses pages that share a handle but resolve to another Bonfire actor', () => {
