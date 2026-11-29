@@ -108,7 +108,10 @@ describe('moderation read once a while, not per conversation', () => {
     keepAuthor(a, 'x@y.example', { id: 'X1', unknown: false }, 0);
     forgetModeration('u');
     expect(knownAuthor(a, 'x@y.example', 1)).toBeUndefined();
-    expect(readFileSync('src/lib/fedizen.server.ts', 'utf8')).toMatch(/connections\.delete\(userId\);\n  \/\/ Block and mute lists kept for the old Fedizen account must never be used for a new one\.\n  forgetModeration\(userId\);/);
+    const server = readFileSync('src/lib/fedizen.server.ts', 'utf8');
+    const invalidation = server.slice(server.indexOf('export async function forgetConnection'));
+    expect(invalidation).toMatch(/connections\\.delete\\(userId\\);[\\s\\S]*forgetModeration\\(userId\\);/);
+    expect(server).toContain('if (connections.get(userId) !== entry) return null;');
   });
   test('replies from other servers refresh every 5 minutes while on screen', () => {
     expect(readFileSync('src/components/social/useThread.ts', 'utf8')).toMatch(/refetchInterval: 5 \* 60_000, refetchIntervalInBackground: false/);
