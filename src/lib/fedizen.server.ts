@@ -732,7 +732,7 @@ export function readRoute(path: string): string {
     if (i === 2 && /^(?:v1|v2|v1-bonfire)$/.test(segment)) return segment;
     if (i === 3 && LOG_ROOTS.has(segment)) return segment;
     if (i === 4 && parts[3] === 'timelines' && LOG_TIMELINES.has(segment)) return segment;
-    if (i === 4 && parts[3] === 'accounts' && LOG_ACCOUNT_ACTIONS.has(segment)) return segment;
+    if (i === 4 && parts.length === 5 && parts[3] === 'accounts' && LOG_ACCOUNT_ACTIONS.has(segment)) return segment;
     if (i === 5 && parts[3] === 'accounts' && LOG_ACCOUNT_SUBROUTES.has(segment)) return segment;
     if (i === 5 && parts[3] === 'statuses' && LOG_STATUS_SUBROUTES.has(segment)) return segment;
     return ':x';
