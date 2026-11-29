@@ -61,7 +61,7 @@ describe('Voices to know leaves out who you already follow', () => {
 describe('the Voices list kept for a day', () => {
   test('only a list every source answered for is kept or reused; one with Inkwell down is read fresh after a restart', () => {
     const src = readFileSync('src/lib/voices.server.ts', 'utf8');
-    expect(src).toContain('s.inkwell === true && s.loops === true && s.misskey === true && s.mastodonDirectories === true');
+    expect(src).toMatch(/s\.inkwell === true && s\.loops === true && s\.misskey === true &&\s+s\.mastodonDirectories === true && s\.pixelfed === true/);
     expect(src).toMatch(/if \(kept && Array\.isArray\(kept\.voices\) && complete\(kept\.sources\)\)/);
     expect(src).toContain("if (complete(result.sources)) writeLookup('voices', 'all-v2'");
     expect(src).toContain('15 * 60_000'); // a partially available directory is not cached for a day
