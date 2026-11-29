@@ -1,9 +1,10 @@
 import { forgetMicrocache, microcached, reuseFor } from './fedizen-microcache';
+import { fedizenReadBudget } from './fedizen-read-budget';
 import { BREAKER, mayAskFedizen, noteFedizenAnswered, noteFedizenTimeout, noteFedizenUnreached, reopenFedizenReads } from './fedizen-breaker';
 import { noteFedizenFetch as noteFetch } from './fedizen-request-stages.server';
 import { FEDIZEN_USER_AGENT, transportDetail, type FedizenTransportFailure } from './fedizen-http';
 import { FEDIZEN, FEDIZEN_API_SCOPE } from './fedizen-feed';
-import { accountKey, cachedStatus, forgetAccountReads, holdForLimit, keepStatus, noteRateLimited } from './fedizen-rate-limit';
+import { accountKey, cachedStatus, forgetAccountReads, holdForLimit, keepStatus, noteRateLimited, waitLeft } from './fedizen-rate-limit';
 import { forgetModeration } from './moderation-cache.server';
 import { z } from 'zod';
 
@@ -731,7 +732,18 @@ export async function fedizenGet(token: string, path: string, opts: { requireCom
   }
 
   // The same read by this account moments ago, or one already on its way, is shared (fedizen-microcache.ts).
-  return microcached(account, `${opts.requireCompleteModeration ? 'strict ' : ''}${path}`, reuseFor(path), () => sendRead(token, path, account, read, isStatus, opts));
+  return microcached(account, `${opts.requireCompleteModeration ? 'strict ' : ''}${path}`, reuseFor(path), () =>
+    fedizenReadBudget.schedule(
+      account,
+      opts.requireCompleteModeration && /^\\/api\\/v1\\/(blocks|mutes)\\?/.test(path) ? 'moderation' : 'ordinary',
+      () => sendRead(token, path, account, read, isStatus, opts),
+      () => waitLeft(account) > 0
+        ? { status: 429, data: [], failure: 'refused' as const }
+        : { status: 503, data: [], failure: 'unreachable' as const },
+      // Recheck after waiting: a 429 from another in-flight route must
+      // prohibit a NEW outbound request, not start another rate-limit burst.
+      () => waitLeft(account) <= 0,
+    ));
 }
 
 /** Reads that take this long are logged (route and time only), to tell a slow Fedizen from a slow Atlas. */
