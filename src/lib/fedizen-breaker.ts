@@ -57,6 +57,13 @@ export function noteFedizenUnreached() {
   probing = false;
 }
 
+/** Atlas gave its requests a fresh connection pool (fedizen-request-stages.server.ts): ask Fedizen again at once. */
+export function reopenFedizenReads() {
+  recent = [];
+  pausedUntil = 0;
+  probing = false;
+}
+
 /** For tests. */
 export function _resetBreaker() {
   recent = [];

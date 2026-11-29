@@ -1,5 +1,6 @@
 import { forgetMicrocache, microcached, reuseFor } from './fedizen-microcache';
-import { BREAKER, mayAskFedizen, noteFedizenAnswered, noteFedizenTimeout, noteFedizenUnreached } from './fedizen-breaker';
+import { BREAKER, mayAskFedizen, noteFedizenAnswered, noteFedizenTimeout, noteFedizenUnreached, reopenFedizenReads } from './fedizen-breaker';
+import { noteFedizenFetch as noteFetch } from './fedizen-request-stages.server';
 import { FEDIZEN_USER_AGENT, transportDetail, type FedizenTransportFailure } from './fedizen-http';
 import { FEDIZEN, FEDIZEN_API_SCOPE } from './fedizen-feed';
 import { accountKey, cachedStatus, forgetAccountReads, holdForLimit, keepStatus, noteRateLimited } from './fedizen-rate-limit';
@@ -739,6 +740,7 @@ async function sendRead(token: string, path: string, account: string, read: (typ
   if (!mayAskFedizen()) return { status: 503, data: [], failure: 'unreachable' };
 
   const started = Date.now();
+  noteFetch();
   let response: Response;
   try {
     response = await fetch(`${FEDIZEN}${path}`, {
@@ -754,8 +756,11 @@ async function sendRead(token: string, path: string, account: string, read: (typ
     if (why === 'timeout') {
       if (noteFedizenTimeout(readRoute(path))) {
         // Once per pause: where Atlas's pending Fedizen requests are stuck (fedizen-request-stages.server.ts).
-        const { fedizenRequestStages } = await import('./fedizen-request-stages.server');
-        console.warn('Fedizen not answering: reads paused', { seconds: BREAKER.pauseMs / 1000, stages: fedizenRequestStages() });
+        const { fedizenRequestStages, freshConnectionsIfStalled } = await import('./fedizen-request-stages.server');
+        const stages = fedizenRequestStages();
+        console.warn('Fedizen not answering: reads paused', { seconds: BREAKER.pauseMs / 1000, stages });
+        // Stuck inside Atlas rather than at Fedizen: a fresh connection pool, as a restart did (once per 10 min).
+        if (freshConnectionsIfStalled()) { reopenFedizenReads(); console.warn('Fedizen requests stalled inside Atlas: fresh connection pool'); }
       }
     } else noteFedizenUnreached();
     return { status: 503, data: [], failure: 'unreachable' };
