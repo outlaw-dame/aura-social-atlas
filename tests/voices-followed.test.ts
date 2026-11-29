@@ -63,7 +63,7 @@ describe('the Voices list kept for a day', () => {
     const src = readFileSync('src/lib/voices.server.ts', 'utf8');
     expect(src).toMatch(/s\.inkwell === true && s\.loops === true && s\.misskey === true &&\s+s\.mastodonDirectories === true && s\.pixelfed === true/);
     expect(src).toMatch(/if \(kept && Array\.isArray\(kept\.voices\) && complete\(kept\.sources\)\)/);
-    expect(src).toContain("if (complete(result.sources)) writeLookup('voices', 'all-v2'");
+    expect(src).toContain("if (complete(result.sources)) writeLookup('voices', 'all-v3'");
     expect(src).toContain('15 * 60_000'); // a partially available directory is not cached for a day
   });
   test('the signed-in view never shows unscreened public voices during an incomplete following read', () => {

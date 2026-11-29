@@ -239,14 +239,14 @@ const TRANSLATE_SCHEMA = { type: 'object', additionalProperties: false, required
 const TranslateReply = z.object({ translations: z.array(z.string()), detected: z.string().optional() });
 
 /** Translates texts in Atlas's `html` form (lib/translation/segments.ts), keeping their tags. Same count, same order. */
-export async function translateTexts(c: Credential, model: string, req: { texts: string[]; target: string; source?: string }): Promise<{ texts: string[]; detected?: string }> {
+export async function translateTexts(c: Credential, model: string, req: { texts: string[]; target: string; source?: string }, permitted?: () => boolean): Promise<{ texts: string[]; detected?: string }> {
   const chars = req.texts.reduce((n, t) => n + t.length, 0);
   const reply = TranslateReply.safeParse(await completeJson(c, model, {
     system: TRANSLATE_SYSTEM, schemaName: 'translations', schema: TRANSLATE_SCHEMA,
     input: { target: req.target, ...(req.source ? { source: req.source } : {}), texts: req.texts },
     // Room for the translation (often longer than the original) and the JSON around it.
     maxTokens: Math.min(16_000, 1000 + Math.ceil(chars * 1.5)),
-  }));
+  }, permitted));
   if (!reply.success) throw unusable(reply.error);
   if (reply.data.translations.length !== req.texts.length) throw unusable(null, 'translations: wrong count');
   const detected = reply.data.detected && /^[a-z]{2,3}(-[A-Za-z0-9]{2,8})*$/i.test(reply.data.detected) ? reply.data.detected.toLowerCase() : undefined;

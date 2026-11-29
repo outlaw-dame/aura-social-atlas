@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentType, type CSSProperties, type ReactNode } from 'react';
+import { TranslationScope } from './useTranslation';
 import { ArrowUpRight, ChevronDown, CornerDownRight, MessageCircle, Repeat2 } from 'lucide-react';
 import type { FedizenPost } from '@/lib/fedizen-feed';
 import { PAGE, REPLY_SORTS, type ReplySort, type Thread, type ThreadNode } from '@/lib/thread';
@@ -73,7 +74,8 @@ export function ConversationThread(props: ConversationThreadProps) {
     <Row post={p} kind={kind} number={numbers.get(keyOf(p))} {...rowProps} {...extra} />;
   const ctx: BranchCtx = { t, props: rowProps, numbers, atlas };
 
-  return <div className="atlas-ph" ref={el => { top.current = el; atlas.measureRef(el); }}>
+  // Translating any post here translates the whole conversation (TranslationScope).
+  return <TranslationScope><div className="atlas-ph" ref={el => { top.current = el; atlas.measureRef(el); }}>
     <ol className="atlas-ph-context">
       {t.missingParent && <li className="atlas-ph-gap">{t.ancestors.length ? 'Earlier posts in this conversation aren’t available.' : 'The post this replies to isn’t available.'}</li>}
       {t.ancestors.map(p => <li key={keyOf(p)} className="atlas-ph-li is-ancestor">{row(p, 'ancestor')}</li>)}
@@ -108,7 +110,7 @@ export function ConversationThread(props: ConversationThreadProps) {
     {!loading && host && host !== 'fedizen.net' && <p className="atlas-ph-note">
       Replies come from Fedizen, which may not have every reply from other servers yet. <a href={t.focus.url} target="_blank" rel="noopener noreferrer" className="atlas-ph-link">See it on {host}<ArrowUpRight aria-hidden="true" /></a>
     </p>}
-  </div>;
+  </div></TranslationScope>;
 }
 
 const branchStyle = (b: number | undefined): CSSProperties | undefined => (b === undefined ? undefined : { '--branch': `var(--atlas-branch-${b})` } as CSSProperties);

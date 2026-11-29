@@ -4,7 +4,8 @@ import { useCuratedSpotlight } from '@/components/social/useCuratedSpotlight';
 import type { PostArticle } from '@/lib/fedizen-feed';
 import { NetworkBadge } from '@/lib/networks';
 import { VOICE_CATEGORIES } from '@/lib/voices';
-import { VOICE_BLURB, compactCount, useVoicesToKnow } from '@/components/social/VoicesToKnow';
+import { VOICE_BLURB, useVoicesToKnow } from '@/components/social/VoicesToKnow';
+import { VoiceCopy } from '@/components/social/VoiceCopy';
 import { VoiceAvatar } from '@/components/social/VoiceAvatar';
 import { ArticleCard } from './ArticleAuthors';
 
@@ -74,13 +75,15 @@ export function MobileVoicesToKnow() {
       Your complete following list is unavailable. Suggestions are paused to avoid showing accounts you already follow.
       <button type="button" className="underline" onClick={v.retryFollows}>Retry</button>
     </BlockFooter>}
+    {v.activityChecking && !v.voices.length && v.followStatus !== 'unavailable' && <BlockFooter>Checking creators’ public posts from the last 45 days…</BlockFooter>}
+    {!v.activityChecking && !v.voices.length && (v.followStatus === 'public' || v.followStatus === 'verified') && <BlockFooter>No recently active public creators could be verified from these sources.</BlockFooter>}
     <List strong inset dividers mediaList>
       {v.voices.map(x => <ListItem key={x.id} link="#" onClick={() => v.open(x)} title={x.name} subtitle={x.handle}
 >
         <VoiceAvatar voice={x} phone slot="media" />
         <div slot="text">
-          <span className="atlas-voice-meta"><NetworkBadge network={x.network} /> · {compactCount(x.followers) ? `${compactCount(x.followers)} followers` : x.topic}{!x.inAtlas && ' · opens their site'}</span>
-          {x.bio && <span className="atlas-voice-bio">{x.bio}</span>}
+          <VoiceCopy voice={x} service={v.translation} phone />
+          {!x.inAtlas && <span className="atlas-voice-meta">Opens their site</span>}
         </div>
       </ListItem>)}
     </List>

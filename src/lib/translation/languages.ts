@@ -47,8 +47,8 @@ export function browserLanguages(list: readonly string[] = (typeof navigator ===
  * Chrome's built-in translator mostly share; a pair either engine can't do is reported when it's tried.
  */
 export const TARGET_LANGUAGES = [
-  'ar', 'bg', 'cs', 'da', 'de', 'el', 'en', 'es', 'et', 'fi', 'fr', 'he', 'hu', 'id', 'it', 'ja', 'ko', 'lt', 'lv', 'nb',
-  'nl', 'pl', 'pt', 'ro', 'ru', 'sk', 'sl', 'sv', 'th', 'tr', 'uk', 'vi', 'zh-Hans', 'zh-Hant',
+  'ar', 'bg', 'cs', 'da', 'de', 'el', 'en', 'en-GB', 'en-US', 'es', 'et', 'fi', 'fr', 'he', 'hu', 'id', 'it', 'ja', 'ko', 'lt', 'lv', 'nb',
+  'nl', 'pl', 'pt', 'pt-BR', 'pt-PT', 'ro', 'ru', 'sk', 'sl', 'sv', 'th', 'tr', 'uk', 'vi', 'zh-Hans', 'zh-Hant',
 ] as const;
 
 /**
@@ -67,6 +67,33 @@ export function deeplTarget(tag: string, region = (typeof navigator === 'undefin
 
 /** DeepL's code for a source language (`source_lang`): the primary subtag in capitals. */
 export const deeplSource = (tag: string) => baseOf(tag).toUpperCase();
+
+/**
+ * Preserve an English/Portuguese regional preference for public creator
+ * translations. targetOf() deliberately uses base language tags for reading
+ * preferences, but that loses meaningful dialect choices (pt-PT vs pt-BR,
+ * en-GB vs en-US). The chosen locale is used for provider requests *and*
+ * content-addressed translation cache keys.
+ *
+ * - An explicitly selected app variant always overrides device/browser hints.
+ * - Otherwise select a matching BCP 47 language-region hint from the ordered
+ *   browser languages (which reflect device settings where exposed).
+ * - Never use another language's region to choose the translation dialect.
+ * - Other languages (notably Chinese scripts) retain targetOf's script tag.
+ */
+export function targetLocaleOf(target: string, browser: readonly string[] = (
+  typeof navigator === 'undefined' ? ['en'] : navigator.languages ?? [navigator.language]
+)): string {
+  const base = baseOf(target);
+  if (base !== 'en' && base !== 'pt') return target;
+  const explicitlyRegional = /^(?:en|pt)-[a-z]{2}$/i.exec(target);
+  if (explicitlyRegional) return `${base}-${target.slice(-2).toUpperCase()}`;
+  for (const preferred of browser) {
+    const parts = /^(en|pt)-([a-z]{2})$/i.exec(preferred.trim());
+    if (parts && parts[1].toLowerCase() === base) return `${base}-${parts[2].toUpperCase()}`;
+  }
+  return target;
+}
 
 /** What the browser's Translator API takes: the primary subtag, or `zh` / `zh-Hant` for Chinese. */
 export function browserCode(tag: string): string {

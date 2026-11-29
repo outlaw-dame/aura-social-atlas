@@ -16,6 +16,7 @@ import type * as TagFeed from '@/lib/tag-feed.functions';
 import type * as Spotlight from '@/lib/spotlight.functions';
 import type * as Translation from '@/lib/translation.functions';
 import type * as Voices from '@/lib/voices.functions';
+import type * as VoiceActivity from '@/lib/voice-activity.functions';
 import type * as OriginReplies from '@/lib/origin-replies.functions';
 import type * as ServerBlocks from '@/lib/server-blocks.functions';
 import { normalizeServer, parseBlocklist } from '@/lib/server-blocklist';
@@ -531,6 +532,14 @@ export const translation: Impl<typeof Translation> = {
   translateWithDeepl: () => ({ error: 'no-key' as const }),
   translateWithAi: () => ({ error: 'no-key' as const }),
 };
+// Device Lab sample accounts are recently active by construction; this is
+// synthetic public fixture activity, never claimed as origin verification.
+export const voiceActivity: Impl<typeof VoiceActivity> = {
+  getVoiceActivity: (data: { handles: string[] }) => Object.fromEntries(data.handles.map(handle => [
+    handle.replace(/^@/, '').toLowerCase(), new Date(Date.now() - 2 * 86400_000).toISOString(),
+  ])),
+};
+
 export const voices: Impl<typeof Voices> = {
   getVoices: () => ({ voices: [...writerVoices.map(v => ({ ...v, category: 'writer' as const })), ...podcastVoices, ...videoVoices], sources: { fedidb: false, castopodIndex: false } }),
   getVoiceAvatars: () => ({} as Record<string, string | null>),
