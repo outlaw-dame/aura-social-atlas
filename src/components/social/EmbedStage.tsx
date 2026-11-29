@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { ChevronDown, ChevronUp, CornerUpLeft, X } from 'lucide-react';
 import { closeEmbed, dockedHeight, embedPlayerState, registerEmbedStage, revealEmbedSlot, setEmbedCollapsed, unregisterEmbedStage, useEmbedPlayer } from '@/lib/embed-player';
-import { clearOf, clipArea, defaultCorner, inlineClip, insetWithin, intersect, nearestCorner, shownFraction, stayInline, type Box, type Corner } from '@/lib/embed-geometry';
+import { clearOf, clipArea, defaultCorner, embedFramePace, inlineClip, insetWithin, intersect, nearestCorner, shownFraction, stayInline, type Box, type Corner } from '@/lib/embed-geometry';
 
 const HEADER = 40;
 const PILL_H = 48;
@@ -179,7 +179,7 @@ export function EmbedStage() {
     // unobservable cross-frame geometry changes without burning 60 fps.
     const tick = () => {
       raf = 0;
-      if (document.hidden) {
+      if (embedFramePace(performance.now(), movingUntil, document.hidden) === 'hidden') {
         idleTimer = window.setTimeout(() => schedule(false), 1500);
         return;
       }
@@ -224,7 +224,7 @@ export function EmbedStage() {
         el.style.clipPath = clip;
         el.style.zIndex = String(z);
       }
-      if (performance.now() < movingUntil) schedule(false);
+      if (embedFramePace(performance.now(), movingUntil, document.hidden) === 'active') schedule(false);
       else idleTimer = window.setTimeout(() => schedule(false), 500);
     };
     const schedule = (moving = true) => {
