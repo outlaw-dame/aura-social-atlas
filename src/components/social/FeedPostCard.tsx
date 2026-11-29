@@ -28,6 +28,8 @@ import { isPostClick, isStatusId, rememberSeed } from '@/lib/open-post';
 import { PostBody } from './PostBody';
 import { TranslationLineView, TranslationScope, usePostTranslation, usePreviewTranslation } from './useTranslation';
 import { useLiveAvatar } from './useLiveAvatar';
+import { ViewableMedia } from './ViewableMedia';
+import { viewerItems } from '@/lib/post-media';
 
 function ChipGroupFace({ name, avatar }: { name: string; avatar?: string }) {
   const [broken, setBroken] = useState(false);
@@ -148,7 +150,7 @@ export function PostContent({ post: original, large = false }: { post: FedizenPo
     <AuthorWarning cw={p.cw} article={p.longform} credits={<AuthorCards authors={foldCredits(p)} className="mt-3" />} after={<AuthorCards authors={p.credits} />}>
       <div className={cn('mt-3 space-y-2 leading-relaxed', large ? 'text-base' : 'text-sm')}><PostBody post={p} onTag={tag => void navigate({ to: '/tags/$tag', params: { tag } })} /></div>
       <TranslationLineView line={tr.line} onSettings={() => void navigate({ to: '/settings/intelligence' })} />
-      <SensitiveMedia sensitive={p.sensitive}>{p.video ? <VideoPlayer video={p.video} /> : p.image && <><img src={p.image} alt={selectedImageAlt(p) ?? ''} loading="lazy" referrerPolicy="no-referrer" className="mt-3 max-h-80 w-full rounded-2xl bg-muted object-cover" {...reserve(p.imageSize)} /><AltText text={selectedImageAlt(p)} /></>}</SensitiveMedia>
+      <SensitiveMedia sensitive={p.sensitive}>{p.video ? <VideoPlayer video={p.video} /> : p.image && <><ViewableMedia items={viewerItems(p)}><img src={p.image} alt={viewerItems(p)[0]?.alt ?? ''} loading="lazy" referrerPolicy="no-referrer" className="mt-3 max-h-80 w-full rounded-2xl bg-muted object-cover" {...reserve(p.imageSize)} /></ViewableMedia><AltText text={viewerItems(p)[0]?.alt} /></>}</SensitiveMedia>
       {p.pollState && <PollView poll={p.pollState} mine={mine} />}
       <CollectionLinks links={p.collections} />
       <div ref={pv.ref} lang={pv.lang}><PostArticleCard article={pv.shown} /></div>

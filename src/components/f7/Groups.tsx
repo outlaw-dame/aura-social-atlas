@@ -7,6 +7,8 @@ import { FilterPlaceProvider } from '@/components/social/useIntelligence';
 import { MobileFilterGate } from './FilterGate';
 import { SensitiveMedia } from '@/components/social/SensitiveMedia';
 import { PostBody } from '@/components/social/PostBody';
+import { ViewableMedia } from '@/components/social/ViewableMedia';
+import { viewerItems } from '@/lib/post-media';
 
 const when = (d?: string) => (d ? new Date(d).toLocaleDateString(undefined, { month: 'short', day: 'numeric' }) : '');
 const meta = (g: Group) => [groupMembersLine(g), groupAccessLabel(g)].filter(Boolean).join(' · ');
@@ -39,7 +41,7 @@ function PostCardBody({ p, showGroup }: { p: GroupPost; showGroup?: boolean }) {
         <span><b>{p.author}</b>{showGroup && p.group && <> <span className="atlas-group-in">in {p.group}</span></>}<small>{p.handle}{p.date ? ` · ${when(p.date)}` : ''}</small></span>
       </div>
       <PostBody post={{ ...p, mentions: undefined }} onTag={openTag} limit={4} />
-      <SensitiveMedia cta="Tap to view">{p.image && <img className="atlas-group-post-image" src={p.image} alt="" loading="lazy" referrerPolicy="no-referrer" />}</SensitiveMedia>
+      <SensitiveMedia cta="Tap to view">{p.image && <ViewableMedia items={viewerItems(p)}><img className="atlas-group-post-image" src={p.image} alt="" loading="lazy" referrerPolicy="no-referrer" /></ViewableMedia>}</SensitiveMedia>
     </CardContent>
     <CardFooter><span /><Link external target="_blank" href={p.url}>Open on Fedizen</Link></CardFooter>
   </Card>;

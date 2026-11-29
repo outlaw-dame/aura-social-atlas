@@ -1502,3 +1502,20 @@ html[data-theme="dim"].dark {
   --f7-md-on-surface-variant: #B3B4BA;
 }
 [data-theme="dim"] .atlas-boost-menu { --atlas-menu-bg: #30353F; --atlas-menu-fg: #F3F1ED; }
+/* A post's picture opens the media viewer (ViewableMedia, media-viewer.ts); a count says when there are more. */
+.atlas-media-open { position: relative; display: block; width: 100%; margin: 0; padding: 0; border: 0; background: none; color: inherit; font: inherit; text-align: inherit; cursor: zoom-in; -webkit-tap-highlight-color: transparent; }
+.atlas-media-open > img { display: block; }
+.atlas-media-open:focus-visible { outline: 2px solid var(--accent, var(--f7-theme-color)); outline-offset: 2px; border-radius: 18px; }
+.atlas-media-count { position: absolute; right: 10px; bottom: 10px; display: inline-flex; align-items: center; gap: 4px; padding: 3px 8px; border-radius: 999px; background: rgba(0,0,0,.55); color: #fff; font-size: 12px; font-weight: 600; line-height: 16px; -webkit-backdrop-filter: blur(12px); backdrop-filter: blur(12px); pointer-events: none; }
+/* The viewer (PhotoSwipe): black like Photos, its bar clear of the notch, the description under the picture. */
+.atlas-pswp { --pswp-bg: #000; --pswp-icon-color: #fff; --pswp-icon-color-secondary: #000; pointer-events: auto; }
+.atlas-pswp .pswp__top-bar { height: calc(60px + env(safe-area-inset-top, 0px)); padding: env(safe-area-inset-top, 0px) env(safe-area-inset-right, 0px) 0 env(safe-area-inset-left, 0px); }
+.atlas-pswp .pswp__button--open-original .pswp__icn { fill: none; color: var(--pswp-icon-color); }
+.atlas-pswp .pswp__alt { position: absolute; left: 0; right: 0; bottom: 0; z-index: 10; display: flex; align-items: flex-start; gap: 8px; max-height: 40vh; overflow-y: auto; overscroll-behavior: contain;
+  padding: 32px max(16px, env(safe-area-inset-right, 0px)) calc(16px + env(safe-area-inset-bottom, 0px)) max(16px, env(safe-area-inset-left, 0px));
+  background: linear-gradient(transparent, rgba(0,0,0,.72) 32px); color: #fff; transition: opacity .25s; }
+.atlas-pswp .pswp__alt[hidden] { display: none; }
+.atlas-pswp:not(.pswp--ui-visible) .pswp__alt { opacity: 0; pointer-events: none; }
+.atlas-pswp .pswp__alt-badge { flex: none; margin-top: 2px; padding: 1px 5px; border-radius: 4px; background: rgba(255,255,255,.2); font-size: 10px; font-weight: 700; letter-spacing: .06em; line-height: 16px; }
+.atlas-pswp .pswp__alt p { margin: 0; max-width: 72ch; font-size: 15px; line-height: 1.4; white-space: pre-wrap; overflow-wrap: anywhere; }
+@media (prefers-reduced-motion: reduce) { .atlas-pswp .pswp__alt { transition: none; } }

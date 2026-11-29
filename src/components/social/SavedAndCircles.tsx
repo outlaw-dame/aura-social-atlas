@@ -18,6 +18,8 @@ import { AuthorWarning } from './ContentWarning';
 import { useLikedPosts } from './useOwnPosts';
 import { LIBRARY_PROBLEM, useCircleActions, useCircleMembers, useFedizenCircles, useFedizenSaved, useSaveToggle } from './useFedizenLibrary';
 import { PostBody } from './PostBody';
+import { ViewableMedia } from './ViewableMedia';
+import { viewerItems } from '@/lib/post-media';
 
 /**
  * Desktop Saved and Circles on the profile, backed by Fedizen (Bonfire): Saved is your bookmarks, and each saved
@@ -45,7 +47,7 @@ function PostRow({ p, save }: { p: FedizenPost; save: ReturnType<typeof useSaveT
       ? <ProfileHoverCard target={{ actor: p.actor, acct: p.acct, name: p.author }}><button type="button" className="atlas-author-button gap-2" onClick={() => openAuthor(p)} aria-label={`${p.author} ${p.handle}. Open their profile`}>{who}</button></ProfileHoverCard>
       : who}<span className="text-muted-foreground">{p.handle} · {when(p.date)}</span></p>
     <AuthorWarning cw={p.cw} article={p.longform} credits={<AuthorCards authors={foldCredits(p)} className="mt-3" />} after={<AuthorCards authors={p.credits} />}><div className="mt-3 space-y-2 text-sm leading-relaxed"><PostBody post={p} onTag={tag => void navigate({ to: '/tags/$tag', params: { tag } })} /></div>
-    <SensitiveMedia sensitive={p.sensitive}>{p.video ? <VideoPlayer video={p.video} /> : p.image && <img src={p.image} alt="" loading="lazy" referrerPolicy="no-referrer" className="mt-3 max-h-80 w-full rounded-2xl object-cover" />}</SensitiveMedia>
+    <SensitiveMedia sensitive={p.sensitive}>{p.video ? <VideoPlayer video={p.video} /> : p.image && <ViewableMedia items={viewerItems(p)}><img src={p.image} alt="" loading="lazy" referrerPolicy="no-referrer" className="mt-3 max-h-80 w-full rounded-2xl object-cover" /></ViewableMedia>}</SensitiveMedia>
     <PostArticleCard article={p.article} /></AuthorWarning>
     <div className="mt-2 flex items-center gap-2">
       <SaveButton post={p} save={save} />
