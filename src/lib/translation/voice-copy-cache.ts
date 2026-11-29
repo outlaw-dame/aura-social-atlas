@@ -85,3 +85,31 @@ export function acceptVoiceCopy(texts: unknown, expected: number): string[] | nu
   const list = texts.map(x => typeof x === 'string' ? x.trim() : null);
   return list.every(safeField) ? list as string[] : null;
 }
+
+
+/**
+ * Never ask a translator to rewrite links, hashtags, emoji shortcodes or
+ * mentions in a creator bio. A missing/mutated placeholder fails that field
+ * closed: the original is kept rather than showing a corrupted handle.
+ */
+const KEEP = /(https?:\/\/[^\s<>"]+|(?<![\w@])@[A-Za-z0-9_][A-Za-z0-9_.-]*(?:@[A-Za-z0-9.-]+\.[A-Za-z]{2,})?|(?<![\w&#])#[\p{L}\p{N}_]+|:[A-Za-z0-9_]{2,}:)/gu;
+export function protectVoiceTokens(source: string): { prepared: string; restore: (out: string) => string | null } {
+  const tokens: string[] = [];
+  const prepared = source.replace(KEEP, match => {
+    const i = tokens.push(match) - 1;
+    return `__ATLASVOICE_${i}__`;
+  });
+  return {
+    prepared,
+    restore: out => {
+      if (typeof out !== 'string' || out.length > 1800) return null;
+      let text = out;
+      for (let i = 0; i < tokens.length; i++) {
+        const marker = `__ATLASVOICE_${i}__`;
+        if (text.split(marker).length !== 2) return null;
+        text = text.replace(marker, tokens[i]!);
+      }
+      return text.trim() || null;
+    },
+  };
+}
