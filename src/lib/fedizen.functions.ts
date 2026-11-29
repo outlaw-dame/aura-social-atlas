@@ -784,13 +784,19 @@ export const getRelayFollows = createServerFn({ method: 'GET' }).middleware([req
  * follow. Relays aren't in it. `complete` is false when the list couldn't all be read.
  */
 export const getFollowedHandles = createServerFn({ method: 'GET' }).middleware([requireSupabaseAuth])
-  .inputValidator(d => me.parse(d))
+  .inputValidator(d => me.extend({ refresh: z.boolean().optional() }).strict().parse(d))
   .handler(async ({ data, context }): Promise<{ handles: string[]; complete: boolean; error?: Problem }> => {
     assertFedizenSessionIntent(data.expectedAtlasUserId, context.userId);
     const { tokenFor } = await import('./fedizen.server');
     const t = await tokenFor(context.userId);
     if (!t) return { handles: [], complete: false, error: 'not-connected' };
-    const [{ following }, { relayFromAcct }] = await Promise.all([import('./fedibuzz-follows.server'), import('./fedibuzz')]);
+    const [{ following, forgetRelayFollows }, { relayFromAcct }] = await Promise.all([
+      import('./fedibuzz-follows.server'), import('./fedibuzz'),
+    ]);
+    // A user's explicit Retry must bypass the ten-minute shared following
+    // cache, which can contain a transient partial (complete:false) read.
+    // Strict owner auth above prevents invalidating another account's cache.
+    if (data.refresh) forgetRelayFollows(context.userId);
     const f = await following(context.userId, t.access_token, t.account_handle);
     return { handles: f.accts.filter(a => !relayFromAcct(a)), complete: f.complete };
   });
