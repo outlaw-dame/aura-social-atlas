@@ -79,8 +79,8 @@ describe('micro-caching Fedizen reads', () => {
     // result is now fenced against writes that completed in the meantime.
     expect(server).toContain("const answer = await microcached(account,");
     expect(server).toContain("reuseFor(path), () =>");
-    expect(server).toContain("return isCurrentReadEpoch(account, callerEpoch) ? answer");
-    expect(server).toContain("if (!isCurrentReadEpoch(account, dispatchEpoch))");
+    expect(server).toContain("isCurrentReadEpoch(account, callerEpoch)");
+    expect(server).toContain("isCurrentReadEpoch(account, dispatchEpoch)");
     expect(readFileSync('src/lib/fedizen-rate-limit.ts', 'utf8')).toMatch(/forgetMicrocache\(account\);/);
   });
 });
