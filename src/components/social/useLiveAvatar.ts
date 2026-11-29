@@ -1,4 +1,4 @@
-import { useSyncExternalStore } from 'react';
+import { useState, useSyncExternalStore } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { useServerFn } from '@tanstack/react-start';
 import { getActorAvatar } from '@/lib/fedi-profile.functions';
@@ -19,6 +19,9 @@ import { useAtlasAuth } from './AuthState';
  */
 export function useLiveAvatar(avatar: string | undefined, actor: string | undefined) {
   const { user } = useAtlasAuth();
+  // A post can contain an avatar but no actor. Its failed URL still needs
+  // a local render to show the initial; no actor-scoped snapshot can change.
+  const [, rerenderWithoutActor] = useState(0);
   const read = useServerFn(getActorAvatar);
   const source = isPublicHttpsUrl(avatar) && !isPlaceholderAvatar(avatar) ? avatar : undefined;
   // All feed cards for this actor need the SAME failure history; a new row
@@ -41,5 +44,9 @@ export function useLiveAvatar(avatar: string | undefined, actor: string | undefi
     enabled: needFresh, staleTime: 2 * 60_000, retry: false, refetchOnWindowFocus: false,
   });
   const src = [source, fresh.data?.avatar ?? undefined].find(u => avatarUsable(u));
-  return { src, onError: () => { if (src) noteFailedActorAvatar(actor, src); } };
+  return { src, onError: () => {
+    if (!src) return;
+    noteFailedActorAvatar(actor, src);
+    if (!actor) rerenderWithoutActor(n => n + 1);
+  } };
 }
