@@ -3,6 +3,7 @@ import { ghostVoices, podcastVoices, videoVoices, voices as writerVoices, type V
 import {
   MISSKEY_PROVIDERS, MASTODON_DIRECTORIES,
   loopsDirectoryVoices, misskeyDirectoryVoices, mastodonDirectoryVoices,
+  PIXELFED_DIRECTORY_HOST, pixelfedDirectoryVoices,
 } from './voice-directory-sources';
 
 /**
@@ -163,19 +164,20 @@ async function inkwellWriters(): Promise<Voice[]> {
  * a directory outage from becoming a repeated slow call per reader. */
 export type VoiceSources = {
   fedidb: boolean; castopodIndex: boolean; inkwell?: boolean;
-  loops?: boolean; misskey?: boolean; mastodonDirectories?: boolean;
+  loops?: boolean; misskey?: boolean; mastodonDirectories?: boolean; pixelfed?: boolean;
 };
-type DiscoveryResult = { voices: Voice[]; sources: Pick<VoiceSources, 'loops' | 'misskey' | 'mastodonDirectories'> };
+type DiscoveryResult = { voices: Voice[]; sources: Pick<VoiceSources, 'loops' | 'misskey' | 'mastodonDirectories' | 'pixelfed'> };
 let directoriesCache: { at: number; result: DiscoveryResult } | null = null;
 let directoriesFlight: Promise<DiscoveryResult> | null = null;
 async function discoverPublicDirectories(): Promise<DiscoveryResult> {
   const now = Date.now();
   if (directoriesCache && now - directoriesCache.at < (
-    directoriesCache.result.sources.loops && directoriesCache.result.sources.misskey && directoriesCache.result.sources.mastodonDirectories
+    directoriesCache.result.sources.loops && directoriesCache.result.sources.misskey &&
+    directoriesCache.result.sources.mastodonDirectories && directoriesCache.result.sources.pixelfed
       ? DAY : 15 * 60_000
   )) return directoriesCache.result;
   directoriesFlight ??= (async () => {
-    const [loops, misskey, mastodon] = await Promise.all([
+    const [loops, misskey, mastodon, pixelfed] = await Promise.all([
       getJson('https://loops.video/api/v1/starter-kits/top-creators', 300_000, 5000)
         .then(loopsDirectoryVoices).catch(() => null),
       Promise.all(MISSKEY_PROVIDERS.map(async provider =>
@@ -185,13 +187,16 @@ async function discoverPublicDirectories(): Promise<DiscoveryResult> {
       Promise.all(MASTODON_DIRECTORIES.map(async source =>
         getJson(`https://${source.host}/api/v1/directory?limit=40&order=active&local=true`, 700_000, 5000)
           .then(raw => mastodonDirectoryVoices(raw, source)).catch(() => null))),
+      getJson(`https://${PIXELFED_DIRECTORY_HOST}/api/landing/v1/directory`, 500_000, 5000)
+        .then(pixelfedDirectoryVoices).catch(() => null),
     ]);
     const result: DiscoveryResult = {
-      voices: [...(loops ?? []), ...misskey.flatMap(m => m ?? []), ...mastodon.flatMap(m => m ?? [])],
+      voices: [...(loops ?? []), ...misskey.flatMap(m => m ?? []), ...mastodon.flatMap(m => m ?? []), ...(pixelfed ?? [])],
       sources: {
         loops: loops !== null,
         misskey: misskey.every(x => x !== null),
         mastodonDirectories: mastodon.every(x => x !== null),
+        pixelfed: pixelfed !== null,
       },
     };
     directoriesCache = { at: Date.now(), result };
@@ -204,7 +209,8 @@ let combinedCache: { at: number; value: { voices: Voice[]; sources: VoiceSources
 /** Only complete multi-source snapshots persist for a full day. A partial
  * snapshot is cached in process for 15 min, not re-fetched for every user. */
 const complete = (s: VoiceSources | undefined) => !!s?.fedidb && !!s.castopodIndex &&
-  s.inkwell === true && s.loops === true && s.misskey === true && s.mastodonDirectories === true;
+  s.inkwell === true && s.loops === true && s.misskey === true &&
+  s.mastodonDirectories === true && s.pixelfed === true;
 
 /** Public directory sources, never user-specific; following is filtered only
  * in the authenticated reader's React query after complete verification. */
@@ -229,7 +235,7 @@ async function allVoicesFresh(): Promise<{ voices: Voice[]; sources: VoiceSource
   const [pop, pods, ink, dirs] = await Promise.all([
     popular().catch(() => null), castopodPopular().catch(() => null), inkwellWriters().catch(() => null),
     discoverPublicDirectories().catch(() => ({
-      voices: [] as Voice[], sources: { loops: false, misskey: false, mastodonDirectories: false },
+      voices: [] as Voice[], sources: { loops: false, misskey: false, mastodonDirectories: false, pixelfed: false },
     })),
   ]);
   const seen = new Set<string>();
