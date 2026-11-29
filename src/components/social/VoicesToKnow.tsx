@@ -11,6 +11,7 @@ import { useAtlasAuth } from './AuthState';
 import { categoryOf, podcastVoices, VOICE_CATEGORIES, videoVoices, voices as writers, voicesPage, VOICES_PER_PAGE, voiceExclusionKey, type Voice, type VoiceCategory } from '@/lib/voices';
 import { parseHandle } from '@/lib/article-author';
 import { openFediProfile } from '@/lib/fedi-profile';
+import { VoiceAvatar } from './VoiceAvatar';
 import { readKeptPublic, writeKeptPublic } from '@/lib/kept-public';
 
 const DAY = 24 * 3_600_000;
@@ -117,10 +118,9 @@ export function VoicesToKnow() {
     {followStatus === 'checking' && <p className="text-xs text-muted-foreground">Checking your Fedizen following list before suggesting new creators…</p>}
     {followStatus === 'unavailable' && <p className="text-xs text-muted-foreground">Your complete Fedizen following list is unavailable, so Atlas has paused personalized suggestions rather than recommending accounts you already follow. <button type="button" onClick={retryFollows} className="underline">Retry</button></p>}
     <ul className="space-y-5">{voices.map(v => {
-      const avatar = v.avatar;
       return <li key={v.id} className="border-b border-border pb-5 animate-in fade-in duration-500">
         <button type="button" onClick={() => open(v)} className="group flex w-full items-start gap-3 text-left" aria-label={`${v.name} on ${v.network}`}>
-          {avatar ? <img className="size-10 shrink-0 atlas-avatar object-cover ring-1 ring-border" src={avatar} alt="" width={40} height={40} loading="lazy" referrerPolicy="no-referrer" /> : <span className="flex size-10 shrink-0 items-center justify-center atlas-avatar bg-muted font-serif text-sm ring-1 ring-border" aria-hidden="true">{v.name.split(/\s+/).filter(w => /^[A-Z]/.test(w)).slice(0, 2).map(w => w[0]).join('') || v.name.charAt(0)}</span>}
+          <VoiceAvatar voice={v} />
           <span className="min-w-0 flex-1">
             <span className="flex items-center gap-1 text-xs font-semibold group-hover:underline">{v.name}{!v.inAtlas && <ArrowUpRight className="size-3 text-muted-foreground" />}</span>
             <span className="block truncate text-[10px] text-muted-foreground">{v.handle}</span>
