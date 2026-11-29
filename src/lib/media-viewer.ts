@@ -12,6 +12,19 @@ import type { ViewerItem } from './post-media';
  */
 type Slide = { src: string; width: number; height: number; alt: string; msrc?: string; element?: HTMLElement; unsized: boolean };
 
+/** Pure geometry correction for an image that may have finished preloading
+ * before PhotoSwipe attached it to its active slide. */
+export function reconcileMediaDimensions(
+  slide: Pick<Slide, 'unsized' | 'width' | 'height'>,
+  image: { complete: boolean; naturalWidth: number; naturalHeight: number },
+): boolean {
+  if (!slide.unsized || !image.complete || image.naturalWidth <= 0 || image.naturalHeight <= 0) return false;
+  slide.unsized = false;
+  slide.width = image.naturalWidth;
+  slide.height = image.naturalHeight;
+  return true;
+}
+
 let open = false;
 
 /** Guess a shape until the image says (servers usually do): the preview's, else 4:3. Fixed once it loads. */
@@ -79,10 +92,7 @@ export async function openMediaViewer(items: ViewerItem[], index: number, from?:
     const reconcile = (content: { data: unknown; element?: HTMLElement; index: number; slide?: unknown }, isError = false) => {
       const d = content.data as Slide;
       const img = content.element as HTMLImageElement | undefined;
-      if (isError || !d?.unsized || !img?.complete || !img.naturalWidth || !img.naturalHeight) return;
-      d.unsized = false;
-      d.width = img.naturalWidth;
-      d.height = img.naturalHeight;
+      if (isError || !d || !img || !reconcileMediaDimensions(d, img)) return;
       if (content.slide) queueMicrotask(() => {
         if (!destroyed) pswp.refreshSlideContent(content.index);
       });
