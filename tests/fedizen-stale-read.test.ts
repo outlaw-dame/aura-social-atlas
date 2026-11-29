@@ -5,6 +5,7 @@ import {
 } from '../src/lib/fedizen-rate-limit';
 import { fedizenGet, fedizenSend } from '../src/lib/fedizen.server';
 import { fedizenReadBudget } from '../src/lib/fedizen-read-budget';
+import { fedizenReadMetrics } from '../src/lib/fedizen-read-telemetry';
 
 const originalFetch = globalThis.fetch;
 beforeEach(resetRateLimitState);
@@ -74,6 +75,34 @@ describe('owner-write fencing of in-flight authenticated GETs', () => {
     expect(answers.map(a => a.status)).toEqual([503, 503, 503, 503, 503]);
     expect(started).toBe(4); // pre-write queued fifth GET was never sent
     expect(fedizenReadBudget.snapshot.waiting).toBe(0);
+  });
+
+  test('ten callers coalescing one queued overload each count as locally refused', async () => {
+    // Deliberately hold the owner's four ordinary slots while the fifth
+    // unique path is queued. No request is sent to Fedizen for the fifth.
+    fedizenReadMetrics.flush();
+    const release = deferred();
+    let started = 0;
+    globalThis.fetch = mock(async () => {
+      started++;
+      await release.promise;
+      return new Response(JSON.stringify(post(false)), { status: 200 });
+    }) as typeof fetch;
+    const owner = 'token-coalesced-overload';
+    const active = Array.from({ length: 4 }, (_, n) =>
+      fedizenGet(owner, `/api/v1/statuses/01ACTIVE${n}`));
+    for (let i = 0; i < 100 && started < 4; i++)
+      await new Promise(resolve => setTimeout(resolve, 5));
+    expect(started).toBe(4);
+    const waiting = Array.from({ length: 10 }, () =>
+      fedizenGet(owner, '/api/v1/statuses/01OVERLOAD'));
+    expect((await Promise.all(waiting)).map(r => r.status)).toEqual(Array(10).fill(503));
+    expect(started).toBe(4);
+    const report = fedizenReadMetrics.flush();
+    expect(report?.localRefusals.capacity).toBe(10);
+    release.resolve();
+    expect((await Promise.all(active)).map(r => r.status)).toEqual(Array(4).fill(200));
+    fedizenReadMetrics.flush();
   });
 
   test('invalidating a different Fedizen account does not poison another owner read', async () => {
