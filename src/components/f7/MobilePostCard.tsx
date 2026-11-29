@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { queueForIndex } from '@/components/social/useSemanticIndex';
 import { Card, CardContent, CardFooter, Link } from 'framework7-react';
-import { foldCredits, type FedizenPost } from '@/lib/fedizen-feed';
+import { foldCredits, selectedImageAlt, type FedizenPost } from '@/lib/fedizen-feed';
 import { shortAgo, type ForYouReason } from '@/lib/feed-types';
 import { openCollection } from '@/lib/collections';
 import { openGroup } from '@/lib/groups';

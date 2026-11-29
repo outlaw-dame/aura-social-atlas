@@ -134,6 +134,16 @@ export const HOME: FedizenPost[] = [
   withVideo(post('The clip and two stills from it.', { by: 'theo', min: 740, ...img(architecture, 1600, 1067), alt: ['Test pattern clip', 'First still', 'Second still'], videoAltIndex: 0,
     media: [{ url: architecture, w: 1600, h: 1067, altIndex: 1 }, { url: travel, w: 1600, h: 1067, altIndex: 2 }] }),
     { sources: [{ src: '/media/lab-clip.mp4', type: 'video/mp4' }], poster: '/media/lab-clip-poster.jpg', aspect: 16 / 9, duration: 4, title: 'Test pattern clip', alt: 'Test pattern clip' }),
+  // Links Atlas plays in place (src/lib/media-embeds.ts): nothing loads from the service until Play is tapped.
+  // Big Buck Bunny is the Blender Foundation's open film (CC BY 3.0).
+  post('Still the best test reel for a new screen: the Blender Foundation’s open film, start to finish. #animation', {
+    by: 'ana', min: 110, counts: { replies: 1, boosts: 4, likes: 22 },
+    article: { url: 'https://www.youtube.com/watch?v=aqz-KE-bpKQ', title: 'Big Buck Bunny 60fps 4K - Official Blender Foundation Short Film', provider: 'YouTube', image: travel },
+  }),
+  post('On repeat while soldering tonight. #music', {
+    by: 'studio', min: 118, counts: { replies: 0, boosts: 2, likes: 9 },
+    article: { url: 'https://open.spotify.com/track/4uLU6hMCjMI75M1A2tKUQC', title: 'Never Gonna Give You Up', provider: 'Spotify', image: architecture },
+  }),
 ];
 
 /** Older Home, for "load more". */

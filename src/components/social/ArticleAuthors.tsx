@@ -6,6 +6,7 @@ import { openFediProfile } from '@/lib/fedi-profile';
 import { VideoPlayer } from './VideoPlayer';
 import { EpisodePlayer } from './EpisodePlayer';
 import { RichLink } from './RichLink';
+import { MediaOrLink, isPlayableLink } from './MediaEmbed';
 
 function AuthorAvatar({ a }: { a: FediAuthor }) {
   const [broken, setBroken] = useState(false);
@@ -43,10 +44,12 @@ export function PostArticleCard({ article }: { article?: PostArticle }) {
   // A video (PeerTube, a video episode) plays in place; its channel row is the creator tag.
   if (article.video) return <VideoPlayer video={article.video} />;
   const host = (() => { try { return new URL(article.url).hostname.replace(/^www\./, ''); } catch { return ''; } })();
-  const showLink = !!(article.title || article.authors?.length || article.byline);
+  // YouTube, Spotify, Apple Music…: played in place, even without a preview (src/lib/media-embeds.ts).
+  const playable = isPlayableLink(article.url);
+  const showLink = !!(article.title || article.authors?.length || article.byline || playable);
   if (!showLink) return null;
   return <div className="mt-3">
-    {article.title && <RichLink article={article} kicker={article.authors?.[0]?.work === 'episode' ? `Podcast episode · ${article.provider || host}` : undefined} />}
+    {(article.title || playable) && <MediaOrLink article={article} kicker={article.authors?.[0]?.work === 'episode' ? `Podcast episode · ${article.provider || host}` : undefined} />}
     {/* With a preview, its card carries the creators; these are for a credit without one. */}
     {!article.title && <AuthorCards authors={article.authors} byline={article.byline} className="mt-2" />}
   </div>;

@@ -4,7 +4,8 @@ import { useCuratedSpotlight } from '@/components/social/useCuratedSpotlight';
 import type { PostArticle } from '@/lib/fedizen-feed';
 import { NetworkBadge } from '@/lib/networks';
 import { VOICE_CATEGORIES } from '@/lib/voices';
-import { VOICE_BLURB, compactCount, useVoicesToKnow } from '@/components/social/VoicesToKnow';
+import { VOICE_BLURB, useVoicesToKnow } from '@/components/social/VoicesToKnow';
+import { VoiceCopy } from '@/components/social/VoiceCopy';
 import { VoiceAvatar } from '@/components/social/VoiceAvatar';
 import { ArticleCard } from './ArticleAuthors';
 
@@ -81,8 +82,8 @@ export function MobileVoicesToKnow() {
 >
         <VoiceAvatar voice={x} phone slot="media" />
         <div slot="text">
-          <span className="atlas-voice-meta"><NetworkBadge network={x.network} /> · {compactCount(x.followers) ? `${compactCount(x.followers)} followers` : x.topic}{!x.inAtlas && ' · opens their site'}</span>
-          {x.bio && <span className="atlas-voice-bio">{x.bio}</span>}
+          <VoiceCopy voice={x} service={v.translation} phone />
+          {!x.inAtlas && <span className="atlas-voice-meta">Opens their site</span>}
         </div>
       </ListItem>)}
     </List>
