@@ -43,25 +43,15 @@ export function rankForYou(sources: { following: FedizenPost[]; tags: { tag: str
   // the same post different URLs), else by URL.
   type Entry = { post: FedizenPost; reasons: ForYouReason[]; boost: number };
   const entries: Entry[] = [];
-  const byId = new Map<string, Entry>(), byUri = new Map<string, Entry>(), byUrl = new Map<string, Entry>();
-  const usableUrl = (raw: string) => {
-    if (!isPublicHttpsUrl(raw)) return null;
-    const url = new URL(raw);
-    // The normalizer uses Fedizen's home page as a fallback when a status
-    // has no URL; that is NOT an identifier for unrelated posts.
-    return url.pathname !== '/' || url.search ? url.href : null;
-  };
+  const byId = new Map<string, Entry>(), byUri = new Map<string, Entry>(), byActivity = new Map<string, Entry>();
   const add = (p: FedizenPost, r: ForYouReason, boost = 0) => {
     const uri = isPublicHttpsUrl(p.uri) ? p.uri : undefined;
-    const url = usableUrl(p.url);
-    const viaUrl = url ? byUrl.get(url) : undefined;
-    // Two distinct provider status IDs may link to the same article. Never
-    // collapse their conversations just because the displayed URL matches.
-    const weakMatch = viaUrl &&
-      !(p.statusId && viaUrl.post.statusId && p.statusId !== viaUrl.post.statusId) &&
-      p.handle.toLowerCase() === viaUrl.post.handle.toLowerCase();
+    // An identical external URL, even from the same author, is NOT proof of
+    // identical posts. Keep separate comments on the same shared link unless
+    // an authenticated provider status ID, canonical ActivityPub object URI,
+    // or exact feed activity ID proves that they are the same record.
     const e = (p.statusId ? byId.get(p.statusId) : undefined) ??
-      (uri ? byUri.get(uri) : undefined) ?? (weakMatch ? viaUrl : undefined);
+      (uri ? byUri.get(uri) : undefined) ?? byActivity.get(p.id);
     if (e) {
       if (!e.reasons.some(x => JSON.stringify(x) === JSON.stringify(r))) e.reasons.push(r);
       e.boost = Math.max(e.boost, boost);
@@ -71,7 +61,7 @@ export function rankForYou(sources: { following: FedizenPost[]; tags: { tag: str
     if (!e) entries.push(into);
     if (p.statusId && !byId.has(p.statusId)) byId.set(p.statusId, into);
     if (uri && !byUri.has(uri)) byUri.set(uri, into);
-    if (url && !byUrl.has(url)) byUrl.set(url, into);
+    if (!byActivity.has(p.id)) byActivity.set(p.id, into);
   };
   for (const p of sources.following) add(p, { kind: 'following' });
   for (const t of sources.tags) for (const p of t.posts) add(p, { kind: 'tag', tag: t.tag });
