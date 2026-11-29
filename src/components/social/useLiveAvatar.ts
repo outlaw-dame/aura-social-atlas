@@ -3,6 +3,7 @@ import { useQuery } from '@tanstack/react-query';
 import { useServerFn } from '@tanstack/react-start';
 import { getActorAvatar } from '@/lib/fedi-profile.functions';
 import { isPlaceholderAvatar } from '@/lib/fedizen-feed';
+import { isPublicHttpsUrl } from '@/lib/article-author';
 import { avatarUsable, noteFailedAvatar } from '@/lib/avatar-health';
 import { useAtlasAuth } from './AuthState';
 
@@ -18,7 +19,7 @@ export function useLiveAvatar(avatar: string | undefined, actor: string | undefi
   const [, setFailures] = useState(0);
   const [failure, setFailure] = useState<{ actor: string; urls: string[] } | null>(null);
   const read = useServerFn(getActorAvatar);
-  const source = !isPlaceholderAvatar(avatar) ? avatar : undefined;
+  const source = isPublicHttpsUrl(avatar) && !isPlaceholderAvatar(avatar) ? avatar : undefined;
   const failedUrls = failure && failure.actor === actor ? failure.urls : [];
   const needFresh = !avatarUsable(source) && !!actor && actor.startsWith('https://') && !!user && failedUrls.length < 3;
   const fresh = useQuery({
