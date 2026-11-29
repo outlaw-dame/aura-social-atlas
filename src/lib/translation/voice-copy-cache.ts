@@ -8,7 +8,7 @@
  * translations (or a colliding hash).
  */
 export type VoiceCopyInput = { handle: string; bio: string; topic: string; target: string };
-export type VoiceCopyTranslation = { bio: string; topic: string; via: 'device' | 'deepl' | 'ai'; detected?: string };
+export type VoiceCopyTranslation = { bio: string; topic: string; via: 'device' | 'deepl' | 'ai' | 'mixed'; detected?: string };
 type RecordEntry = VoiceCopyTranslation & { handle: string; sourceBio: string; sourceTopic: string; target: string; savedAt: number };
 type Cache = { version: 1; entries: RecordEntry[] };
 type Store = Pick<Storage, 'getItem' | 'setItem'>;
@@ -26,7 +26,7 @@ const valid = (v: unknown, now: number): v is RecordEntry => {
     e.savedAt <= now && now - e.savedAt <= VOICE_COPY_CACHE_MS &&
     safeField(e.handle) && typeof e.sourceBio === 'string' && e.sourceBio.length <= MAX_FIELD &&
     safeField(e.sourceTopic) && safeField(e.target) &&
-    (e.via === 'deepl' || e.via === 'device' || e.via === 'ai') &&
+    (e.via === 'deepl' || e.via === 'device' || e.via === 'ai' || e.via === 'mixed') &&
     safeField(e.bio) && safeField(e.topic);
 };
 const store = (storage?: Store): Store | null => {
@@ -62,7 +62,7 @@ export function putVoiceCopy(input: VoiceCopyInput, translation: VoiceCopyTransl
   if (!s || !safeField(translation.bio) || !safeField(translation.topic) ||
     !safeField(input.handle) || !safeField(input.topic) ||
     typeof input.bio !== 'string' || input.bio.length > MAX_FIELD ||
-    !safeField(input.target) || !['deepl', 'device', 'ai'].includes(translation.via)) return false;
+    !safeField(input.target) || !['deepl', 'device', 'ai', 'mixed'].includes(translation.via)) return false;
   const entry: RecordEntry = { handle: input.handle, sourceBio: input.bio, sourceTopic: input.topic,
     target: input.target, ...translation, savedAt: now };
   const previous = entries(s, now).filter(e => !matches(e, input));
