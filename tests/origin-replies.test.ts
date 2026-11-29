@@ -98,7 +98,10 @@ describe("replies from the post's own server", () => {
       expect(fn).toMatch(/middleware\(\[requireSupabaseAuth\]\)/);
       expect(fn).toMatch(/assertFedizenSessionIntent\(data\.expectedAtlasUserId, context\.userId\)/);
       expect(fn).toMatch(/if \(!moderation \|\| !looked\) return \{ replies: \[\] \};/);
-      expect(fn).toMatch(/if \(r\?\.status !== 200\) return \{ replies: \[\] \};/);
+      // A successful relationships lookup must also belong to the current
+      // complete moderation snapshot. Invalidated snapshots fail closed.
+      expect(fn).toContain('if (r?.status !== 200 || !mc.isCurrentModeration(uid, rest)) return { replies: [] };');
+      expect(fn).toContain('if (!mc.isCurrentModeration(uid, rest)) return { replies: [] };');
       expect(fn).toMatch(/withFedizenIds\(visibleOriginReplies\(replies, moderation, checks\), ids\)/);
     });
   });
