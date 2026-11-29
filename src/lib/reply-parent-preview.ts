@@ -11,7 +11,7 @@ export function replyParentFallback(p: Pick<FedizenPost, 'paragraphs' | 'rich' |
   if (p.linkTitle?.trim()) return p.linkTitle.trim().slice(0, 200);
   if (p.sensitive) return 'Sensitive media — open the original post to view';
   if (p.video) return 'Video attached to the original post';
-  if (p.image) return null; // The safe, nonsensitive image is shown below.
+  if (p.image) return 'Image attached to the original post'; // A broken remote image must not leave an empty parent.
   if (p.pollState) return 'Poll attached to the original post';
   return 'No text preview available for the original post';
 }
