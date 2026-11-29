@@ -72,12 +72,21 @@ describe('the Voices list kept for a day', () => {
     expect(src).toContain("followStatus === 'verified'");
     expect(src).toContain('retryFollows');
     expect(src).toContain('voiceExclusionKey(user?.id)');
-    expect(readFileSync('src/components/social/useFediProfile.ts', 'utf8')).toContain('qc.setQueryData<string[]>(voiceExclusionKey(id)');
-    expect(readFileSync('src/components/social/useFollowBack.ts', 'utf8')).toContain('qc.setQueryData<string[]>(voiceExclusionKey(user.id)');
+    expect(readFileSync('src/components/social/useFediProfile.ts', 'utf8')).toContain('qc.setQueryData<string[]>(voiceExclusionKey(ownerId)');
+    expect(readFileSync('src/components/social/useFollowBack.ts', 'utf8')).toContain('qc.setQueryData<string[]>(voiceExclusionKey(ownerId)');
     expect(readFileSync('src/components/social/useFollowBack.ts', 'utf8')).toContain("invalidateQueries({ queryKey: ['fedizen-followed-handles'");
     expect(readFileSync('src/lib/fedizen.functions.ts', 'utf8')).toContain("if (data.refresh) forgetRelayFollows(context.userId)");
     expect(readFileSync('src/components/social/VoicesToKnow.tsx', 'utf8')).toContain('forceNextFollowRead.current = true');
     expect(readFileSync('src/components/f7/Discover.tsx', 'utf8')).toContain("v.followStatus === 'unavailable'");
+    // These callbacks run even if the UI has switched Atlas accounts. Cache
+    // writes must use the owner/target captured when the follow was initiated.
+    const profile = readFileSync('src/components/social/useFediProfile.ts', 'utf8');
+    expect(profile).toContain('mutationFn: ({ ownerId, targetAcct, targetActor, on }: FollowRequest)');
+    expect(profile).toContain('onSuccess: (r, { ownerId, targetAcct, targetActor, on })');
+    const activity = readFileSync('src/components/social/useFollowBack.ts', 'utf8');
+    expect(activity).toContain('mutationFn: ({ ownerId, accountId, on }: FollowBackRequest)');
+    expect(activity).toContain('visibleTarget.current.ownerId === ownerId');
+    expect(activity).toContain('voiceExclusionKey(ownerId)');
   });
   test('reconnecting a different Fedizen account never reuses the prior identity\'s follows cache', () => {
     const cache = readFileSync('src/lib/fedibuzz-follows.server.ts', 'utf8');
