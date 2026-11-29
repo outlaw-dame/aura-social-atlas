@@ -12,7 +12,7 @@ import { canTranslateOnDevice, detectLanguage, onDeviceStatus, translateOnDevice
 import { PROVIDERS } from '@/lib/intelligence/providers';
 import { useAtlasAuth } from './AuthState';
 import { useAiRunner, useIntelligence } from './useIntelligence';
-import { TranslationQueue, TranslationSessionCache } from '@/lib/translation/work-budget';
+import { mayDispatchTranslation, TranslationQueue, TranslationSessionCache } from '@/lib/translation/work-budget';
 
 /**
  * Translating a post where it's shown (PostContent on desktop, MobilePostContent on the phone): its language (the
@@ -169,8 +169,10 @@ function useTranslatable(item: Translatable) {
     // controlled <select>; fence older requests immediately.
     if (manual && from !== lang) latest.current = key;
     const autoJob = !manual && !asked;
-    const permitted = () => prefs.enabled && currentAuth.current === authorization &&
-      latest.current === key && (!autoJob || currentAutoPermission.current);
+    const permitted = () => mayDispatchTranslation(
+      prefs.enabled && currentAuth.current === authorization && latest.current === key,
+      currentAutoPermission.current, !autoJob,
+    );
     if (autoJob) pendingAutomatic.current = true;
     else pendingAutomatic.current = false;
     if (!permitted()) return;
