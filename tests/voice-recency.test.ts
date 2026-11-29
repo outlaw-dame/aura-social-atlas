@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { isRecentVoiceActivity, recentlyActiveVoices, spreadVoiceCategories, VOICE_WINDOW_MS } from '../src/lib/voice-recency';
-import { checkVoiceActivity, recentMastodonPublicDate, recentOutboxPublicDate, _clearVoiceActivityCache } from '../src/lib/voice-activity.server';
+import { checkVoiceActivity, recentMastodonPublicDate, recentOutboxPublicDate, _clearVoiceActivityCache, limitedVoiceActivity } from '../src/lib/voice-activity.server';
 import { directoryCreativeVoices } from '../src/lib/voices-curated-directories';
 import type { Voice } from '../src/lib/voices';
 
@@ -18,6 +18,72 @@ const json = (value: unknown, contentType = 'application/json') =>
   new Response(JSON.stringify(value), { status: 200, headers: { 'content-type': contentType } });
 const dns = async () => ['8.8.8.8'];
 afterEach(_clearVoiceActivityCache);
+
+const deferredActivity = () => {
+  let resolve!: () => void;
+  const promise = new Promise<void>(r => { resolve = r; });
+  return { promise, resolve };
+};
+
+describe('public Voices origin request admission', () => {
+  test('a queued activity check owns its released permit before a new request can take it', async () => {
+    const firstHold = deferredActivity();
+    const remainingHold = deferredActivity();
+    const arrival = deferredActivity();
+    let executing = 0;
+    let peak = 0;
+    const run = (wait: Promise<void>, started?: () => void) => limitedVoiceActivity(async () => {
+      executing++;
+      peak = Math.max(peak, executing);
+      started?.();
+      try { await wait; return true; }
+      finally { executing--; }
+    });
+
+    const initial = Array.from({ length: 8 }, (_, i) =>
+      run(i === 0 ? firstHold.promise : remainingHold.promise));
+    expect(executing).toBe(8);
+
+    const queued = run(remainingHold.promise);
+    let lateStarted = false;
+    let late!: Promise<boolean | undefined>;
+    // Register this completion callback after the first check's await.
+    // The extra microtask arrives *after* its permit is handed off, but
+    // *before* the waiting check resumes. The old decrement-then-wake
+    // implementation started both checks and reached nine concurrent.
+    firstHold.promise.then(() => queueMicrotask(() => {
+      late = run(remainingHold.promise, () => { lateStarted = true; });
+      arrival.resolve();
+    }));
+    firstHold.resolve();
+    await arrival.promise;
+    for (let i = 0; i < 4; i++) await Promise.resolve();
+    expect(executing).toBe(8);
+    expect(peak).toBe(8);
+    expect(lateStarted).toBe(false);
+
+    remainingHold.resolve();
+    expect(await Promise.all([...initial, queued, late])).toEqual(Array(10).fill(true));
+    expect(executing).toBe(0);
+  });
+
+  test('40 queued checks are the hard upper bound and overload never calls the origin', async () => {
+    const hold = deferredActivity();
+    let called = 0;
+    const work = () => limitedVoiceActivity(async () => { called++; await hold.promise; return true; });
+    const active = Array.from({ length: 8 }, work);
+    const waiting = Array.from({ length: 40 }, work);
+    expect(called).toBe(8);
+    const refused = await limitedVoiceActivity(async () => { called++; return true; });
+    expect(refused).toBeUndefined();
+    expect(called).toBe(8);
+    hold.resolve();
+    const results = await Promise.all([...active, ...waiting]);
+    expect(results).toEqual(Array(48).fill(true));
+    expect(called).toBe(48);
+    expect(await limitedVoiceActivity(async () => 'recovered')).toBe('recovered');
+  });
+});
 
 describe('rolling public-activity rule (never a build-time cutoff)', () => {
   test('45*24 hours inclusive, expiration on the next minute and the next day', () => {
