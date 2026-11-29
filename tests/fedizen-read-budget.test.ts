@@ -132,6 +132,87 @@ describe('Fedizen REST admission control (no real upstream requests)', () => {
     expect(gate.snapshot).toEqual({ ordinary: 0, moderation: 0, waiting: 0, accounts: 0 });
   });
 
+  test('ordinary FIFO is not starved by newer moderation when its reserved slot is busy', async () => {
+    const gate = new FedizenReadBudget({ ...limits, ordinary: 1, reservedModeration: 1 });
+    const firstHold = deferred<string>();
+    const moderationHold = deferred<string>();
+    const nextOrdinaryHold = deferred<string>();
+    const nextModerationHold = deferred<string>();
+    const order: string[] = [];
+    const first = gate.schedule('owner-a', 'ordinary', () => firstHold.promise,
+      () => 'unavailable', () => true);
+    const reserved = gate.schedule('owner-m', 'moderation', () => moderationHold.promise,
+      () => 'unavailable', () => true);
+    const queuedOrdinary = gate.schedule('owner-b', 'ordinary', () => {
+      order.push('ordinary'); return nextOrdinaryHold.promise;
+    }, () => 'unavailable', () => true);
+    const queuedModeration = gate.schedule('owner-n', 'moderation', () => {
+      order.push('moderation'); return nextModerationHold.promise;
+    }, () => 'unavailable', () => true);
+    firstHold.resolve('first');
+    expect(await first).toBe('first');
+    await Promise.resolve();
+    expect(order).toEqual(['ordinary']);
+    nextOrdinaryHold.resolve('ordinary');
+    expect(await queuedOrdinary).toBe('ordinary');
+    moderationHold.resolve('reserved');
+    expect(await reserved).toBe('reserved');
+    await Promise.resolve();
+    expect(order).toEqual(['ordinary', 'moderation']);
+    nextModerationHold.resolve('moderation');
+    expect(await queuedModeration).toBe('moderation');
+    expect(gate.snapshot.waiting).toBe(0);
+  });
+
+  test('one owner cannot monopolize the waiting queue across accounts', async () => {
+    const gate = new FedizenReadBudget({ ...limits, ordinary: 1, reservedModeration: 0,
+      maxWaiting: 8, perAccountWaiting: 2 });
+    const hold = deferred<string>();
+    const first = gate.schedule('noisy', 'ordinary', () => hold.promise,
+      () => 'unavailable', () => true);
+    const queuedA = gate.schedule('noisy', 'ordinary', async () => 'a',
+      () => 'unavailable', () => true);
+    const queuedB = gate.schedule('noisy', 'ordinary', async () => 'b',
+      () => 'unavailable', () => true);
+    let leaked = 0;
+    const refused = gate.schedule('noisy', 'ordinary', async () => { leaked++; return 'unsafe'; },
+      () => 'overloaded', () => true);
+    expect(await refused).toBe('overloaded');
+    const anotherOwner = gate.schedule('other-owner', 'ordinary', async () => 'safe',
+      () => 'overloaded', () => true);
+    expect(gate.snapshot.waiting).toBe(3);
+    hold.resolve('first');
+    expect(await first).toBe('first');
+    expect(await Promise.all([queuedA, queuedB, anotherOwner])).toEqual(['a', 'b', 'safe']);
+    expect(leaked).toBe(0);
+    expect(gate.snapshot.waiting).toBe(0);
+  });
+
+  test('keeps moderation waiting capacity when ordinary work fills its quota', async () => {
+    const gate = new FedizenReadBudget({ ...limits, ordinary: 1, reservedModeration: 1,
+      maxWaiting: 4, perAccountWaiting: 4 });
+    const ordinaryHold = deferred<string>();
+    const moderationHold = deferred<string>();
+    const first = gate.schedule('ordinary-active', 'ordinary', () => ordinaryHold.promise,
+      () => 'unavailable', () => true);
+    const modActive = gate.schedule('moderation-active', 'moderation', () => moderationHold.promise,
+      () => 'unavailable', () => true);
+    const waiting = ['one', 'two', 'three'].map(owner =>
+      gate.schedule(owner, 'ordinary', async () => owner, () => 'unavailable', () => true));
+    const refused = gate.schedule('four', 'ordinary', async () => 'unsafe',
+      () => 'overloaded', () => true);
+    expect(await refused).toBe('overloaded');
+    const strict = gate.schedule('strict', 'moderation', async () => 'complete',
+      () => 'unavailable', () => true);
+    expect(gate.snapshot.waiting).toBe(4);
+    moderationHold.resolve('moderation active');
+    ordinaryHold.resolve('ordinary active');
+    expect(await Promise.all([first, modActive])).toEqual(['ordinary active', 'moderation active']);
+    expect(await strict).toBe('complete');
+    expect(await Promise.all(waiting)).toEqual(['one', 'two', 'three']);
+    expect(gate.snapshot.waiting).toBe(0);
+  });
+
   test('exceptions free slots and do not poison subsequent admissions', async () => {
     const gate = new FedizenReadBudget(limits);
     expect(await gate.schedule('a', 'ordinary', async () => { throw new Error('network down'); },
