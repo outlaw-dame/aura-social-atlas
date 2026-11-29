@@ -1,13 +1,13 @@
 import { useEffect, useState } from 'react';
 import { queueForIndex } from '@/components/social/useSemanticIndex';
 import { Card, CardContent, CardFooter, Link } from 'framework7-react';
-import { foldCredits, type FedizenPost } from '@/lib/fedizen-feed';
+import { foldCredits, selectedImageAlt, type FedizenPost } from '@/lib/fedizen-feed';
 import { shortAgo, type ForYouReason } from '@/lib/feed-types';
 import { openCollection } from '@/lib/collections';
 import { openGroup } from '@/lib/groups';
 import { openTag } from '@/lib/hashtags';
 import { BoostedBy, canOpen, openAuthor } from '@/components/social/PostPeople';
-import { ReplyParent, ReplyParentUnavailable } from '@/components/social/ReplyParent';
+import { AltText, ReplyParent, ReplyParentUnavailable } from '@/components/social/ReplyParent';
 import { PollView } from '@/components/social/PollView';
 import { useIsDeleted, useIsMine } from '@/components/social/useOwnPosts';
 import { useTagLine } from '@/components/social/useFeeds';
@@ -20,7 +20,7 @@ import { ComposeSheet } from './ComposeSheet';
 import { Icon } from './F7Extras';
 import { MobileFilterGate } from './FilterGate';
 import { pushPage } from './navigation';
-import { TranslationLineView, usePostTranslation } from '@/components/social/useTranslation';
+import { TranslationLineView, TranslationScope, usePostTranslation, usePreviewTranslation } from '@/components/social/useTranslation';
 import { SensitiveMedia } from '@/components/social/SensitiveMedia';
 import { AuthorWarning } from '@/components/social/ContentWarning';
 import type { CardMode } from '@/components/social/FeedPostCard';
@@ -84,16 +84,19 @@ export function MobilePostContent({ post: original }: { post: FedizenPost }) {
   // Translated in place when the person reads another language (useTranslation.tsx).
   const tr = usePostTranslation(original);
   const p = tr.shown;
+  // The link preview, in its own page's language.
+  const pv = usePreviewTranslation(p.article, original);
   return <div ref={tr.ref} lang={tr.shownLang} className="atlas-post-content">
       <AuthorWarning cw={p.cw} article={p.longform} credits={foldCredits(p).length ? <div className="atlas-article"><AuthorRows authors={foldCredits(p)} /></div> : null} after={p.credits?.length ? <div className="atlas-article"><AuthorRows authors={p.credits} /></div> : null} phone>
     <PostBody post={p} onTag={openTag} pClassName="atlas-post-text" />
     <TranslationLineView line={tr.line} onSettings={() => pushPage('/intelligence/')} className="is-phone" />
-    <SensitiveMedia sensitive={p.sensitive} cta="Tap to view">{p.video ? <VideoPlayer video={p.video} /> : p.image && <img className="atlas-post-image" src={p.image} alt="" loading="lazy" referrerPolicy="no-referrer" {...(p.imageSize ? { width: p.imageSize.w, height: p.imageSize.h, style: { aspectRatio: `${p.imageSize.w} / ${p.imageSize.h}` } } : {})} />}</SensitiveMedia>
+    <SensitiveMedia sensitive={p.sensitive} cta="Tap to view">{p.video ? <VideoPlayer video={p.video} /> : p.image && <><img className="atlas-post-image" src={p.image} alt={selectedImageAlt(p) ?? ''} loading="lazy" referrerPolicy="no-referrer" {...(p.imageSize ? { width: p.imageSize.w, height: p.imageSize.h, style: { aspectRatio: `${p.imageSize.w} / ${p.imageSize.h}` } } : {})} /><AltText text={selectedImageAlt(p)} phone /></>}</SensitiveMedia>
     {p.pollState && <PollView poll={p.pollState} mine={mine} phone />}
     {p.collections?.map(link => <button key={link} type="button" className="atlas-coll-link" onClick={() => openCollection(link)}>
       <Icon ios="f7:square_stack_3d_up" md="material:collections_bookmark" /><span><b>Collection</b><small>{new URL(link).hostname}</small></span><Icon ios="f7:chevron_right" md="material:chevron_right" />
     </button>)}
-    <ArticleCard article={p.article} />
+    <div ref={pv.ref} lang={pv.lang}><ArticleCard article={pv.shown} /></div>
+    <TranslationLineView line={pv.line} onSettings={() => pushPage('/intelligence/')} className="is-phone" />
     </AuthorWarning>
   </div>;
 }
@@ -123,7 +126,8 @@ export function MobilePostCard(props: { post: FedizenPost; actions: MobileAction
   const deleted = useIsDeleted(props.post.statusId);
   useEffect(() => { if (!deleted) queueForIndex(props.post); }, [deleted, props.post]);
   if (deleted) return null;
-  return <MobileFilterGate post={props.post}><MobilePostCardBody {...props} /></MobileFilterGate>;
+  // A reply and the post it answers translate together (TranslationScope); in a conversation, the whole conversation.
+  return <MobileFilterGate post={props.post}><TranslationScope><MobilePostCardBody {...props} /></TranslationScope></MobileFilterGate>;
 }
 
 function MobilePostCardBody({ post: p, actions, reasons, inTag, mode = 'feed' }: { post: FedizenPost; actions: MobileActions; reasons?: ForYouReason[]; /** The hashtag feed this card is in: no need to name that tag again. */ inTag?: string; mode?: CardMode }) {
@@ -140,7 +144,7 @@ function MobilePostCardBody({ post: p, actions, reasons, inTag, mode = 'feed' }:
       {mode === 'feed' && <MobileReasonChips reasons={reasons} />}
       <BoostedBy post={p} className="atlas-post-boosted" onTag={openTag} />
       {mode === 'feed' && p.replyTo && (p.replyTo.post
-        ? <ReplyParent post={p.replyTo.post} onTag={openTag} Gate={({ post, children }) => <MobileFilterGate post={post} card={false}>{children}</MobileFilterGate>} />
+        ? <ReplyParent post={p.replyTo.post} onTag={openTag} onSettings={() => pushPage('/intelligence/')} Gate={({ post, children }) => <MobileFilterGate post={post} card={false}>{children}</MobileFilterGate>} />
         : <ReplyParentUnavailable />)}
       <div className="atlas-post-head">
         {canOpen(p)
