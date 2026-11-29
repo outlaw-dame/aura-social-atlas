@@ -123,6 +123,7 @@ describe('deployed schema-verified Bonfire native read operations', () => {
     const result = await readNativeBonfirePage('test-token', 'myFeed', 'opaque-cursor', { fetchImpl });
     expect(result?.nodes).toHaveLength(1);
     expect(result?.pageInfo).toEqual(pageInfo);
+    expect(result?.viewerAccountId).toBe('bonfire-account-1');
     const output = normalizeNativeBonfireHome(result!);
     expect(output.posts).toHaveLength(1);
     expect(output.posts[0].id).toBe('post-1');
@@ -146,6 +147,7 @@ describe('deployed schema-verified Bonfire native read operations', () => {
     expect(() => validateNativeBonfirePage({ me: {} }, 'myFeed')).toThrow();
     expect(() => validateNativeBonfirePage({ me: { accountId: 'owner' }, home: null }, 'myFeed')).toThrow();
     expect(() => validateNativeBonfirePage({ me: {}, home: { edges: [], pageInfo } }, 'myFeed')).toThrow();
+    expect(() => validateNativeBonfirePage({ me: { accountId: 123 }, home: { edges: [], pageInfo } }, 'myFeed')).toThrow();
     expect(validateNativeBonfirePage({ me: null }, 'myFeed')).toBeNull();
   });
 
