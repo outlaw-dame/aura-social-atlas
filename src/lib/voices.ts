@@ -23,6 +23,30 @@ export const videoVoices: Voice[] = [
   { id: 'pt-transit', name: 'Transit', handle: '@transit@video.canadiancivil.com', network: 'PeerTube', topic: 'Culture', bio: '#Urbanism and public transit, with guest creators.', url: 'https://video.canadiancivil.com/c/transit', category: 'video' },
   { id: 'pt-middy', name: 'Middy’s Essays', handle: '@middys_essays@spectra.video', network: 'PeerTube', topic: 'Culture', bio: 'Video essays on #games.', url: 'https://spectra.video/c/middys_essays', category: 'video' },
   { id: 'pt-puppet', name: 'Operation: Puppet', handle: '@operationpuppet@puppet.zone', network: 'PeerTube', topic: 'Culture', bio: 'Puppet-building livestreams, tutorials and a comedy show.', url: 'https://puppet.zone/c/operationpuppet', category: 'video' },
+  // Federated live streamers from Fedi.Directory's opted-in Owncast listings.
+  // These are public Service actors; stream URLs point to the creator's own host.
+  { id: 'oc-lrnz', name: 'LRNZ — Lorenzo Ceccotti', handle: '@studio@tv.lrnz.it', network: 'Owncast', topic: 'Art & illustration', bio: 'Italian illustrator and comic artist livestreaming his studio practice and graphic work.', url: 'https://tv.lrnz.it/', category: 'video' },
+  { id: 'oc-puppets', name: 'Operation: Puppet — Live', handle: '@live@owncast.pixelsandpuppets.com', network: 'Owncast', topic: 'Puppetry', bio: 'Puppet making, creative work and live conversations from the Pixels and Puppets studio.', url: 'https://owncast.pixelsandpuppets.com/', category: 'video' },
+  { id: 'oc-gravitons', name: 'gravitons', handle: '@strim@stream.gravitons.org', network: 'Owncast', topic: 'Music', bio: 'Experimental electronic music collective livestreaming from Brighton.', url: 'https://stream.gravitons.org/', category: 'video' },
+  { id: 'oc-radiohamish', name: 'Radio Hamish', handle: '@hamishtpb@watch.thepolarbear.co.uk', network: 'Owncast', topic: 'Music & conversation', bio: 'Music, community chats and quizzes from an independent federated livestream.', url: 'https://watch.thepolarbear.co.uk/', category: 'video' },
+  { id: 'oc-samsai', name: 'Samsai', handle: '@stream@cast.samsai.eu', network: 'Owncast', topic: 'Gaming', bio: 'Linux gaming streams on an independent Owncast server.', url: 'https://cast.samsai.eu/', category: 'video' },
+
+];
+
+/**
+ * Human-curated public Pixelfed creator handles (Fedi.Directory's art and
+ * photography listings, checked 2026-11-29). Directory inclusion is an
+ * editorial signal, NOT a follower-count claim. Profiles are resolved
+ * through Atlas's existing WebFinger-verified Fediverse profile reader.
+ * These supplement Pixelfed's public anonymous directory, which covers
+ * only one local server and its current first page.
+ */
+export const curatedVisualVoices: Voice[] = [
+  { id: 'px-weeowl', name: 'The Wee Owl', handle: '@TheWeeOwl@pixelfed.art', network: 'Pixelfed', topic: 'Illustration', bio: 'Colourful sketches, paintings and animal illustrations.', url: 'https://pixelfed.art/TheWeeOwl', category: 'popular' },
+  { id: 'px-chriszielecki', name: 'Chris Zielecki', handle: '@chris.zielecki@pixelfed.social', network: 'Pixelfed', topic: 'Photography', bio: 'Landscape, travel, portrait and wildlife photography.', url: 'https://pixelfed.social/chris.zielecki', category: 'popular' },
+  { id: 'px-philippe', name: 'Philippe Boussion', handle: '@jett1oeil@pixelfed.social', network: 'Pixelfed', topic: 'Photography', bio: 'Atmospheric landscape photographs.', url: 'https://pixelfed.social/jett1oeil', category: 'popular' },
+  { id: 'px-raph', name: 'raph', handle: '@raph@pixelfed.fr', network: 'Pixelfed', topic: 'Photography & video', bio: 'Landscape and cityscape photography and video.', url: 'https://pixelfed.fr/raph', category: 'popular' },
+  { id: 'px-arkadiusz', name: 'Arkadiusz Wieczorek', handle: '@arkadiusz@pixelfed.social', network: 'Pixelfed', topic: 'Photography', bio: 'Portrait and landscape photographer from Poland.', url: 'https://pixelfed.social/arkadiusz', category: 'popular' },
 ];
 
 /** Explicit public ActivityPub handles published by Ghost Explore's Social Web
