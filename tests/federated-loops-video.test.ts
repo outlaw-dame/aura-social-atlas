@@ -68,8 +68,12 @@ describe('origin-only federation video recovery', () => {
       { ...DOC, to: [], cc: [] },
       { ...DOC, to: ['https://loops.example.org/users/private'] },
       { ...DOC, id: 'https://evil.example.org/fake' },
-      { ...DOC, attributedTo: 'https://evil.example.org/users/other' },
     ]) expect(parsePublicOriginVideo(ID, response(object))).toBeNull();
+    // Parse succeeds for a *public* video regardless of actor; authorization
+    // occurs against the exact Fedizen status on the originVideoOf boundary.
+    _clearOriginVideoForTests();
+    expect(await originVideoOf(videoStatus(), async () =>
+      response({ ...DOC, attributedTo: 'https://evil.example.org/users/other' }))).toBeNull();
     expect(parsePublicOriginVideo(ID, response(DOC, 'https://evil.example.org/redirect'))).toBeNull();
     expect(parsePublicOriginVideo(ID, response(DOC, ID, 'text/html'))).toBeNull();
   });
