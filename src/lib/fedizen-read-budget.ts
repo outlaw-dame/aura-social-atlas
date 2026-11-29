@@ -44,7 +44,14 @@ export class FedizenReadBudget {
   schedule<T>(account: string, priority: ReadClass,
     run: () => Promise<T>, refused: () => T, allowed: () => boolean,
   ): Promise<T> {
-    if (!allowed() || this.waiting.length >= this.limits.maxWaiting) return Promise.resolve(refused());
+    if (!allowed()) return Promise.resolve(refused());
+    // A saturated queue of ordinary reads must never block a strict
+    // moderation call from using its reserved, currently free slot. Let
+    // immediately-admissible moderation bypass a full waiting queue.
+    const reservedAvailable = priority === 'moderation' &&
+      this.reserved < this.limits.reservedModeration &&
+      (this.accounts.get(account) ?? 0) < this.limits.perAccountModeration;
+    if (this.waiting.length >= this.limits.maxWaiting && !reservedAvailable) return Promise.resolve(refused());
     return new Promise<T>(resolve => {
       const job: Pending = { account, priority, run, refused,
         resolve: resolve as (v: unknown) => void, allowed };
