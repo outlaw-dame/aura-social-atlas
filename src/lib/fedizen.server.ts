@@ -1,6 +1,6 @@
 import { forgetMicrocache, microcached, reuseFor } from './fedizen-microcache';
 import { fedizenReadBudget } from './fedizen-read-budget';
-import { fedizenReadMetrics } from './fedizen-read-telemetry';
+import { fedizenReadMetrics, type LocalReadRefusal } from './fedizen-read-telemetry';
 import { BREAKER, mayAskFedizen, noteFedizenAnswered, noteFedizenTimeout, noteFedizenUnreached, reopenFedizenReads } from './fedizen-breaker';
 import { noteFedizenFetch as noteFetch } from './fedizen-request-stages.server';
 import { FEDIZEN_USER_AGENT, transportDetail, type FedizenTransportFailure } from './fedizen-http';
@@ -785,6 +785,8 @@ export function readRoute(path: string): string {
 /** Where an answer's shape differed from Atlas's schema: field paths and zod issue codes, never values. */
 export type FedizenReadIssue = { at: string; code: string };
 
+type BudgetReadResult = Awaited<ReturnType<typeof sendRead>> & { localRefusal?: LocalReadRefusal };
+
 export async function fedizenGet(token: string, path: string, opts: { requireCompleteModeration?: boolean } = {}): Promise<{ status: number; data: unknown[]; next?: string; prev?: string; failure?: FedizenReadFailure; issues?: FedizenReadIssue[] }> {
   const read = READS.find(r => r.match.test(path));
   if (!read) throw new Error('Unsupported Fedizen read path.');
@@ -810,9 +812,8 @@ export async function fedizenGet(token: string, path: string, opts: { requireCom
   }
 
   // The same read by this account moments ago, or one already on its way, is shared (fedizen-microcache.ts).
-  let admittedRefusalRecorded = false;
-  const answer = await microcached(account, `${opts.requireCompleteModeration ? 'strict ' : ''}${path}`, reuseFor(path), () =>
-    fedizenReadBudget.schedule(
+  const answer = await microcached<BudgetReadResult>(account, `${opts.requireCompleteModeration ? 'strict ' : ''}${path}`, reuseFor(path), () =>
+    fedizenReadBudget.schedule<BudgetReadResult>(
       account,
       opts.requireCompleteModeration && (path.startsWith('/api/v1/blocks?') || path.startsWith('/api/v1/mutes?')) ? 'moderation' : 'ordinary',
       () => sendRead(token, path, account, read, isStatus, opts),
@@ -822,11 +823,11 @@ export async function fedizenGet(token: string, path: string, opts: { requireCom
         const kind = waitLeft(account) > 0 ? 'cooldown' as const
           : !isCurrentReadEpoch(account, callerEpoch) ? 'stale' as const
           : 'capacity' as const;
-        fedizenReadMetrics.recordRefusal(kind);
-        admittedRefusalRecorded = true;
+        // This shared coalesced result carries ONLY a fixed refusal kind.
+        // Each awaiting caller records its own outcome outside the cache.
         return kind === 'cooldown'
-          ? { status: 429, data: [], failure: 'refused' as const }
-          : { status: 503, data: [], failure: 'unreachable' as const };
+          ? { status: 429, data: [], failure: 'refused' as const, localRefusal: kind }
+          : { status: 503, data: [], failure: 'unreachable' as const, localRefusal: kind };
       },
       // Recheck after waiting: a 429 from another in-flight route must
       // prohibit a NEW outbound request, not start another rate-limit burst.
@@ -839,12 +840,15 @@ export async function fedizenGet(token: string, path: string, opts: { requireCom
   // A write can complete after this GET started but before its result is
   // returned to the caller. Do not reveal or render that old owner state.
   if (!isCurrentReadEpoch(account, callerEpoch) || !isUsableAccountGrant(account)) {
-    // A completed outbound read may itself become obsolete after the write.
-    // A denied queued request is already counted above; do not count twice.
-    if (!admittedRefusalRecorded) fedizenReadMetrics.recordRefusal('stale');
+    // Even if the shared queued read was refused, this caller's final
+    // owner-generation check takes precedence. Count only one outcome.
+    fedizenReadMetrics.recordRefusal('stale');
     return { status: 503, data: [], failure: 'unreachable' };
   }
-  return answer;
+  if (answer.localRefusal) fedizenReadMetrics.recordRefusal(answer.localRefusal);
+  // A budget-internal diagnostic must not become part of the public API.
+  const { localRefusal: _internal, ...publicAnswer } = answer;
+  return publicAnswer;
 }
 
 /** Reads that take this long are logged (route and time only), to tell a slow Fedizen from a slow Atlas. */
