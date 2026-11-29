@@ -235,8 +235,9 @@ function linkHref(v: unknown): string | undefined {
  */
 export function activityPubImageUrl(value: unknown): string | undefined {
   for (const icon of list(value).slice(0, 16)) {
-    const ref = isObj(icon) ? (icon.url ?? icon.href) : icon;
-    const url = linkHref(ref);
+    const url = isObj(icon)
+      ? (linkHref(icon.url) ?? linkHref(icon.href))
+      : linkHref(icon);
     if (url) return url;
   }
   return undefined;
