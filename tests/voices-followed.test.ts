@@ -79,6 +79,14 @@ describe('the Voices list kept for a day', () => {
     expect(readFileSync('src/components/social/VoicesToKnow.tsx', 'utf8')).toContain('forceNextFollowRead.current = true');
     expect(readFileSync('src/components/f7/Discover.tsx', 'utf8')).toContain("v.followStatus === 'unavailable'");
   });
+  test('reconnecting a different Fedizen account never reuses the prior identity\'s follows cache', () => {
+    const cache = readFileSync('src/lib/fedibuzz-follows.server.ts', 'utf8');
+    const api = readFileSync('src/lib/fedizen.functions.ts', 'utf8');
+    expect(cache).toContain('account: string; value: Following');
+    expect(cache).toContain('hit.account === account');
+    expect(cache).toContain('if (!account) { cache.delete(userId);');
+    expect(api).toContain("import('./fedibuzz-follows.server')).forgetRelayFollows(context.userId)");
+  });
   test('explicit Retry bypasses stale incomplete server following cache for the authenticated reader', () => {
     const api = readFileSync('src/lib/fedizen.functions.ts', 'utf8');
     const view = readFileSync('src/components/social/VoicesToKnow.tsx', 'utf8');
