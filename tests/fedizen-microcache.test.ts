@@ -75,7 +75,12 @@ describe('micro-caching Fedizen reads', () => {
 
   test('fedizenGet reads through it, and writes forget it', () => {
     const server = readFileSync('src/lib/fedizen.server.ts', 'utf8');
-    expect(server).toMatch(/return microcached\(account, `\$\{opts\.requireCompleteModeration \? 'strict ' : ''\}\$\{path\}`, reuseFor\(path\)/);
+    // The call still coalesces by exact owner/path/strictness; the awaited
+    // result is now fenced against writes that completed in the meantime.
+    expect(server).toContain("const answer = await microcached(account,");
+    expect(server).toContain("reuseFor(path), () =>");
+    expect(server).toContain("return isCurrentReadEpoch(account, callerEpoch) ? answer");
+    expect(server).toContain("if (!isCurrentReadEpoch(account, dispatchEpoch))");
     expect(readFileSync('src/lib/fedizen-rate-limit.ts', 'utf8')).toMatch(/forgetMicrocache\(account\);/);
   });
 });
