@@ -20,7 +20,7 @@ export type VoiceActivityDates = Record<string, string | null>;
 
 /** Only server-verified public post dates may pass this filter. */
 export function recentlyActiveVoices(voices: readonly Voice[], dates: VoiceActivityDates, now = Date.now()): Voice[] {
-  return voices.filter(voice => isRecentVoiceActivity(dates[voice.handle.toLowerCase()], now));
+  return voices.filter(voice => isRecentVoiceActivity(dates[voice.handle.replace(/^@/, '').toLowerCase()], now));
 }
 
 /**
