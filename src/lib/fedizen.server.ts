@@ -283,11 +283,19 @@ export async function finishConnect(userId: string, code: string, state: string)
   const { grant } = exchange;
   const handle = await verifyFedizenReadGrant(grant.access_token);
   if (!handle) return { ok: false as const, error: 'Fedizen could not verify the connected account. Connect again.' };
+  // Even when the 15-second connection cache was evicted, a GET started
+  // earlier may still be using the old grant. Capture its identity before
+  // the upsert replaces the durable row. A failed read must not allow an
+  // untracked connection swap.
+  const previousGrant = await connectionFor(db, userId);
   const row = { user_id: userId, access_token: grant.access_token, scope: grant.scope, account_handle: handle };
   // Remember the issuing app so Disconnect can revoke with it (migration 0005); without the column, save as before.
   let { error: saveError } = await db.from('fedizen_connections').upsert({ ...row, client_id: app.client_id });
   if (saveError?.code === '42703') ({ error: saveError } = await db.from('fedizen_connections').upsert(row));
   await forgetConnection(userId);
+  // The cache may no longer know an older grant; fence the durable previous
+  // grant as well before acknowledging the connection change.
+  if (previousGrant?.access_token) forgetAccountReads(await accountKey(previousGrant.access_token));
   if (saveError) throw new Error('Could not save Fedizen connection.');
   return { ok: true as const };
 }
@@ -413,6 +421,9 @@ export async function disconnect(userId: string): Promise<{ revoked: boolean }> 
   await forgetConnection(userId);
   const { error } = await db.from('fedizen_connections').delete().eq('user_id', userId);
   await forgetConnection(userId); // and again, in case a read landed in between
+  // Some valid old reads may have outlived a TTL-evicted connection cache.
+  // The durable pre-delete grant provides the final old-owner epoch fence.
+  if (conn?.access_token) forgetAccountReads(await accountKey(conn.access_token));
   if (error) throw new Error('Could not disconnect Fedizen account.');
   return { revoked };
 }
