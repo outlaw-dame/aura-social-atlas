@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { useServerFn } from '@tanstack/react-start';
 import type { Voice } from '@/lib/voices';
@@ -6,7 +6,7 @@ import { getTranslationKeys, translateWithDeepl } from '@/lib/translation.functi
 import { browserCode, browserLanguages, deeplSource, deeplTarget, languageName, sameLanguage } from '@/lib/translation/languages';
 import { targetOf, useTranslationPrefs } from '@/lib/translation/prefs';
 import { canTranslateOnDevice, detectLanguage, onDeviceStatus, translateOnDevice } from '@/lib/translation/on-device';
-import { acceptVoiceCopy, getVoiceCopy, protectVoiceTokens, putVoiceCopy, type VoiceCopyTranslation } from '@/lib/translation/voice-copy-cache';
+import { acceptVoiceCopy, getVoiceCopy, mayContinueVoiceTranslation, protectVoiceTokens, putVoiceCopy, type VoiceCopyTranslation } from '@/lib/translation/voice-copy-cache';
 import { linkifyHashtags } from '@/lib/hashtags';
 import { NetworkBadge } from '@/lib/networks';
 import { compactCount } from '@/lib/voices-format';
@@ -19,6 +19,8 @@ export type VoiceTranslationService = {
   enabled: boolean;
   auto: boolean;
   hasEngine: boolean;
+  /** Non-secret, per-account generation/consent/locale fence. */
+  scope: string;
   target: string;
   translate: (texts: string[], source: string | undefined, manual: boolean) => Promise<Result>;
 };
@@ -49,6 +51,9 @@ export function useVoiceTranslationService(): VoiceTranslationService {
   const device = prefs.useDevice && canTranslateOnDevice();
   const cloud = !!user && ((prefs.cloud === 'deepl' && !!keys.data?.deepl) ||
     (prefs.cloud === 'ai' && ai.ready));
+  // New provider, permissions, account or locale invalidates pending work.
+  const scope = JSON.stringify([user?.id ?? null, target, prefs.enabled, prefs.auto,
+    prefs.autoCloud, prefs.cloud, prefs.useDevice, device, cloud]);
   const translate = useCallback(async (texts: string[], source: string | undefined, manual: boolean): Promise<Result> => {
     if (!prefs.enabled || !texts.length || texts.length > 6 || texts.some(t => !t || t.length > 1800)) return null;
     if (device && source) {
@@ -88,8 +93,8 @@ export function useVoiceTranslationService(): VoiceTranslationService {
   }, [prefs.enabled, prefs.autoCloud, prefs.cloud, device, cloud, target, user, deeplFn, ai]);
   return useMemo(() => ({
     enabled: prefs.enabled, auto: prefs.enabled && prefs.auto && (device || (cloud && prefs.autoCloud)),
-    hasEngine: prefs.enabled && (device || cloud), target, translate,
-  }), [prefs.enabled, prefs.auto, prefs.autoCloud, device, cloud, target, translate]);
+    hasEngine: prefs.enabled && (device || cloud), scope, target, translate,
+  }), [prefs.enabled, prefs.auto, prefs.autoCloud, device, cloud, scope, target, translate]);
 }
 
 type Field = 'bio' | 'topic';
@@ -131,6 +136,10 @@ export function VoiceCopy({ voice, service, phone = false }: {
     handle: voice.handle, bio: voice.bio, topic: voice.topic, target: service.target,
   }), [voice.handle, voice.bio, voice.topic, service.target]);
   const key = JSON.stringify(input);
+  const currentRequest = useRef({ key, service });
+  // Layout commit updates this before queued promise continuations can run
+  // against newly committed account or consent settings.
+  useLayoutEffect(() => { currentRequest.current = { key, service }; }, [key, service]);
   const [visible, setVisible] = useState(false);
   const observer = useRef<IntersectionObserver | null>(null);
   const ref = useCallback((el: HTMLDivElement | null) => {
@@ -170,7 +179,13 @@ export function VoiceCopy({ voice, service, phone = false }: {
   }, [key, service.enabled]);
 
   const run = useCallback(async (manual: boolean) => {
-    if (!service.enabled || source === undefined || !service.hasEngine || !alive.current) return;
+    const started = { key, scope: service.scope };
+    const allowed = () => mayContinueVoiceTranslation(started, {
+      key: currentRequest.current.key,
+      scope: currentRequest.current.service.scope,
+      enabled: currentRequest.current.service.enabled,
+    }, alive.current);
+    if (!allowed() || source === undefined || !service.hasEngine) return;
     const groups = voiceCopyGroups(input, service.target, source);
     if (!groups.length) return;
     setStatus({ key, busy: true });
@@ -178,19 +193,24 @@ export function VoiceCopy({ voice, service, phone = false }: {
     let fromEngine: Engine | null = null;
     const result = await limited(async () => {
       for (const group of groups) {
+        // Every group can be a separate, paid cloud call; a setting change
+        // while the previous group was in flight must prevent the next one.
+        if (!allowed()) return null;
         const protectedFields = group.texts.map(protectVoiceTokens);
-        const response = await service.translate(protectedFields.map(x => x.prepared), group.source, manual);
-        if (!response) return null;
+        const response = await currentRequest.current.service.translate(
+          protectedFields.map(x => x.prepared), group.source, manual,
+        );
+        if (!allowed() || !response) return null;
         const restored = response.texts.map((s, i) => protectedFields[i]!.restore(s));
         if (restored.some(s => !s)) return null;
         group.fields.forEach((field, i) => { answer[field] = restored[i]!; });
-        // A card can use a different engine for its English topic and its
-        // original-language biography. Don't falsely label a mixed result.
         fromEngine = fromEngine && fromEngine !== response.via ? 'mixed' : response.via;
       }
       return { ...answer, via: fromEngine ?? 'device' };
-    }, () => alive.current);
-    if (!alive.current) return;
+    }, allowed);
+    // A slow response for an old locale/owner must not replace a newer card's
+    // translation or busy indicator. Only committed, current data is shown.
+    if (!allowed()) return;
     if (result) {
       putVoiceCopy(input, result);
       setSaved({ key, translation: result });
