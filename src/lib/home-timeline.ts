@@ -28,7 +28,14 @@ export function newerThan<T extends P>(current: T[], latest: T[]): { fresh: T[];
 /** Appends an older page, leaving out anything already shown (pages can overlap when posts arrive in between). */
 export function appendOlder<T extends P>(current: T[], page: T[]): T[] {
   const have = new Set(current.map(p => p.id));
-  return [...current, ...page.filter(p => !have.has(p.id))];
+  const out = [...current];
+  for (const post of page) {
+    // Also reject duplicates WITHIN the incoming page, not just earlier pages.
+    if (have.has(post.id)) continue;
+    have.add(post.id);
+    out.push(post);
+  }
+  return out;
 }
 
 /** How long to wait before the next check: 30 s while new posts keep coming or the reader is active, then longer each
