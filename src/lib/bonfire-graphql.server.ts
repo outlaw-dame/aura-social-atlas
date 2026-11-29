@@ -138,6 +138,10 @@ export async function requestBonfireGraphQL<T>(request: BonfireGraphQLRequest<T>
   const maxAttempts = operation === 'query' ? 3 : 1;
   for (let attempt = 0; attempt < maxAttempts; attempt++) {
     if (signal?.aborted) throw new BonfireGraphQLError('cancelled');
+    // Another concurrent REST/GraphQL request can establish Retry-After
+    // while this safe query is backing off. Never dispatch its next attempt
+    // into a known rate limit; mutations remain single-attempt.
+    if (waitLeft(account) > 0) throw new BonfireGraphQLError('http', 429);
     const pause = () => waitImpl(Math.random() * Math.min(1000, 200 * 2 ** attempt), signal);
     let response: Response;
     try {
