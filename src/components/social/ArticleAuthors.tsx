@@ -51,6 +51,6 @@ export function PostArticleCard({ article }: { article?: PostArticle }) {
   return <div className="mt-3">
     {(article.title || playable) && <MediaOrLink article={article} kicker={article.authors?.[0]?.work === 'episode' ? `Podcast episode · ${article.provider || host}` : undefined} />}
     {/* With a preview, its card carries the creators; these are for a credit without one. */}
-    {!article.title && !playable && <AuthorCards authors={article.authors} byline={article.byline} className="mt-2" />}
+    {!article.title && <AuthorCards authors={article.authors} byline={article.byline} className="mt-2" />}
   </div>;
 }

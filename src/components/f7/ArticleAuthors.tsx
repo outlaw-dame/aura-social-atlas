@@ -23,8 +23,8 @@ export function ArticleCard({ article }: { article?: PostArticle }) {
   return <div className="atlas-article">
     {(article.title || playable) && <MediaOrLink article={article} kicker={authors[0]?.work === 'episode' ? `Podcast episode · ${article.provider || host}` : undefined} />}
     {/* With a preview, its card carries the creators; these rows are for a credit without one. */}
-    {!article.title && !playable && <AuthorRows authors={authors} />}
-    {!article.title && !playable && !authors.length && article.byline && <p className="atlas-article-note">By {article.byline}</p>}
+    {!article.title && <AuthorRows authors={authors} />}
+    {!article.title && !authors.length && article.byline && <p className="atlas-article-note">By {article.byline}</p>}
   </div>;
 }
 
