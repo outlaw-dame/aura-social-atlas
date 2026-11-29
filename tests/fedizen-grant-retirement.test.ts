@@ -76,6 +76,29 @@ describe('old grant retirement after Fedizen disconnect', () => {
     expect(new BonfireGraphQLError('http', 401).status).toBe(401);
   });
 
+  test('a GraphQL query already in flight cannot hand owner data back after disconnect', async () => {
+    const token = 'old-running-graphql-grant';
+    let started!: () => void, release!: () => void;
+    const began = new Promise<void>(r => { started = r; });
+    const gate = new Promise<void>(r => { release = r; });
+    let requests = 0;
+    const pending = requestBonfireGraphQL({
+      document: '{ me { id } }', operation: 'query', accessToken: token,
+      validate: data => data,
+      fetchImpl: mock(async () => {
+        requests++;
+        started();
+        await gate;
+        return new Response(JSON.stringify({ data: { me: { id: 'private' } } }));
+      }) as typeof fetch,
+    });
+    await began;
+    retireAccountGrant(await accountKey(token));
+    release();
+    await expect(pending).rejects.toMatchObject({ kind: 'http', status: 401 });
+    expect(requests).toBe(1); // never retries a revoked grant
+  });
+
   test('when tombstones overflow, unknown grants fail closed until DB-validated', () => {
     retireAccountGrant('old-grant');
     for (let n = 0; n < 5_100; n++) retireAccountGrant('retired-' + n);
