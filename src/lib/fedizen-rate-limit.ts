@@ -105,6 +105,47 @@ const statuses = new Map<string, Cached>();
  */
 const READ_EPOCH_MAX = ACCOUNT_LIMIT;
 const readEpochs = new Map<string, object>();
+
+/**
+ * A handler can capture a grant before disconnect and begin its first read
+ * only AFTER all existing read epochs have been fenced. A generation check
+ * alone would treat that late-start read as fresh. Retire the prior token-hash
+ * until an authorized connectionFor lookup confirms it is still a live grant.
+ *
+ * Only hashed token keys are kept, bounded by ACCOUNT_LIMIT. After a very
+ * large number of retired grants, evicted tombstones trigger a conservative
+ * mode requiring explicit DB-validated grant activation for EVERY token,
+ * rather than ever reauthorizing a discarded retirement implicitly.
+ *
+ * This protects one running process. Multi-replica release still requires
+ * shared, durable lease/revocation coordination.
+ */
+const retiredGrants = new Set<string>();
+const validatedGrants = new Set<string>();
+let requireValidatedGrant = false;
+export function isUsableAccountGrant(account: string): boolean {
+  return !retiredGrants.has(account) &&
+    (!requireValidatedGrant || validatedGrants.has(account));
+}
+export function retireAccountGrant(account: string): void {
+  forgetAccountReads(account);
+  validatedGrants.delete(account);
+  retiredGrants.delete(account);
+  retiredGrants.add(account);
+  if (retiredGrants.size > ACCOUNT_LIMIT) {
+    retiredGrants.delete(retiredGrants.values().next().value!);
+    requireValidatedGrant = true;
+  }
+}
+/** Call only after a fresh, owner-scoped DB connection lookup succeeds. */
+export function validateAccountGrant(account: string): void {
+  const wasRetired = retiredGrants.delete(account);
+  if (wasRetired) forgetAccountReads(account);
+  validatedGrants.delete(account);
+  validatedGrants.add(account);
+  while (validatedGrants.size > ACCOUNT_LIMIT) validatedGrants.delete(validatedGrants.values().next().value!);
+}
+
 function newReadEpoch(account: string): object {
   const epoch = {};
   readEpochs.delete(account);
@@ -148,6 +189,6 @@ export function forgetAccountReads(account: string): void {
 
 /** Test seam. */
 export function resetRateLimitState(): void {
-  waitUntil.clear(); statuses.clear(); readEpochs.clear(); recent.length = 0; sharedUntil = 0;
+  waitUntil.clear(); statuses.clear(); readEpochs.clear(); retiredGrants.clear(); validatedGrants.clear(); requireValidatedGrant = false; recent.length = 0; sharedUntil = 0;
   _resetMicrocache();
 }
