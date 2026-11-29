@@ -136,6 +136,7 @@ export async function requestBonfireGraphQL<T>(request: BonfireGraphQLRequest<T>
   // A write may change what this account read before (its own posts, likes and profile).
   if (operation === 'mutation') forgetAccountReads(account);
   const maxAttempts = operation === 'query' ? 3 : 1;
+  try {
   for (let attempt = 0; attempt < maxAttempts; attempt++) {
     if (signal?.aborted) throw new BonfireGraphQLError('cancelled');
     // Another concurrent REST/GraphQL request can establish Retry-After
@@ -228,4 +229,11 @@ export async function requestBonfireGraphQL<T>(request: BonfireGraphQLRequest<T>
     }
   }
   throw new BonfireGraphQLError('network');
+  } finally {
+    // A mutation may have committed even when its response was lost or
+    // unreadable. Invalidate AGAIN after the result/uncertainty is known so
+    // any REST GET begun during the write cannot leave old owner state cached.
+    // Never replay writes; read retries remain query-only.
+    if (operation === 'mutation') forgetAccountReads(account);
+  }
 }
