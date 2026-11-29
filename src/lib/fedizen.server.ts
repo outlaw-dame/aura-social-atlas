@@ -5,7 +5,7 @@ import { BREAKER, mayAskFedizen, noteFedizenAnswered, noteFedizenTimeout, noteFe
 import { noteFedizenFetch as noteFetch } from './fedizen-request-stages.server';
 import { FEDIZEN_USER_AGENT, transportDetail, type FedizenTransportFailure } from './fedizen-http';
 import { FEDIZEN, FEDIZEN_API_SCOPE } from './fedizen-feed';
-import { accountKey, cachedStatus, forgetAccountReads, holdForLimit, keepStatus, noteRateLimited, waitLeft } from './fedizen-rate-limit';
+import { accountKey, accountReadEpoch, isCurrentReadEpoch, cachedStatus, forgetAccountReads, holdForLimit, keepStatus, noteRateLimited, waitLeft } from './fedizen-rate-limit';
 import { forgetModeration } from './moderation-cache.server';
 import { z } from 'zod';
 
@@ -749,6 +749,7 @@ export async function fedizenGet(token: string, path: string, opts: { requireCom
   // Fedizen's rate limit (fedizen-rate-limit.ts): wait it out rather than ask again; a post read moments ago is reused.
   void import('./fedizen-request-stages.server').then(m => m.watchFedizenRequests());
   const account = await accountKey(token);
+  const callerEpoch = accountReadEpoch(account);
   // Reads must not create an unbounded collection of sleeping request
   // handlers during Retry-After; clients can try later. Writes retain
   // their separate bounded hold policy below.
@@ -760,7 +761,7 @@ export async function fedizenGet(token: string, path: string, opts: { requireCom
   }
 
   // The same read by this account moments ago, or one already on its way, is shared (fedizen-microcache.ts).
-  return microcached(account, `${opts.requireCompleteModeration ? 'strict ' : ''}${path}`, reuseFor(path), () =>
+  const answer = await microcached(account, `${opts.requireCompleteModeration ? 'strict ' : ''}${path}`, reuseFor(path), () =>
     fedizenReadBudget.schedule(
       account,
       opts.requireCompleteModeration && (path.startsWith('/api/v1/blocks?') || path.startsWith('/api/v1/mutes?')) ? 'moderation' : 'ordinary',
@@ -772,6 +773,10 @@ export async function fedizenGet(token: string, path: string, opts: { requireCom
       // prohibit a NEW outbound request, not start another rate-limit burst.
       () => waitLeft(account) <= 0,
     ));
+  // A write can complete after this GET started but before its result is
+  // returned to the caller. Do not reveal or render that old owner state.
+  return isCurrentReadEpoch(account, callerEpoch) ? answer
+    : { status: 503, data: [], failure: 'unreachable' };
 }
 
 /** Reads that take this long are logged (route and time only), to tell a slow Fedizen from a slow Atlas. */
@@ -781,6 +786,9 @@ async function sendRead(token: string, path: string, account: string, read: (typ
   // Fedizen stopped answering moments ago (fedizen-breaker.ts): say so at once rather than wait out another 10 s.
   if (!mayAskFedizen()) return { status: 503, data: [], failure: 'unreachable' };
 
+  // Captured at actual dispatch. A late result after a like/block/GraphQL
+  // mutation must never recreate the 30-second per-owner status cache.
+  const dispatchEpoch = accountReadEpoch(account);
   const started = Date.now();
   noteFetch();
   let response: Response;
@@ -847,6 +855,9 @@ async function sendRead(token: string, path: string, account: string, read: (typ
     const issues = parsed.error.issues.slice(0, 5).map(i => ({ at: i.path.join('.'), code: i.code }));
     console.warn('Fedizen read did not match', { route: readRoute(path), issues });
     return { status: 502, data: [], failure: 'mismatch', issues };
+  }
+  if (!isCurrentReadEpoch(account, dispatchEpoch)) {
+    return { status: 503, data: [], failure: 'unreachable' };
   }
   if (isStatus) keepStatus(account, path, parsed.data);
   return { status: 200, data: read.single ? [parsed.data] : parsed.data as unknown[], ...pageCursors(response.headers.get('link')) };
