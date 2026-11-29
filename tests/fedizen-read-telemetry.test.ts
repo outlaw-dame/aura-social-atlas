@@ -49,6 +49,38 @@ describe('process-local privacy-preserving Fedizen upstream telemetry', () => {
     expect(t.flush()).toBeNull();
   });
 
+  test('distinguishes local cooldown, queue overload and stale invalidations from upstream 429s', () => {
+    const reports: FedizenReadReport[] = [];
+    const metrics = new FedizenReadMetrics(report => reports.push(report));
+    metrics.record('/api/v1/mutes', 429, 1_800, 10_000);
+    metrics.recordRefusal('cooldown', 10_001);
+    metrics.recordRefusal('cooldown', 10_002);
+    metrics.recordRefusal('capacity', 10_003);
+    metrics.recordRefusal('stale', 10_004);
+    const report = metrics.flush(10_100);
+    expect(report).toMatchObject({
+      requests: 1,
+      rateLimited: 1,
+      localRefusals: { cooldown: 2, capacity: 1, stale: 1 },
+    });
+    expect(reports).toHaveLength(1);
+    expect(metrics.flush()).toBeNull();
+    metrics.record('/api/v1/mutes', 200, 50, 10_200);
+    expect(metrics.flush(10_300)?.localRefusals).toEqual({
+      cooldown: 0, capacity: 0, stale: 0,
+    });
+  });
+
+  test('local refusals with no outbound requests still produce exactly one bounded report', () => {
+    const metrics = new FedizenReadMetrics(() => {});
+    for (let i = 0; i < 1000; i++) metrics.recordRefusal('capacity', 4_000);
+    const report = metrics.flush(5_000);
+    expect(report?.requests).toBe(0);
+    expect(report?.routes).toEqual([]);
+    expect(report?.localRefusals.capacity).toBe(1000);
+    expect(metrics.flush()).toBeNull();
+  });
+
   test('unredacted or malformed routes collapse to a fixed overflow category', () => {
     const t = new FedizenReadMetrics(() => {});
     for (const path of [
