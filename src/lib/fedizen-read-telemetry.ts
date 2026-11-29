@@ -58,15 +58,31 @@ function percentileUpper(counts: number[], fraction: number, total: number): num
 
 export class FedizenReadMetrics {
   private start: number | null = null;
+  private timer: ReturnType<typeof setTimeout> | null = null;
   private readonly counters = new Map<string, Counter>();
-  constructor(private readonly emit: (report: FedizenReadReport) => void = report =>
-    console.info('Fedizen read metrics (aggregated, redacted)', report)) {}
+  constructor(
+    private readonly emit: (report: FedizenReadReport) => void = report =>
+      console.info('Fedizen read metrics (aggregated, redacted)', report),
+    private readonly windowMs = FEDIZEN_READ_METRICS_WINDOW_MS,
+  ) {}
+
+  private scheduleFlush(): void {
+    // Railway's Node process can flush a completed, quiet window. Workers
+    // might not keep running after an HTTP response: explicit read-time
+    // flush remains the fallback. Exactly one unref'ed timer per window.
+    if (typeof process === 'undefined' || !process.versions?.node || this.timer) return;
+    this.timer = setTimeout(() => this.flush(), this.windowMs);
+    this.timer.unref?.();
+  }
 
   /** One call for each real outbound fetch, including failures and 429s. */
   record(redactedRoute: string, status: number, elapsedMs: number, now = Date.now()): void {
     if (!Number.isFinite(now) || !Number.isFinite(elapsedMs)) return;
-    if (this.start !== null && now - this.start >= FEDIZEN_READ_METRICS_WINDOW_MS) this.flush(now);
-    if (this.start === null) this.start = now;
+    if (this.start !== null && now - this.start >= this.windowMs) this.flush(now);
+    if (this.start === null) {
+      this.start = now;
+      this.scheduleFlush();
+    }
     const safe = safeRoute(redactedRoute);
     const route = this.counters.has(safe) || this.counters.size < ROUTE_LIMIT - 1 ? safe : OVERFLOW;
     const counter = this.counters.get(route) ?? empty();
@@ -81,8 +97,10 @@ export class FedizenReadMetrics {
     this.counters.set(route, counter);
   }
 
-  /** Tests and operator diagnostics; no timers or per-request logs. */
+  /** One summary per completed active window, never one line per request. */
   flush(now = Date.now()): FedizenReadReport | null {
+    if (this.timer) clearTimeout(this.timer);
+    this.timer = null;
     if (this.start === null || this.counters.size === 0) return null;
     const routes = Array.from(this.counters, ([route, c]): FedizenRouteMetric => ({
       route, requests: c.total, rateLimited: c.rateLimited, errors: c.errors,
