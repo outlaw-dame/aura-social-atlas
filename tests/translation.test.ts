@@ -1,7 +1,7 @@
 import { describe, test } from 'node:test';
 import { deepStrictEqual, ok, strictEqual } from 'node:assert';
 import { detectionText, parseHtml, parsePlain, translationJob } from '../src/lib/translation/segments';
-import { browserLanguages, deeplTarget, readingKey, sameLanguage } from '../src/lib/translation/languages';
+import { browserLanguages, deeplTarget, readingKey, sameLanguage, targetLocaleOf } from '../src/lib/translation/languages';
 import { parseTranslation, readOf, targetOf } from '../src/lib/translation/prefs';
 import type { FedizenPost } from '../src/lib/fedizen-feed';
 
@@ -75,6 +75,27 @@ describe('languages', () => {
     strictEqual(deeplTarget('pt', 'de-DE'), 'PT-BR');
     strictEqual(deeplTarget('zh-Hant'), 'ZH-HANT');
     strictEqual(deeplTarget('ja'), 'JA');
+  });
+  test('regional English and Portuguese targets follow the selected app locale, then browser/device order', () => {
+    strictEqual(targetLocaleOf('pt', ['pt-PT', 'en-US']), 'pt-PT');
+    strictEqual(deeplTarget(targetLocaleOf('pt', ['pt-PT', 'en-US'])), 'PT-PT');
+    strictEqual(targetLocaleOf('pt', ['en-US', 'pt-BR', 'pt-PT']), 'pt-BR');
+    strictEqual(targetLocaleOf('en', ['en-GB', 'en-US']), 'en-GB');
+    strictEqual(deeplTarget(targetLocaleOf('en', ['en-GB', 'en-US'])), 'EN-GB');
+    strictEqual(targetLocaleOf('pt-PT', ['pt-BR']), 'pt-PT');
+    strictEqual(targetLocaleOf('en-US', ['en-GB']), 'en-US');
+    strictEqual(targetLocaleOf('pt', ['en-GB', 'es-MX']), 'pt');
+    strictEqual(targetLocaleOf('zh-Hant', ['zh-TW']), 'zh-Hant');
+    strictEqual(targetLocaleOf('es', ['es-MX']), 'es');
+  });
+  test('explicit regional target variants are accepted while older preferences remain compatible', () => {
+    strictEqual(parseTranslation('{"target":"pt-PT"}').target, 'pt-PT');
+    strictEqual(parseTranslation('{"target":"pt-BR"}').target, 'pt-BR');
+    strictEqual(parseTranslation('{"target":"en-GB"}').target, 'en-GB');
+    strictEqual(parseTranslation('{"target":"en-US"}').target, 'en-US');
+    strictEqual(parseTranslation('{"target":"en"}').target, 'en');
+    strictEqual(targetOf(parseTranslation('{"target":"pt-PT"}'), ['en']), 'pt-PT');
+    ok(sameLanguage('pt', 'pt-PT'));
   });
   test("the browser's languages, once each", () => {
     deepStrictEqual(browserLanguages(['en-US', 'en-GB', 'fr-CA', 'zh-TW']), ['en', 'fr', 'zh-Hant']);
