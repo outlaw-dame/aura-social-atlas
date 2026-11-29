@@ -96,3 +96,7 @@ After the read gate, promote native Home, profiles, posts/threads and notificati
 - [Public-client live contract regression, PR #96](https://github.com/outlaw-dame/aura-social-atlas/pull/96)
 - [Gated native Home UI integration, PR #97](https://github.com/outlaw-dame/aura-social-atlas/pull/97)
 - [Deployed Mastodon REST capability matrix](FEDIZEN_MASTODON_REST_CAPABILITY_MATRIX.md)
+
+## Single-step sign-in check (staging)
+
+`/fedizen-sign-in-check` (only where `ATLAS_FEDIZEN_ACCEPTANCE_PROBES=enabled`; `src/lib/fedizen-signin-check.*`) answers whether ONE Fedizen authorization at `/openid/authorize` with `openid profile email read write follow` gives Atlas both a verifiable ID token and an access token that works on the Mastodon API and GraphQL, for the same account. It runs for the signed-in Atlas account, verifies the ID token (`src/lib/fedizen-oidc.server.ts`: RS256/ES256 against `/openid/jwks`, issuer, audience/azp, expiry, nonce derived from the PKCE verifier), revokes the grant it received at once, stores no token, and returns and logs only yes/no answers. It also checks that the server can mint and immediately sign out one Supabase session for that account (admin `generateLink` + `verifyOtp`, `signOut({ scope: 'local' })`). Run it twice to see whether Fedizen remembers consent. Its answers decide between the one-token design and the chained fallback in the single-step sign-in plan.
