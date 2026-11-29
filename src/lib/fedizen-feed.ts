@@ -1,5 +1,5 @@
 /** Browser-safe Fedizen (Mastodon-compatible) feed types, normalizers and redirect allowlist. */
-import type { PostMedia } from './post-media';
+import { focusOf, type PostAudio, type PostMedia } from './post-media';
 import { relayFromAcct, type Relayed } from './fedibuzz';
 import { decodeEntities, emojiMap, htmlToRich, type EmojiMap, type RichBlock } from './rich-text';
 import { articleBody, htmlToParagraphs, standfirstText } from './spotlight';
@@ -45,7 +45,7 @@ export type FedizenPost = { /** Deleted, or gone from the conversation, while it
   /** The language its author set (a BCP 47 tag, Mastodon's `language`), for translation (lib/translation). */ language?: string;
   /** What keyword filters read besides the text: content warning, hashtags, image descriptions, link preview, poll
    *  options, the quoted post's words, and the author's account id (for "except people I follow"). */
-  cw?: string; tags?: string[]; alt?: string[]; /** Every image it carries, for the media viewer (post-media.ts). */ media?: PostMedia[]; linkTitle?: string; linkDescription?: string; poll?: string[]; quote?: string; authorId?: string;
+  cw?: string; tags?: string[]; alt?: string[]; /** Every image it carries, for the media viewer (post-media.ts). */ media?: PostMedia[]; /** Its sounds. */ audio?: PostAudio[]; /** Which of `alt` describes its video. */ videoAltIndex?: number; linkTitle?: string; linkDescription?: string; poll?: string[]; quote?: string; authorId?: string;
   /** The poll itself: options with counts, and whether the reader voted (Mastodon Poll). */ pollState?: FediPoll;
   /** When its author last edited it. */ editedAt?: string;
   /** A long-form article from another server (longformOf): its title and standfirst, shown before the body opens. */
@@ -126,29 +126,58 @@ const mentionsOf = (o: Status): FediMention[] => (o.mentions ?? []).flatMap(m =>
 });
 
 /**
- * Every image a status carries, for the media viewer: the full copy Fedizen serves (else the preview), its shape, and
- * which of the post's descriptions is its own (they're kept in attachment order, without the empty ones: see `alt`).
+ * What a status carries besides a video, for the card and the media viewer: every image (the full copy Fedizen serves,
+ * else the preview, its shape) and every sound, each with which of the post's descriptions is its own (they're kept in
+ * attachment order, without the empty ones: see `alt`), and the video's description. An attachment Fedizen couldn't
+ * process (`unknown`) counts when its original's file name says what it is.
  */
 export function mediaOf(list: Status['media_attachments']): PostMedia[] {
-  const out: PostMedia[] = [];
-  let described = 0;
+  return attachmentsOf(list).media;
+}
+export function attachmentsOf(list: Status['media_attachments']): { media: PostMedia[]; audio: PostAudio[]; videoAltIndex?: number } {
+  const media: PostMedia[] = [], audio: PostAudio[] = [];
+  let described = 0, videoAltIndex: number | undefined, sawVideo = false;
   for (const m of list ?? []) {
     const own = m.description?.trim() ? described++ : undefined;
-    if (m.type !== 'image' || out.length >= 20) continue;
-    const url = http(m.url) ?? http(m.preview_url);
+    const kind = attachmentKind(m);
+    if (kind === 'video') { if (!sawVideo) { sawVideo = true; videoAltIndex = own; } continue; }
+    if (kind === 'audio' && audio.length < 4) {
+      const url = m.type === 'unknown' ? http(m.remote_url) ?? http(m.url) : http(m.url) ?? http(m.remote_url);
+      if (!url || !/^https:/i.test(url)) continue;
+      const cover = http(m.preview_url);
+      const d = Number((m.meta as { original?: { duration?: unknown } } | null | undefined)?.original?.duration);
+      audio.push({ url, ...(cover ? { cover } : {}), ...(Number.isFinite(d) && d > 0 && d < 86_400 ? { duration: Math.round(d) } : {}), ...(own !== undefined ? { altIndex: own } : {}) });
+      continue;
+    }
+    if (kind !== 'image' || media.length >= 20) continue;
+    // Fedizen keeps no copy of what it couldn't process: the original is where it came from.
+    const url = m.type === 'unknown' ? http(m.remote_url) ?? http(m.url) : http(m.url) ?? http(m.preview_url);
     if (!url) continue;
     const preview = http(m.preview_url);
     const size = imageSizeOf(m.meta);
-    out.push({ url, ...(preview ? { preview } : {}), ...(size ? { w: size.w, h: size.h } : {}), ...(own !== undefined ? { altIndex: own } : {}) });
+    const focus = focusOf(m.meta);
+    media.push({ url, ...(preview ? { preview } : {}), ...(size ? { w: size.w, h: size.h } : {}), ...(own !== undefined ? { altIndex: own } : {}), ...(focus ? { focus } : {}) });
   }
-  return out;
+  return { media, audio, ...(videoAltIndex !== undefined ? { videoAltIndex } : {}) };
 }
 
-/** `media` for a post, when it has any images. One type, not a union of two: every union spread in fromStatuses's
- *  object doubles the work of checking it, and it already has many. */
-function mediaField(list: Status['media_attachments']): { media?: PostMedia[] } {
-  const m = mediaOf(list);
-  return m.length ? { media: m } : {};
+const IMAGE_FILE = /\.(?:jpe?g|png|webp|avif|gif|heic)$/i, AUDIO_FILE = /\.(?:mp3|m4a|aac|ogg|oga|opus|flac|wav)$/i, VIDEO_NAME = /\.(?:mp4|m4v|webm|mov|ogv|m3u8)$/i;
+function attachmentKind(m: NonNullable<Status['media_attachments']>[number]): 'image' | 'video' | 'audio' | null {
+  if (m.type === 'image') return 'image';
+  if (m.type === 'video' || m.type === 'gifv') return 'video';
+  if (m.type === 'audio') return 'audio';
+  if (m.type && m.type !== 'unknown') return null;
+  const u = http(m.remote_url) ?? http(m.url);
+  let path = '';
+  try { path = u ? new URL(u).pathname : ''; } catch { return null; }
+  return IMAGE_FILE.test(path) ? 'image' : AUDIO_FILE.test(path) ? 'audio' : VIDEO_NAME.test(path) ? 'video' : null;
+}
+
+/** The fields for a post. One type, not a union of several: every union spread in fromStatuses's object doubles the
+ *  work of checking it, and it already has many. */
+function mediaField(list: Status['media_attachments']): { media?: PostMedia[]; audio?: PostAudio[]; videoAltIndex?: number } {
+  const a = attachmentsOf(list);
+  return { ...(a.media.length ? { media: a.media } : {}), ...(a.audio.length ? { audio: a.audio } : {}), ...(a.videoAltIndex !== undefined ? { videoAltIndex: a.videoAltIndex } : {}) };
 }
 
 /** An image's shape from Mastodon-style media meta (original first, then the preview's), if it's sane. */

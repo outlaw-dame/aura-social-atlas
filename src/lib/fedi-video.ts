@@ -23,6 +23,8 @@ export type FediVideo = {
   /** Width ÷ height, for the frame before the video loads. */
   aspect?: number;
   live?: boolean;
+  /** An attachment's description (alt text), shown as alt text rather than as a title. */
+  alt?: string;
   /** An animated GIF that Mastodon (or Bonfire) transcoded to video ("gifv"): plays inline, muted and looping. */
   gif?: true;
   /** The channel (PeerTube) or account it's from, verified by the caller. */
@@ -164,7 +166,7 @@ export function videoFromAttachment(a: { type?: string | null; url?: string | nu
   const w = num(original.width), h = num(original.height);
   const isHls = /\.m3u8(\?|$)/i.test(src);
   return {
-    url: pageUrl, title: cleanText(a.description ?? '', 200) || undefined, poster: isPublicHttpsUrl(a.preview_url) ? a.preview_url : undefined,
+    url: pageUrl, title: cleanText(a.description ?? '', 200) || undefined, ...(cleanText(a.description ?? '', 1500) ? { alt: cleanText(a.description ?? '', 1500) } : {}), poster: isPublicHttpsUrl(a.preview_url) ? a.preview_url : undefined,
     sources: isHls ? [] : [{ src }], hls: isHls ? src : undefined,
     duration: durationSeconds(meta.duration), aspect: w && h ? w / h : undefined,
     ...(a.type === 'gifv' && !isHls ? { gif: true as const } : {}),

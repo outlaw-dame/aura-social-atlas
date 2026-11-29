@@ -105,8 +105,9 @@ function FullVideo({ video, className }: { video: FediVideo; className: string }
                 : video.duration ? <span className="atlas-video-badge">{clock(video.duration)}</span> : null}
             </button>}
     </div>
-    {(video.title || video.creator) && <div className="atlas-video-meta">
-      {video.title && <a href={video.url} target="_blank" rel="noopener noreferrer" className="atlas-video-title">{video.title}</a>}
+    {/* An attached video's description is its alt text (the post shows it under an ALT badge), not a title. */}
+    {((video.title && !video.alt) || video.creator) && <div className="atlas-video-meta">
+      {video.title && !video.alt && <a href={video.url} target="_blank" rel="noopener noreferrer" className="atlas-video-title">{video.title}</a>}
       {video.creator && <button type="button" className="atlas-video-creator" onClick={() => openFediProfile(video.creator!)} aria-label={`${video.creator.name} (${video.creator.acct})`}>
         {video.creator.avatar ? <img src={video.creator.avatar} alt="" width={28} height={28} referrerPolicy="no-referrer" /> : <span className="atlas-episode-initial" aria-hidden="true">{video.creator.name.charAt(0)}</span>}
         <span><b>{video.creator.name}</b><small>{video.creator.acct}</small></span>

@@ -7,15 +7,13 @@ import { CIRCLE_NAME_MAX, CIRCLE_SUMMARY_MAX, circleReach } from '@/lib/fedizen-
 import { openTag } from '@/lib/hashtags';
 import { BoostedBy, canOpen, openAuthor } from '@/components/social/PostPeople';
 import { ArticleCard, AuthorRows } from './ArticleAuthors';
-import { VideoPlayer } from '@/components/social/VideoPlayer';
 import { MobileFilterGate } from './FilterGate';
 import { SensitiveMedia } from '@/components/social/SensitiveMedia';
 import { AuthorWarning } from '@/components/social/ContentWarning';
 import { useLikedPosts } from '@/components/social/useOwnPosts';
 import { LIBRARY_PROBLEM, useCircleActions, useCircleMembers, useFedizenCircles, useFedizenSaved, useSaveToggle } from '@/components/social/useFedizenLibrary';
 import { PostBody } from '@/components/social/PostBody';
-import { ViewableMedia } from '@/components/social/ViewableMedia';
-import { viewerItems } from '@/lib/post-media';
+import { PostMediaView, hasPostMedia } from '@/components/social/PostMedia';
 
 /**
  * Phone Saved and Circles on the profile, backed by Fedizen (Bonfire): Saved is your bookmarks, and each saved post
@@ -41,7 +39,7 @@ function SavedPostCard({ p, save }: { p: FedizenPost; save: ReturnType<typeof us
       ? <button type="button" className="atlas-author-button" onClick={() => openAuthor(p)} aria-label={`${p.author} ${p.handle}. Open their profile`}>{p.avatar && <img src={p.avatar} alt="" width={32} height={32} />}<span><b>{p.author}</b> <span>{p.handle} · {when(p.date)}</span></span></button>
       : <>{p.avatar && <img src={p.avatar} alt="" width={32} height={32} />}<span><b>{p.author}</b> <span>{p.handle} · {when(p.date)}</span></span></>}</div>
     <AuthorWarning cw={p.cw} article={p.longform} credits={foldCredits(p).length ? <div className="atlas-article"><AuthorRows authors={foldCredits(p)} /></div> : null} after={p.credits?.length ? <div className="atlas-article"><AuthorRows authors={p.credits} /></div> : null} phone><PostBody post={p} onTag={openTag} />
-      <SensitiveMedia sensitive={p.sensitive} cta="Tap to view">{p.video ? <VideoPlayer video={p.video} /> : p.image && <ViewableMedia items={viewerItems(p)}><img className="atlas-saved-image" src={p.image} alt="" loading="lazy" /></ViewableMedia>}</SensitiveMedia>
+      {hasPostMedia(p) && <SensitiveMedia sensitive={p.sensitive} cta="Tap to view"><PostMediaView post={p} phone imageClassName="atlas-saved-image" /></SensitiveMedia>}
       <ArticleCard article={p.article} /></AuthorWarning>
     <div className="atlas-saved-actions"><SaveLink post={p} save={save} /><Link external target="_blank" href={p.url}>Open</Link></div>
   </article></MobileFilterGate>;
