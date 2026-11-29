@@ -164,6 +164,9 @@ export function EmbedStage() {
   const drag = useRef<{ x: number; y: number; moved: boolean } | null>(null);
   /** Write the position on the next frame even if it hasn't changed (after a drag moved the player by hand). */
   const dirty = useRef(false);
+  /** Ask for a frame now. The loop only follows every frame while something moves and otherwise checks every 500 ms,
+   *  so the player's own changes (another corner, folded or shown, let go after a drag) must wake it or they wait. */
+  const wake = useRef<() => void>(() => {});
   const now = s.now && s.now.hosted && s.stage === id ? s.now : undefined;
 
   useEffect(() => { if (now && !moved.current) setCorner(defaultCorner(tabBarNow())); }, [now]);
@@ -236,6 +239,7 @@ export function EmbedStage() {
       if (!raf) raf = requestAnimationFrame(tick);
     };
     const onMove = () => schedule(true);
+    wake.current = onMove;
     window.addEventListener('scroll', onMove, true);
     window.addEventListener('resize', onMove);
     window.visualViewport?.addEventListener('scroll', onMove);
@@ -245,6 +249,8 @@ export function EmbedStage() {
     document.addEventListener('animationstart', onMove, true);
     document.addEventListener('animationend', onMove, true);
     document.addEventListener('visibilitychange', onMove);
+    // A picture or embed finishing loading can resize the post (load doesn't bubble; capture sees it).
+    document.addEventListener('load', onMove, true);
     // Modal visibility, active tab, and dynamic post-slot registration can
     // change without scrolling. Ignore mutations caused by this stage itself.
     const changes = new MutationObserver(records => {
@@ -255,6 +261,7 @@ export function EmbedStage() {
     schedule(true);
     return () => {
       stopped = true;
+      wake.current = () => {};
       cancelAnimationFrame(raf);
       clearTimeout(idleTimer);
       clearTimeout(settle);
@@ -268,8 +275,11 @@ export function EmbedStage() {
       document.removeEventListener('animationstart', onMove, true);
       document.removeEventListener('animationend', onMove, true);
       document.removeEventListener('visibilitychange', onMove);
+      document.removeEventListener('load', onMove, true);
     };
   }, [now]);
+  // Moved to another corner, folded or shown: place it on the next frame.
+  useEffect(() => { wake.current(); }, [corner, s.collapsed]);
 
   if (!now || typeof document === 'undefined') return null;
   const { embed } = now;
@@ -327,6 +337,8 @@ export function EmbedStage() {
     }
     el.style.translate = '';
     if (snap && d?.moved) moveTo(nearestCorner(e.clientX, e.clientY, { width: innerWidth, height: innerHeight }));
+    // Let go in the same corner (or cancelled): no state changes, so wake the loop to glide back from here.
+    if (d?.moved) wake.current();
   };
   // The arrow keys move it too, for anyone not dragging.
   const onKeyDown = (e: React.KeyboardEvent) => {
