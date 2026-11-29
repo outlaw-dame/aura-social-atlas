@@ -32,15 +32,35 @@ export async function moderationScope(userId: string, token: string): Promise<st
 }
 function trim<V>(m: Map<string, V>) { while (m.size > MAX_ENTRIES) m.delete(m.keys().next().value!); }
 
-/** The block and mute lists, read through `read` at most every MODERATION_MS; a failed read isn't kept. */
+/**
+ * A complete moderation snapshot is reusable briefly, but only while its
+ * cache entry is current. A block/unblock, mute/unmute or Fedizen account
+ * change calls forgetModeration() while a prior read may still be in flight.
+ * The old promise must resolve to NULL for its existing consumers, not to
+ * an outdated allowlist which could briefly expose now-blocked content.
+ *
+ * Replaced/expired/evicted entries are fenced the same way. No generation map
+ * is retained: the live entry's identity is the invalidation witness.
+ */
 export function cachedModeration(scope: string, read: () => Promise<SpotlightModeration | null>, now = Date.now()): Promise<SpotlightModeration | null> {
   const hit = lists.get(scope);
   if (hit && now - hit.at < MODERATION_MS) return hit.value;
-  const value = read().catch(() => null);
-  lists.set(scope, { at: now, value });
-  void value.then(v => { if (!v && lists.get(scope)?.value === value) lists.delete(scope); });
+  const entry: { at: number; value: Promise<SpotlightModeration | null> } = {
+    at: now,
+    value: Promise.resolve(null),
+  };
+  // Defer read() to a microtask so entry is registered before it can settle.
+  // Errors and superseded reads always fail closed.
+  entry.value = Promise.resolve().then(read).then(
+    result => lists.get(scope) === entry ? result : null,
+    () => null,
+  );
+  lists.set(scope, entry);
+  void entry.value.then(result => {
+    if (result === null && lists.get(scope) === entry) lists.delete(scope);
+  });
   trim(lists);
-  return value;
+  return entry.value;
 }
 
 /** A reply author as Fedizen knows them, if looked up lately: its id, or `unknown` (Fedizen answered 404). */
