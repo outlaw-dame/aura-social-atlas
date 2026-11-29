@@ -55,16 +55,16 @@ describe("the person's Fedizen connection", () => {
     expect(src).toContain('entry.resolved = conn;');
     expect(src).toContain('if (connections.get(userId) === entry) connections.delete(userId);');
     expect(src).toContain('if (previous?.resolved?.access_token)');
-    expect(src).toContain('forgetAccountReads(await accountKey(previous.resolved.access_token));');
+    expect(src).toContain('retireAccountGrant(await accountKey(previous.resolved.access_token));');
     const connect = src.slice(src.indexOf('export async function finishConnect'), src.indexOf('export async function connectionFor'));
     expect(connect).toMatch(/forgetConnection\(userId\);/);
     // The previous durable grant must also be fenced if the TTL cache was
     // evicted, not only when the in-memory connection entry still exists.
     expect(connect).toContain('const previousGrant = await connectionFor(db, userId);');
-    expect(connect).toContain('if (previousGrant?.access_token) forgetAccountReads(await accountKey(previousGrant.access_token));');
+    expect(connect).toContain('if (previousGrant?.access_token) retireAccountGrant(await accountKey(previousGrant.access_token));');
     expect(connect).toContain('await forgetConnection(userId);');
     const disconnect = src.slice(src.indexOf('export async function disconnect'));
     expect(disconnect.match(/forgetConnection\(userId\)/g)?.length).toBe(2);
-    expect(disconnect).toContain('if (conn?.access_token) forgetAccountReads(await accountKey(conn.access_token));');
+    expect(disconnect).toContain('if (conn?.access_token) retireAccountGrant(await accountKey(conn.access_token));');
   });
 });
