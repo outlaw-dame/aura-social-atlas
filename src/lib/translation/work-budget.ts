@@ -52,6 +52,15 @@ export class TranslationSessionCache<T> {
 }
 
 /**
+ * A user-requested translation is not the same as ambient auto-translation.
+ * Disabling automatic translation immediately fences queued automatic work,
+ * without silently revoking an explicit Translate tap.
+ */
+export function mayDispatchTranslation(authorized: boolean, automatic: boolean, requested: boolean): boolean {
+  return authorized && (requested || automatic);
+}
+
+/**
  * FIFO dispatch with a bounded queued count; no unbounded promise chains or
  * parallel requests from a conversation-wide Translate action. Re-check
  * permission immediately before dispatch, not only when a job is enqueued.
