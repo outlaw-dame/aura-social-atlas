@@ -6,6 +6,7 @@ import type { FediProfile } from '@/lib/fedi-profile';
 import { mergeProfilePosts } from '@/lib/profile-posts';
 import { getFedizenStatus } from '@/lib/fedizen.functions';
 import { fullAcct } from '@/lib/fedizen-feed';
+import { voiceExclusionKey } from '@/lib/voices';
 import { OPEN_FEDI_PROFILE_EVENT, type FediProfileTarget } from '@/lib/fedi-profile';
 import { useAtlasAuth } from './AuthState';
 
@@ -60,23 +61,48 @@ export function useFediFollow(acct: string | undefined, actor: string | undefine
     queryFn: () => { if (!id || !acct || !actor) throw new Error('Nothing to read.'); return read({ data: { expectedAtlasUserId: id, acct, actor } }); },
     enabled: !!id && !!acct && !!actor, staleTime: 30_000,
   });
+  // Mutation variables capture the initiating account AND the verified actor.
+  // React Query may invoke onSuccess after the hook rerendered for a different
+  // Atlas account. Never re-read id/acct/actor from the latest render there.
+  type FollowRequest = { ownerId: string; targetAcct: string; targetActor: string; on: boolean };
   const m = useMutation({
-    mutationFn: async (on: boolean) => {
-      if (!id || !acct || !actor) return { ok: false as const, error: 'not-connected' as const };
-      return write({ data: { expectedAtlasUserId: id, acct, actor, on } });
-    },
-    onSuccess: r => {
-      if (r.ok) qc.setQueryData(['fedi-follow', id, acct, actor], (old: { canWrite: boolean } | undefined) => ({ canWrite: old?.canWrite ?? true, state: r.state }));
+    mutationFn: ({ ownerId, targetAcct, targetActor, on }: FollowRequest) =>
+      write({ data: { expectedAtlasUserId: ownerId, acct: targetAcct, actor: targetActor, on } }),
+    onSuccess: (r, { ownerId, targetAcct, targetActor, on }) => {
+      if (!r.ok) return;
+      qc.setQueryData(['fedi-follow', ownerId, targetAcct, targetActor],
+        (old: { canWrite: boolean } | undefined) => ({ canWrite: old?.canWrite ?? true, state: r.state }));
+      // The owner follows (or has requested to follow) this creator NOW.
+      // Exclude only on the account that initiated this request, even if
+      // another user signed in before the network call finished.
+      const normalized = fullAcct(targetAcct)?.toLowerCase();
+      if (normalized) qc.setQueryData<string[]>(voiceExclusionKey(ownerId), previous => {
+        const existing = previous ?? [];
+        return on && (r.state === 'following' || r.state === 'requested')
+          ? existing.includes(normalized) ? existing : [...existing, normalized]
+          : existing.filter(x => x !== normalized);
+      });
       void qc.invalidateQueries({ queryKey: ['fedizen-home'] });
-      // Voices to know leaves out who they follow.
-      void qc.invalidateQueries({ queryKey: ['fedizen-followed-handles', id] });
+      void qc.invalidateQueries({ queryKey: ['fedizen-followed-handles', ownerId] });
     },
   });
   const state: FollowState | undefined = q.data?.state;
-  const error = m.data && !m.data.ok ? FOLLOW_PROBLEM[m.data.error] : m.isError ? FOLLOW_PROBLEM.unavailable : q.data?.error && q.data.error !== 'not-found' ? FOLLOW_PROBLEM[q.data.error] : null;
+  // A previous user's mutation can finish after an account switch. Do not
+  // display its pending/error state on the new account's profile either.
+  const activeMutation = m.variables?.ownerId === id && m.variables?.targetAcct === acct &&
+    m.variables?.targetActor === actor;
+  const error = activeMutation && m.data && !m.data.ok
+    ? FOLLOW_PROBLEM[m.data.error]
+    : activeMutation && m.isError ? FOLLOW_PROBLEM.unavailable
+      : q.data?.error && q.data.error !== 'not-found' ? FOLLOW_PROBLEM[q.data.error] : null;
   return {
-    signedIn: !!id, state, canFollow: !!q.data?.canWrite && !!state, busy: m.isPending || q.isLoading,
-    toggle: () => m.mutate(state !== 'following' && state !== 'requested'), error,
+    signedIn: !!id, state, canFollow: !!q.data?.canWrite && !!state, busy: (activeMutation && m.isPending) || q.isLoading,
+    toggle: () => {
+      if (id && acct && actor) m.mutate({
+        ownerId: id, targetAcct: acct, targetActor: actor,
+        on: state !== 'following' && state !== 'requested',
+      });
+    }, error,
   };
 }
 

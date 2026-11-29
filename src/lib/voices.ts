@@ -23,6 +23,48 @@ export const videoVoices: Voice[] = [
   { id: 'pt-transit', name: 'Transit', handle: '@transit@video.canadiancivil.com', network: 'PeerTube', topic: 'Culture', bio: '#Urbanism and public transit, with guest creators.', url: 'https://video.canadiancivil.com/c/transit', category: 'video' },
   { id: 'pt-middy', name: 'Middy’s Essays', handle: '@middys_essays@spectra.video', network: 'PeerTube', topic: 'Culture', bio: 'Video essays on #games.', url: 'https://spectra.video/c/middys_essays', category: 'video' },
   { id: 'pt-puppet', name: 'Operation: Puppet', handle: '@operationpuppet@puppet.zone', network: 'PeerTube', topic: 'Culture', bio: 'Puppet-building livestreams, tutorials and a comedy show.', url: 'https://puppet.zone/c/operationpuppet', category: 'video' },
+  // Federated live streamers from Fedi.Directory's opted-in Owncast listings.
+  // These are public Service actors; stream URLs point to the creator's own host.
+  { id: 'oc-lrnz', name: 'LRNZ — Lorenzo Ceccotti', handle: '@studio@tv.lrnz.it', network: 'Owncast', topic: 'Art & illustration', bio: 'Italian illustrator and comic artist livestreaming his studio practice and graphic work.', url: 'https://tv.lrnz.it/', category: 'video' },
+  { id: 'oc-puppets', name: 'Operation: Puppet — Live', handle: '@live@owncast.pixelsandpuppets.com', network: 'Owncast', topic: 'Puppetry', bio: 'Puppet making, creative work and live conversations from the Pixels and Puppets studio.', url: 'https://owncast.pixelsandpuppets.com/', category: 'video' },
+  { id: 'oc-gravitons', name: 'gravitons', handle: '@strim@stream.gravitons.org', network: 'Owncast', topic: 'Music', bio: 'Experimental electronic music collective livestreaming from Brighton.', url: 'https://stream.gravitons.org/', category: 'video' },
+  { id: 'oc-radiohamish', name: 'Radio Hamish', handle: '@hamishtpb@watch.thepolarbear.co.uk', network: 'Owncast', topic: 'Music & conversation', bio: 'Music, community chats and quizzes from an independent federated livestream.', url: 'https://watch.thepolarbear.co.uk/', category: 'video' },
+  { id: 'oc-samsai', name: 'Samsai', handle: '@stream@cast.samsai.eu', network: 'Owncast', topic: 'Gaming', bio: 'Linux gaming streams on an independent Owncast server.', url: 'https://cast.samsai.eu/', category: 'video' },
+
+];
+
+/**
+ * Human-curated public Pixelfed creator handles (Fedi.Directory's art and
+ * photography listings, checked 2026-11-29). Directory inclusion is an
+ * editorial signal, NOT a follower-count claim. Profiles are resolved
+ * through Atlas's existing WebFinger-verified Fediverse profile reader.
+ * These supplement Pixelfed's public anonymous directory, which covers
+ * only one local server and its current first page.
+ */
+export const curatedVisualVoices: Voice[] = [
+  { id: 'px-weeowl', name: 'The Wee Owl', handle: '@TheWeeOwl@pixelfed.art', network: 'Pixelfed', topic: 'Illustration', bio: 'Colourful sketches, paintings and animal illustrations.', url: 'https://pixelfed.art/TheWeeOwl', category: 'popular' },
+  { id: 'px-chriszielecki', name: 'Chris Zielecki', handle: '@chris.zielecki@pixelfed.social', network: 'Pixelfed', topic: 'Photography', bio: 'Landscape, travel, portrait and wildlife photography.', url: 'https://pixelfed.social/chris.zielecki', category: 'popular' },
+  { id: 'px-philippe', name: 'Philippe Boussion', handle: '@jett1oeil@pixelfed.social', network: 'Pixelfed', topic: 'Photography', bio: 'Atmospheric landscape photographs.', url: 'https://pixelfed.social/jett1oeil', category: 'popular' },
+  { id: 'px-raph', name: 'raph', handle: '@raph@pixelfed.fr', network: 'Pixelfed', topic: 'Photography & video', bio: 'Landscape and cityscape photography and video.', url: 'https://pixelfed.fr/raph', category: 'popular' },
+  { id: 'px-arkadiusz', name: 'Arkadiusz Wieczorek', handle: '@arkadiusz@pixelfed.social', network: 'Pixelfed', topic: 'Photography', bio: 'Portrait and landscape photographer from Poland.', url: 'https://pixelfed.social/arkadiusz', category: 'popular' },
+];
+
+/** Explicit public ActivityPub handles published by Ghost Explore's Social Web
+ * directory (https://explore.ghost.org/social-web, checked 2026-11-29).
+ * These are creator/publisher nominations, NOT fabricated follower rankings.
+ * No scraping, API keys or unverified links are required at runtime. */
+export const ghostVoices: Voice[] = [
+  { id: 'ghost-404media', name: '404 Media', handle: '@feed@www.404media.co', network: 'Ghost', topic: 'Investigative journalism', bio: 'Independent reporting on technology, the internet and digital culture.', url: 'https://www.404media.co/', category: 'writer' },
+  { id: 'ghost-lever', name: 'The Lever', handle: '@news@www.levernews.com', network: 'Ghost', topic: 'Journalism', bio: 'Reader-supported investigative reporting.', url: 'https://www.levernews.com/', category: 'writer' },
+  { id: 'ghost-tangle', name: 'Tangle', handle: '@tangle_news@www.readtangle.com', network: 'Ghost', topic: 'Journalism', bio: 'Independent analysis that presents competing perspectives on the news.', url: 'https://www.readtangle.com/', category: 'writer' },
+  { id: 'ghost-opendemocracy', name: 'openDemocracy', handle: '@openDemocracy@www.opendemocracy.net', network: 'Ghost', topic: 'Journalism', bio: 'Investigative and movement-focused reporting.', url: 'https://www.opendemocracy.net/', category: 'writer' },
+  { id: 'ghost-benwerdmuller', name: 'Ben Werdmuller', handle: '@ben@werd.io', network: 'Ghost', topic: 'Technology', bio: 'Writing about technology, journalism and community.', url: 'https://werd.io/', category: 'writer' },
+  { id: 'ghost-onemanhisblog', name: 'One Man & His Blog', handle: '@adam@onemanandhisblog.com', network: 'Ghost', topic: 'Media', bio: 'Adam Tinworth on digital journalism, audience strategy and creators.', url: 'https://onemanandhisblog.com/', category: 'writer' },
+  { id: 'ghost-elenarossini', name: 'Elena Rossini', handle: '@ele@blog.elenarossini.com', network: 'Ghost', topic: 'Film and writing', bio: 'Filmmaking, photography, essays and the open social web.', url: 'https://blog.elenarossini.com/', category: 'writer' },
+  { id: 'ghost-disconnect', name: 'Disconnect', handle: '@feed@disconnect.blog', network: 'Ghost', topic: 'Technology', bio: 'Technology journalism without the boosterism.', url: 'https://disconnect.blog/', category: 'writer' },
+  { id: 'ghost-dailyrecords', name: 'Daily Records', handle: '@dailyrecords@www.auditorymusings.net', network: 'Ghost', topic: 'Music', bio: 'Independent recommendations and writing about records.', url: 'https://www.auditorymusings.net/', category: 'writer' },
+  { id: 'ghost-cabinet', name: 'Cabinet of Delights', handle: '@index@www.cabinetofdelights.com', network: 'Ghost', topic: 'Arts', bio: 'Human-curated art, creativity and cultural discoveries.', url: 'https://www.cabinetofdelights.com/', category: 'writer' },
+  { id: 'ghost-gonewithwynns', name: 'Gone With The Wynns', handle: '@index@www.gonewiththewynns.com', network: 'Ghost', topic: 'Travel documentary', bio: 'Independent travel filmmaking, storytelling and exploration.', url: 'https://www.gonewiththewynns.com/', category: 'video' },
 ];
 
 /** Podcasts on Castopod that are part of the fediverse themselves; the Castopod Index adds its most popular. */
@@ -30,6 +72,10 @@ export const podcastVoices: Voice[] = [
   { id: 'cp-fedipodcast', name: 'FediPodcast', handle: '@FediPodcast@fedipodcast.castopod.org', network: 'Castopod', topic: 'Technology', bio: 'A podcast about the #fediverse, made with Castopod.', url: 'https://fedipodcast.castopod.org/@FediPodcast', category: 'podcast' },
   { id: 'cp-castopod', name: 'Castopod on Castopod', handle: '@castopod@on.castopod.org', network: 'Castopod', topic: 'Technology', bio: 'News and conversations from the people making Castopod. #podcasting', url: 'https://on.castopod.org/@castopod', category: 'podcast' },
 ];
+
+/** User-local, in-memory follow/request exclusions. Never stored in the
+ * public Voices cache or re-used across Atlas accounts. */
+export const voiceExclusionKey = (userId: string | undefined) => ['voice-local-exclusions', userId] as const;
 
 export const VOICES_PER_PAGE = 6;
 

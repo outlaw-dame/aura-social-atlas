@@ -1,5 +1,10 @@
 import { z } from 'zod';
-import { podcastVoices, videoVoices, voices as writerVoices, type Voice, type VoiceCategory } from './voices';
+import { curatedVisualVoices, ghostVoices, podcastVoices, videoVoices, voices as writerVoices, type Voice, type VoiceCategory } from './voices';
+import {
+  MISSKEY_PROVIDERS, MASTODON_DIRECTORIES,
+  loopsDirectoryVoices, misskeyDirectoryVoices, mastodonDirectoryVoices,
+  PIXELFED_DIRECTORY_HOST, pixelfedDirectoryVoices,
+} from './voice-directory-sources';
 
 /**
  * Voices to know beyond the curated writers:
@@ -20,14 +25,43 @@ const FEDIDB = 'https://api.fedidb.org/v1';
 const CASTOPOD_INDEX = 'https://index.castopod.org/podcastindex.json';
 const INKWELL = 'https://api.inkwell.social';
 
-async function getJson(url: string, maxBytes: number, timeoutMs = 8000): Promise<unknown> {
-  const res = await fetch(url, { headers: { accept: 'application/json', 'user-agent': 'Atlas/1.0 (Voices to know)' }, redirect: 'manual', signal: AbortSignal.timeout(timeoutMs) });
-  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+async function getJson(
+  url: string, maxBytes: number, timeoutMs = 8000,
+  body?: Record<string, unknown>,
+): Promise<unknown> {
+  // Only fixed, source-owned public directory endpoints reach this helper.
+  // Never pass Atlas/Fedizen OAuth credentials or viewer account state.
+  const res = await fetch(url, {
+    method: body ? 'POST' : 'GET',
+    headers: { accept: 'application/json', 'user-agent': 'Atlas/1.0 (Voices to know)',
+      ...(body ? { 'content-type': 'application/json' } : {}) },
+    ...(body ? { body: JSON.stringify(body) } : {}),
+    credentials: 'omit', redirect: 'manual', signal: AbortSignal.timeout(timeoutMs),
+  });
+  if (!res.ok || res.status >= 300) throw new Error(`HTTP ${res.status}`);
+  if (!/^application\/(?:json|[^;\s]+\+json)(?:;|\s|$)/i.test(res.headers.get('content-type') ?? '')) throw new Error('not JSON');
   const len = Number(res.headers.get('content-length') ?? 0);
-  if (len > maxBytes) throw new Error('too large');
-  const text = await res.text();
-  if (text.length > maxBytes) throw new Error('too large');
-  return JSON.parse(text);
+  if (!Number.isFinite(len) || len > maxBytes) throw new Error('too large');
+  if (!res.body) throw new Error('missing body');
+  const reader = res.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      size += value.byteLength;
+      if (size > maxBytes) throw new Error('too large');
+      chunks.push(value);
+    }
+  } catch (err) {
+    await reader.cancel().catch(() => undefined);
+    throw err;
+  } finally { reader.releaseLock(); }
+  const bytes = new Uint8Array(size);
+  let offset = 0;
+  for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.byteLength; }
+  return JSON.parse(new TextDecoder().decode(bytes));
 }
 
 const https = z.string().url().max(2048).refine(u => u.startsWith('https://'));
@@ -124,34 +158,107 @@ async function inkwellWriters(): Promise<Voice[]> {
   return list;
 }
 
-/** Whether every source answered: only then is a list kept for the day (a partial one would hide a source that long). */
-const complete = (s: { fedidb?: boolean; castopodIndex?: boolean; inkwell?: boolean } | undefined) => !!s?.fedidb && !!s.castopodIndex && s.inkwell === true;
+/** Fixed, documented public endpoints. These never receive a Fedizen
+ * token; remote dynamic sources are independent and fail separately.
+ * Daily positive caching, brief negative caching and in-flight dedupe prevent
+ * a directory outage from becoming a repeated slow call per reader. */
+export type VoiceSources = {
+  fedidb: boolean; castopodIndex: boolean; inkwell?: boolean;
+  loops?: boolean; misskey?: boolean; mastodonDirectories?: boolean; pixelfed?: boolean;
+};
+type DiscoveryResult = { voices: Voice[]; sources: Pick<VoiceSources, 'loops' | 'misskey' | 'mastodonDirectories' | 'pixelfed'> };
+let directoriesCache: { at: number; result: DiscoveryResult } | null = null;
+let directoriesFlight: Promise<DiscoveryResult> | null = null;
+async function discoverPublicDirectories(): Promise<DiscoveryResult> {
+  const now = Date.now();
+  if (directoriesCache && now - directoriesCache.at < (
+    directoriesCache.result.sources.loops && directoriesCache.result.sources.misskey &&
+    directoriesCache.result.sources.mastodonDirectories && directoriesCache.result.sources.pixelfed
+      ? DAY : 15 * 60_000
+  )) return directoriesCache.result;
+  directoriesFlight ??= (async () => {
+    const [loops, misskey, mastodon, pixelfed] = await Promise.all([
+      getJson('https://loops.video/api/v1/starter-kits/top-creators', 300_000, 5000)
+        .then(loopsDirectoryVoices).catch(() => null),
+      Promise.all(MISSKEY_PROVIDERS.map(async provider =>
+        getJson(`https://${provider.host}/api/users`, 650_000, 5000,
+          { limit: 40, sort: '+follower', state: 'alive', origin: 'local' })
+          .then(raw => misskeyDirectoryVoices(raw, provider)).catch(() => null))),
+      Promise.all(MASTODON_DIRECTORIES.map(async source =>
+        getJson(`https://${source.host}/api/v1/directory?limit=40&order=active&local=true`, 700_000, 5000)
+          .then(raw => mastodonDirectoryVoices(raw, source)).catch(() => null))),
+      getJson(`https://${PIXELFED_DIRECTORY_HOST}/api/landing/v1/directory`, 500_000, 5000)
+        .then(pixelfedDirectoryVoices).catch(() => null),
+    ]);
+    const result: DiscoveryResult = {
+      voices: [...(loops ?? []), ...misskey.flatMap(m => m ?? []), ...mastodon.flatMap(m => m ?? []), ...(pixelfed ?? [])],
+      sources: {
+        loops: loops !== null,
+        misskey: misskey.every(x => x !== null),
+        mastodonDirectories: mastodon.every(x => x !== null),
+        pixelfed: pixelfed !== null,
+      },
+    };
+    directoriesCache = { at: Date.now(), result };
+    return result;
+  })().finally(() => { directoriesFlight = null; });
+  return directoriesFlight;
+}
 
-/** Every voice, curated first within each category, without duplicates. */
-export async function allVoices(): Promise<{ voices: Voice[]; sources: { fedidb: boolean; castopodIndex: boolean; inkwell?: boolean } }> {
-  // Memory empty (a fresh or woken server): the list kept in Supabase from earlier today (lookup-cache.server.ts).
+let combinedCache: { at: number; value: { voices: Voice[]; sources: VoiceSources } } | null = null;
+/** Only complete multi-source snapshots persist for a full day. A partial
+ * snapshot is cached in process for 15 min, not re-fetched for every user. */
+const complete = (s: VoiceSources | undefined) => !!s?.fedidb && !!s.castopodIndex &&
+  s.inkwell === true && s.loops === true && s.misskey === true &&
+  s.mastodonDirectories === true && s.pixelfed === true;
+
+/** Public directory sources, never user-specific; following is filtered only
+ * in the authenticated reader's React query after complete verification. */
+export async function allVoices(): Promise<{ voices: Voice[]; sources: VoiceSources }> {
+  if (combinedCache && Date.now() - combinedCache.at < (complete(combinedCache.value.sources) ? DAY : 15 * 60_000))
+    return combinedCache.value;
   const { readLookups, writeLookup } = await import('./lookup-cache.server');
-  if (!popularCache && !podcastCache) {
-    const kept = (await readLookups<{ voices: Voice[]; sources: { fedidb: boolean; castopodIndex: boolean; inkwell?: boolean } }>('voices', ['all'])).get('all');
-    // Only a list every source answered for is reused: one kept while a source was down (or from before Inkwell
-    // was one) is read fresh.
-    if (kept && Array.isArray(kept.voices) && complete(kept.sources)) return kept;
+  if (!popularCache && !podcastCache && !inkwellCache) {
+    const kept = (await readLookups<{ voices: Voice[]; sources: VoiceSources }>('voices', ['all-v2'])).get('all-v2');
+    if (kept && Array.isArray(kept.voices) && complete(kept.sources)) {
+      combinedCache = { at: Date.now(), value: kept };
+      return kept;
+    }
   }
   const result = await allVoicesFresh();
-  if (complete(result.sources)) writeLookup('voices', 'all', result, 24 * 3_600_000);
+  combinedCache = { at: Date.now(), value: result };
+  if (complete(result.sources)) writeLookup('voices', 'all-v2', result, DAY);
   return result;
 }
 
-async function allVoicesFresh(): Promise<{ voices: Voice[]; sources: { fedidb: boolean; castopodIndex: boolean; inkwell?: boolean } }> {
-  const [pop, pods, ink] = await Promise.all([popular().catch(() => null), castopodPopular().catch(() => null), inkwellWriters().catch(() => null)]);
+async function allVoicesFresh(): Promise<{ voices: Voice[]; sources: VoiceSources }> {
+  const [pop, pods, ink, dirs] = await Promise.all([
+    popular().catch(() => null), castopodPopular().catch(() => null), inkwellWriters().catch(() => null),
+    discoverPublicDirectories().catch(() => ({
+      voices: [] as Voice[], sources: { loops: false, misskey: false, mastodonDirectories: false, pixelfed: false },
+    })),
+  ]);
   const seen = new Set<string>();
   const out: Voice[] = [];
-  for (const v of [...writerVoices.map(v => ({ ...v, category: 'writer' as const })), ...(ink ?? []), ...podcastVoices, ...videoVoices, ...(pods ?? []), ...(pop ?? [])]) {
+  // Keep each provider's actual original handle. Never collapse creators
+  // merely for having the same display name or linking to the same website.
+  for (const v of [
+    ...writerVoices.map(v => ({ ...v, category: 'writer' as const })),
+    ...ghostVoices, ...curatedVisualVoices,
+    ...(ink ?? []), ...podcastVoices, ...videoVoices,
+    ...dirs.voices, ...(pods ?? []), ...(pop ?? []),
+  ]) {
     const key = v.handle.toLowerCase();
     if (seen.has(key)) continue;
     seen.add(key);
     out.push(v);
   }
-  return { voices: out, sources: { fedidb: !!pop, castopodIndex: !!pods, inkwell: !!ink } };
+  return { voices: out, sources: {
+    fedidb: !!pop, castopodIndex: !!pods, inkwell: !!ink,
+    ...dirs.sources,
+  } };
 }
-export function _clearVoiceCaches() { popularCache = null; podcastCache = null; inkwellCache = null; }
+export function _clearVoiceCaches() {
+  popularCache = null; podcastCache = null; inkwellCache = null;
+  directoriesCache = null; directoriesFlight = null; combinedCache = null;
+}

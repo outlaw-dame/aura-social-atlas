@@ -97,6 +97,9 @@ export const disconnectFedizen = createServerFn({ method: 'POST' }).middleware([
   assertFedizenSessionIntent(data.expectedAtlasUserId, context.userId);
   const { disconnect } = await import('./fedizen.server');
   const { revoked } = await disconnect(context.userId);
+  // Clear the old Fedizen identity's follow exclusions and relay counts as
+  // well as its Home snapshot; the Atlas user may connect another identity.
+  (await import('./fedibuzz-follows.server')).forgetRelayFollows(context.userId);
   (await import('./home-keep.server')).forgetHome(context.userId);
   return { ok: true, revoked };
 });
@@ -226,6 +229,10 @@ export const followFedizenAccount = createServerFn({ method: 'POST' }).middlewar
     const { fedizenSend } = await import('./fedizen.server');
     const r = await fedizenSend(c.token, 'POST', `/api/v1/accounts/${id}/${data.on ? 'follow' : 'unfollow'}`);
     if (r.status < 200 || r.status >= 300) return { ok: false, error: problem(r.status) };
+    // Every successful Follow/Unfollow path must invalidate the per-owner
+    // cached full following list; otherwise Voices can recommend a person
+    // followed from Activity notifications for another ten minutes.
+    (await import('./fedibuzz-follows.server')).forgetRelayFollows(context.userId);
     const rel = r.data as { following?: boolean | null; requested?: boolean | null } | null;
     return { ok: true, state: rel?.following ? 'following' : rel?.requested ? 'requested' : data.on ? 'requested' : 'none' };
   });
@@ -784,13 +791,19 @@ export const getRelayFollows = createServerFn({ method: 'GET' }).middleware([req
  * follow. Relays aren't in it. `complete` is false when the list couldn't all be read.
  */
 export const getFollowedHandles = createServerFn({ method: 'GET' }).middleware([requireSupabaseAuth])
-  .inputValidator(d => me.parse(d))
+  .inputValidator(d => me.extend({ refresh: z.boolean().optional() }).strict().parse(d))
   .handler(async ({ data, context }): Promise<{ handles: string[]; complete: boolean; error?: Problem }> => {
     assertFedizenSessionIntent(data.expectedAtlasUserId, context.userId);
     const { tokenFor } = await import('./fedizen.server');
     const t = await tokenFor(context.userId);
     if (!t) return { handles: [], complete: false, error: 'not-connected' };
-    const [{ following }, { relayFromAcct }] = await Promise.all([import('./fedibuzz-follows.server'), import('./fedibuzz')]);
+    const [{ following, forgetRelayFollows }, { relayFromAcct }] = await Promise.all([
+      import('./fedibuzz-follows.server'), import('./fedibuzz'),
+    ]);
+    // A user's explicit Retry must bypass the ten-minute shared following
+    // cache, which can contain a transient partial (complete:false) read.
+    // Strict owner auth above prevents invalidating another account's cache.
+    if (data.refresh) forgetRelayFollows(context.userId);
     const f = await following(context.userId, t.access_token, t.account_handle);
     return { handles: f.accts.filter(a => !relayFromAcct(a)), complete: f.complete };
   });
