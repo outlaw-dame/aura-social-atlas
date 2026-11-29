@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowUpRight, RefreshCw } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { NetworkBadge } from '@/lib/networks';
@@ -42,7 +42,7 @@ export function notFollowed(voices: Voice[], handles: string[] | undefined, pend
  */
 export function useVoicesToKnow() {
   const [page, setPage] = useState(0);
-  const [followRetry, setFollowRetry] = useState(0);
+  const forceNextFollowRead = useRef(false);
   const [kind, setKind] = useState<VoiceCategory | 'all'>('all');
   // Opens on this device's copy from the last day (kept-public.ts), then asks the server when it's over an hour old.
   const keptAvatars = useMemo(() => (typeof window === 'undefined' ? null : readKeptPublic<Awaited<ReturnType<typeof getVoiceAvatars>>>('voice-avatars', DAY)), []);
@@ -54,9 +54,15 @@ export function useVoicesToKnow() {
   // Signed in with Fedizen: leave out who they already follow there.
   const { user } = useAtlasAuth();
   const followedFn = useServerFn(getFollowedHandles);
-  const { data: followed, isPending: readingFollows } = useQuery({
-    queryKey: ['fedizen-followed-handles', user?.id, followRetry],
-    queryFn: () => followedFn({ data: { expectedAtlasUserId: user!.id, ...(followRetry ? { refresh: true } : {}) } }),
+  const { data: followed, isPending: readingFollows, refetch: refetchFollows } = useQuery({
+    queryKey: ['fedizen-followed-handles', user?.id],
+    queryFn: () => {
+      // Explicit retry bypasses the server's cached incomplete read exactly
+      // ONCE. Normal focus refreshes should reuse the bounded server cache.
+      const refresh = forceNextFollowRead.current;
+      forceNextFollowRead.current = false;
+      return followedFn({ data: { expectedAtlasUserId: user!.id, ...(refresh ? { refresh: true } : {}) } });
+    },
     enabled: !!user, staleTime: 90_000, retry: false, refetchOnWindowFocus: true,
   });
   const { data: locallyExcluded } = useQuery<string[]>({
@@ -92,7 +98,7 @@ export function useVoicesToKnow() {
     kind, setKind, page, pages, next: () => setPage(p => p + 1), open,
     voices: voicesPage(page, list).map(v => ({ ...v, avatar: v.avatar ?? avatars?.[v.id] ?? undefined, inAtlas: !!parseHandle(v.handle) })),
     fedidbDown: !!data && kind === 'popular' && !data.sources.fedidb,
-    followStatus, retryFollows: () => setFollowRetry(n => n + 1),
+    followStatus, retryFollows: () => { forceNextFollowRead.current = true; void refetchFollows(); },
   };
 }
 
