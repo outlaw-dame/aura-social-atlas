@@ -167,6 +167,20 @@ describe('For You identity boundaries', () => {
     const b = post('two', 2, { url, handle: '@alice@fedizen.net' });
     expect(rankForYou({ following: [a, b], tags: [], groups: [] }, NOW)).toHaveLength(2);
   });
+  test('two posts by the SAME author sharing a link stay distinct even if one lacks a provider status ID', () => {
+    const url = 'https://news.example.org/story';
+    const withId = post('one', 1, { url, handle: '@author@fedizen.net' });
+    const withoutId = post('two', 2, { url, statusId: undefined, handle: '@author@fedizen.net' });
+    const out = rankForYou({ following: [withId, withoutId], tags: [], groups: [] }, NOW);
+    expect(out.map(p => p.id)).toEqual(['one', 'two']);
+  });
+  test('exact feed activity IDs with no canonical status still merge reasons', () => {
+    const one = post('same-activity', 1, { statusId: undefined, uri: undefined });
+    const two = { ...one };
+    const result = rankForYou({ following: [one], tags: [{ tag: 'news', posts: [two] }], groups: [] }, NOW);
+    expect(result).toHaveLength(1);
+    expect(result[0].reasons).toEqual([{ kind: 'following' }, { kind: 'tag', tag: 'news' }]);
+  });
   test('one canonical ActivityPub object across two source IDs merges reasons', () => {
     const uri = 'https://lemmy.world/post/4321';
     const a = post('one', 1, { uri, url: 'https://fedizen.net/post/one' });
