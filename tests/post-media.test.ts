@@ -38,4 +38,9 @@ describe("A post's images in the media viewer", () => {
     expect(viewerItems({ image: 'http://plain.example/x.jpg' })).toEqual([]);
     expect(viewerItems({})).toEqual([]);
   });
+
+  test("a preview image uses the description the reader recorded as its own, or none", () => {
+    expect(viewerItems({ image: 'https://files.example/a.jpg', alt: ['A clip', 'A harbour'], imageAltIndex: 1 })[0].alt).toBe('A harbour');
+    expect(viewerItems({ image: 'https://files.example/a.jpg', alt: ['A clip'], imageAltIndex: null })[0].alt).toBeUndefined();
+  });
 });

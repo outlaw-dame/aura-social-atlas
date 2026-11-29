@@ -15,7 +15,7 @@ export type PostMedia = {
 };
 export type ViewerItem = { url: string; preview?: string; w?: number; h?: number; alt?: string };
 
-type HasMedia = { media?: PostMedia[]; image?: string; imageSize?: { w: number; h: number }; alt?: string[]; video?: unknown };
+type HasMedia = { media?: PostMedia[]; image?: string; imageSize?: { w: number; h: number }; alt?: string[]; video?: unknown; /** Which of `alt` describes the preview image (null: none does), when the reader knew. */ imageAltIndex?: number | null };
 
 /** An https address, or one of Atlas's own (a path on this site). */
 const https = (u: unknown): u is string => typeof u === 'string' && (/^https:\/\//i.test(u) || /^\/(?![/\\])/.test(u));
@@ -27,7 +27,10 @@ export function viewerItems(p: HasMedia): ViewerItem[] {
     ...(m.altIndex !== undefined && p.alt?.[m.altIndex]?.trim() ? { alt: p.alt[m.altIndex].trim() } : {}),
   }));
   if (items.length || !https(p.image)) return items;
-  // One preview image: its description is the post's only one, if it has just one and no video to own it.
-  const alt = p.alt?.length === 1 && !p.video ? p.alt[0]?.trim() : undefined;
+  // One preview image: its own description when the reader recorded which it is; otherwise the post's only one, if it
+  // has just one and no video to own it.
+  const alt = (p.imageAltIndex === null ? undefined
+    : p.imageAltIndex !== undefined ? p.alt?.[p.imageAltIndex]
+    : p.alt?.length === 1 && !p.video ? p.alt[0] : undefined)?.trim() || undefined;
   return [{ url: p.image, preview: p.image, ...(p.imageSize ? { w: p.imageSize.w, h: p.imageSize.h } : {}), ...(alt ? { alt } : {}) }];
 }
