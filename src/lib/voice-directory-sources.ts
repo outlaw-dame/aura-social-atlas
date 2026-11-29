@@ -64,8 +64,12 @@ export function loopsDirectoryVoices(raw: unknown): Voice[] {
   const data = obj(raw) && obj(raw.data) ? raw.data : null;
   if (!data || !Array.isArray(data.top_creators)) return [];
   return data.top_creators.slice(0, 20).flatMap((item: unknown): Voice[] => {
-    if (!obj(item) || !username(item.username) || !natural(item.total_kits) ||
-      Number(item.total_kits) < 1) return [];
+    if (!obj(item) || !username(item.username)) return [];
+    // MySQL COUNT(*) can serialize to a decimal string. The provider
+    // counts approved Starter Kit inclusion, never account followers.
+    const kits = typeof item.total_kits === 'string' && /^[0-9]{1,7}$/.test(item.total_kits)
+      ? Number(item.total_kits) : natural(item.total_kits);
+    if (!kits || kits < 1) return [];
     const user = item.username;
     return [{
       id: `loops-${user}`.toLowerCase(),
