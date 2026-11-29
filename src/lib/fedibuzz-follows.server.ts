@@ -15,7 +15,7 @@ const TTL = 10 * 60_000;
 export type RelayFollows = { relays: Relayed[]; complete: boolean };
 /** Everyone the person follows on Fedizen, as full lowercase handles (`ann@mastodon.social`, `bea@fedizen.net`). */
 export type Following = { accts: string[]; complete: boolean };
-const cache = new Map<string, { at: number; value: Following }>();
+const cache = new Map<string, { at: number; account: string; value: Following }>();
 
 /** Forget what was read for this person (after following or unfollowing someone, or a relay). */
 export function forgetRelayFollows(userId: string) { cache.delete(userId); }
@@ -41,9 +41,14 @@ export function fullAcct(acct: string | null | undefined): string | null {
  * and Voices to know). `complete` is false when the list couldn't all be read; what was found is still right.
  */
 export async function following(userId: string, token: string, handle: string | null | undefined): Promise<Following> {
+  // Atlas identity and Fedizen identity are distinct. Connecting another
+  // Fedizen account to the same Atlas user must never reuse the old account's
+  // follow exclusions (even within the ten-minute cache TTL).
+  const account = fullAcct(handle);
+  if (!account) { cache.delete(userId); return { accts: [], complete: false }; }
   const hit = cache.get(userId);
-  if (hit && Date.now() - hit.at < TTL) return hit.value;
-  const id = handle ? await myId(token, handle) : null;
+  if (hit && hit.account === account && Date.now() - hit.at < TTL) return hit.value;
+  const id = await myId(token, handle!);
   if (!id) return { accts: [], complete: false };
   const accts: string[] = [];
   let next: string | undefined, complete = false;
@@ -57,7 +62,7 @@ export async function following(userId: string, token: string, handle: string | 
     next = r.next;
   }
   const value = { accts, complete };
-  cache.set(userId, { at: Date.now(), value });
+  cache.set(userId, { at: Date.now(), account, value });
   if (cache.size > 2000) cache.delete(cache.keys().next().value!);
   return value;
 }
