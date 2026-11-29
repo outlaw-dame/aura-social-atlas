@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 import { activityPubImageUrl, actorToAuthor } from '../src/lib/article-author';
 import { profileFromActor } from '../src/lib/fedi-profile';
+import { fromStatuses } from '../src/lib/fedizen-feed';
 
 /**
  * Format-compatibility fixtures, NOT live-account observations. Valid
@@ -33,6 +34,22 @@ describe('cross-platform ActivityStreams avatar compatibility', () => {
     expect(activityPubImageUrl([{ type: 'Image', url: 'http://127.0.0.1/unsafe.png' },
       { type: 'Image', url: { type: 'Link', href: avatar } }])).toBe(avatar);
   });
+  test('federated API avatars never request private IP, localhost, insecure HTTP or credentialed resources', () => {
+    const bad = [
+      'http://mastodon.social/avatar.png', 'https://127.0.0.1/private.png',
+      'https://localhost/private.png', 'https://alice:secret@mastodon.social/avatar.png',
+      'https://metadata.internal/avatar.png', 'javascript:alert(1)',
+    ];
+    const posts = fromStatuses(bad.map((avatar, i) => ({
+      id: String(i), content: '<p>Test</p>',
+      account: { acct: 'alice@mastodon.social', avatar },
+    })) as never);
+    expect(posts.every(p => p.avatar === undefined)).toBe(true);
+    expect(fromStatuses([{ id: 'ok', account: { acct: 'alice@mastodon.social',
+      avatar: 'https://files.mastodon.social/accounts/alice.png' } }] as never)[0].avatar)
+      .toBe('https://files.mastodon.social/accounts/alice.png');
+  });
+
   test('never derives an avatar from actor ID, handle or unsupported icon value', () => {
     const actor = { id: 'https://example.org/users/alice', type: 'Person',
       preferredUsername: 'alice', icon: { type: 'Image', url: 'javascript:alert(1)' } };
