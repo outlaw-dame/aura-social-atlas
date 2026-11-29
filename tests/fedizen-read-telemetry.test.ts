@@ -36,6 +36,19 @@ describe('process-local privacy-preserving Fedizen upstream telemetry', () => {
     expect(reports).toHaveLength(2);
   });
 
+  test('a quiet, completed Node window produces one report without another incoming request', async () => {
+    const reports: FedizenReadReport[] = [];
+    const t = new FedizenReadMetrics(r => reports.push(r), 25);
+    t.record('/api/v1/blocks', 200, 85);
+    await new Promise(resolve => setTimeout(resolve, 100));
+    expect(reports).toHaveLength(1);
+    expect(reports[0]?.requests).toBe(1);
+    expect(reports[0]?.routes[0]?.p95UpperMs).toBe(100);
+    await new Promise(resolve => setTimeout(resolve, 40));
+    expect(reports).toHaveLength(1); // no recurring idle timer
+    expect(t.flush()).toBeNull();
+  });
+
   test('unredacted or malformed routes collapse to a fixed overflow category', () => {
     const t = new FedizenReadMetrics(() => {});
     for (const path of [
