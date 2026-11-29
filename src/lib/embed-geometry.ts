@@ -5,6 +5,13 @@
 export type Box = { top: number; left: number; width: number; height: number };
 export type Corner = 'br' | 'bl' | 'tr' | 'tl';
 
+/** Active scroll/transition animation may be sampled per frame. A static
+ * playing embed must not do full layout/hit testing 60 times a second. */
+export function embedFramePace(now: number, movingUntil: number, hidden: boolean): 'hidden' | 'active' | 'idle' {
+  return hidden ? 'hidden' : now < movingUntil ? 'active' : 'idle';
+}
+
+
 /**
  * The part of the screen a post's slot may be drawn in: its scrolling box (Framework7's .page-content, or the window)
  * less the padding that box keeps clear for bars drawn over it (the navbar above, the tab bar and mini player below),
