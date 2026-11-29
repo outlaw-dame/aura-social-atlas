@@ -238,15 +238,21 @@ export function useAiRunner() {
    * Runs a job with the device key in use, then (with backup on) this device's other keys in the order added, each
    * with its first listed model. Throws the first key's error; Error('not-ready') when there's no device key in use.
    */
-  const onDevice = useCallback(async <T,>(job: (c: Credential, model: string) => Promise<T>, allowBackup = true): Promise<T> => {
+  const onDevice = useCallback(async <T,>(job: (c: Credential, model: string) => Promise<T>, allowBackup = true, permitted?: () => boolean): Promise<T> => {
+    if (permitted && !permitted()) throw new Error('translation-cancelled');
     if (!ready || active?.where !== 'device' || !active.keyId) throw new Error('not-ready');
     const others = allowBackup && backup ? (deviceList ?? []).filter(k => k.id !== active.keyId && k.models[0]).map(k => ({ id: k.id, model: k.models[0] })) : [];
     const d = await device(), { ProviderError } = await import('@/lib/intelligence/llm');
     let first: unknown = null;
     for (const k of [{ id: active.keyId, model: active.model }, ...others]) {
+      // Each fallback key can trigger a new external request. A revoked
+      // translation authorization cannot be reused after any await.
+      if (permitted && !permitted()) throw new Error('translation-cancelled');
       const c = await d.deviceCredential(id, k.id);
+      if (permitted && !permitted()) throw new Error('translation-cancelled');
       if (!c) continue;
       try { return await job(c, k.model); } catch (e) {
+        if (permitted && !permitted()) throw new Error('translation-cancelled');
         first ??= e;
         if (!(e instanceof ProviderError) || !['rate-limited', 'unavailable', 'bad-key', 'no-access', 'no-credit', 'bad-model', 'no-vision'].includes(e.code)) break;
       }
@@ -317,11 +323,16 @@ export function useAiRunner() {
     /** Which model checks posts against filters (background work: its own model on Atlas's server when chosen). */
     judgeModel: !active ? null : active.where === 'server' && ai?.background ? `server:${ai.background.provider}:${ai.background.model}` : `${active.where}:${active.provider}:${active.model}`,
     /** Translation (lib/translation) with the key in use: on this device or Atlas's server. */
-    translate: async (req: { texts: string[]; target: string; source?: string }): Promise<{ texts: string[]; detected?: string } | { error: string }> => {
+    translate: async (req: { texts: string[]; target: string; source?: string }, permitted?: () => boolean): Promise<{ texts: string[]; detected?: string } | { error: string }> => {
+      if (permitted && !permitted()) return { error: 'unavailable' };
       if (!ready) return { error: 'no-key' };
       if (active?.where === 'device') {
-        try { return await onDevice(async (c, model) => (await tasks()).translateTexts(c, model, req)); } catch (e) { return { error: await problemOf(e) }; }
+        try { return await onDevice(async (c, model) => {
+          if (permitted && !permitted()) throw new Error('translation-cancelled');
+          return (await tasks()).translateTexts(c, model, req);
+        }, true, permitted); } catch (e) { return { error: await problemOf(e) }; }
       }
+      if (permitted && !permitted()) return { error: 'unavailable' };
       return translateServer({ data: { expectedAtlasUserId: id, ...req } }).catch(() => ({ error: 'unavailable' as const }));
     },
   }), [ready, active, deep, onDevice, embedding, ai?.enabled, judgeServer, expandServer, suggestServer, describeServer, altServer, wordingsServer, embedServer, translateServer, id, ai?.embeddingProvider, ai?.background]);
