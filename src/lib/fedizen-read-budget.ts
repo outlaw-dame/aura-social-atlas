@@ -45,13 +45,12 @@ export class FedizenReadBudget {
     run: () => Promise<T>, refused: () => T, allowed: () => boolean,
   ): Promise<T> {
     if (!allowed()) return Promise.resolve(refused());
-    // A saturated queue of ordinary reads must never block a strict
-    // moderation call from using its reserved, currently free slot. Let
-    // immediately-admissible moderation bypass a full waiting queue.
-    const reservedAvailable = priority === 'moderation' &&
-      this.reserved < this.limits.reservedModeration &&
-      (this.accounts.get(account) ?? 0) < this.limits.perAccountModeration;
-    if (this.waiting.length >= this.limits.maxWaiting && !reservedAvailable) return Promise.resolve(refused());
+    // Queue saturation must not strand an idle slot: a new owner may
+    // have available ordinary capacity while 64 waiting tasks belong to
+    // already-saturated owners. Strict moderation may also use reserved
+    // capacity immediately despite an ordinary wait queue being full.
+    const mayStartNow = this.permit({ account, priority }) !== null;
+    if (this.waiting.length >= this.limits.maxWaiting && !mayStartNow) return Promise.resolve(refused());
     return new Promise<T>(resolve => {
       const job: Pending = { account, priority, run, refused,
         resolve: resolve as (v: unknown) => void, allowed };
@@ -69,7 +68,7 @@ export class FedizenReadBudget {
     });
   }
 
-  private permit(job: Pending): 'ordinary' | 'reserved' | null {
+  private permit(job: Pick<Pending, 'account' | 'priority'>): 'ordinary' | 'reserved' | null {
     const held = this.accounts.get(job.account) ?? 0;
     const maxAccount = job.priority === 'moderation' ? this.limits.perAccountModeration : this.limits.perAccountOrdinary;
     if (held >= maxAccount) return null;
