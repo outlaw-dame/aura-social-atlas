@@ -287,7 +287,7 @@ export async function finishConnect(userId: string, code: string, state: string)
   // Remember the issuing app so Disconnect can revoke with it (migration 0005); without the column, save as before.
   let { error: saveError } = await db.from('fedizen_connections').upsert({ ...row, client_id: app.client_id });
   if (saveError?.code === '42703') ({ error: saveError } = await db.from('fedizen_connections').upsert(row));
-  forgetConnection(userId);
+  await forgetConnection(userId);
   if (saveError) throw new Error('Could not save Fedizen connection.');
   return { ok: true as const };
 }
@@ -322,18 +322,17 @@ export async function tokenFor(userId: string) {
 }
 /** This person's connection changed: read it again next time. */
 /** The connection changed (connected, reconnected, disconnected): its token and what was kept for it are read afresh. */
-export function forgetConnection(userId: string) {
+export async function forgetConnection(userId: string): Promise<void> {
   const previous = connections.get(userId);
   connections.delete(userId);
-  // Block and mute lists kept for the old Fedizen account must never be used for a new one.
+  // Synchronously discard all moderation snapshots before any await.
   forgetModeration(userId);
-  // A pending read using the previous grant may finish after disconnect or
-  // reconnect. Expire its owner-scoped cache and read generation once we
-  // obtain that prior token (never store or log the token in this map).
+  // The caller MUST await the prior token's hashed read invalidation.
+  // Otherwise an old GET can return its pre-reconnect data while hashing
+  // is pending, even if the database mutation has already completed.
   if (previous) {
-    void previous.value.then(async conn => {
-      if (conn?.access_token) forgetAccountReads(await accountKey(conn.access_token));
-    }).catch(() => {});
+    const conn = await previous.value.catch(() => null);
+    if (conn?.access_token) forgetAccountReads(await accountKey(conn.access_token));
   }
 }
 
@@ -399,9 +398,9 @@ export async function disconnect(userId: string): Promise<{ revoked: boolean }> 
   const conn = await connectionFor(db, userId).catch(() => null);
   let revoked = false;
   if (conn?.access_token) revoked = await revokeFedizenToken(conn.access_token, await issuingApps(db, userId));
-  forgetConnection(userId);
+  await forgetConnection(userId);
   const { error } = await db.from('fedizen_connections').delete().eq('user_id', userId);
-  forgetConnection(userId); // and again, in case a read landed in between
+  await forgetConnection(userId); // and again, in case a read landed in between
   if (error) throw new Error('Could not disconnect Fedizen account.');
   return { revoked };
 }
