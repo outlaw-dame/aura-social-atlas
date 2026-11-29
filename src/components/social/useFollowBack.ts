@@ -6,6 +6,8 @@ import type { FediPerson } from '@/lib/fedizen-feed';
 import { useAtlasAuth } from './AuthState';
 import { useFollowedAmong } from './useIntelligence';
 import { FOLLOW_PROBLEM } from './useFediProfile';
+import { voiceExclusionKey } from '@/lib/voices';
+import { fullAcct } from '@/lib/fedizen-feed';
 
 type Person = FediPerson & { id?: string };
 
@@ -22,9 +24,17 @@ export function useFollowBack(p: Person) {
   const [state, setState] = useState<'following' | 'requested' | 'none' | null>(null);
   const m = useMutation({
     mutationFn: (on: boolean) => write({ data: { expectedAtlasUserId: user!.id, accountId: p.id!, on } }),
-    onSuccess: r => {
+    onSuccess: (r, on) => {
       if (!r.ok) return;
       setState(r.state);
+      const normalized = fullAcct(p.acct)?.toLowerCase();
+      if (user?.id && normalized) qc.setQueryData<string[]>(voiceExclusionKey(user.id), previous => {
+        const current = previous ?? [];
+        return on && (r.state === 'following' || r.state === 'requested')
+          ? current.includes(normalized) ? current : [...current, normalized]
+          : current.filter(v => v !== normalized);
+      });
+      void qc.invalidateQueries({ queryKey: ['fedizen-followed-handles', user?.id] });
       void qc.invalidateQueries({ queryKey: ['fedizen-home'] });
       void qc.invalidateQueries({ queryKey: ['fedi-follow', user?.id, p.acct] });
     },
