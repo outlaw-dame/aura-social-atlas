@@ -72,7 +72,9 @@ export class FedizenReadMetrics {
     // flush remains the fallback. Exactly one unref'ed timer per window.
     if (typeof process === 'undefined' || !process.versions?.node || this.timer) return;
     this.timer = setTimeout(() => this.flush(), this.windowMs);
-    this.timer.unref?.();
+    // In DOM typings setTimeout returns a number; on Node it is a Timeout
+    // with unref(). Avoid requiring Node types in the shared TypeScript build.
+    (this.timer as unknown as { unref?: () => void }).unref?.();
   }
 
   /** One call for each real outbound fetch, including failures and 429s. */
