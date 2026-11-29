@@ -93,6 +93,32 @@ export function noteRateLimited(account: string, retryAfter: string | null | und
 
 type Cached = { at: number; value: unknown };
 const statuses = new Map<string, Cached>();
+/**
+ * An outgoing authenticated GET can begin before an owner's mutation and
+ * finish afterward. Deleting caches alone is insufficient: that late GET
+ * can recreate a pre-mutation status cache entry and return stale state.
+ *
+ * Each owner gets a unique, opaque in-memory generation object. A write
+ * replaces the generation; a late read must not publish or cache its result.
+ * The map is bounded; eviction also fences any older in-flight witnesses,
+ * rather than allowing the old generation to become valid again.
+ */
+const READ_EPOCH_MAX = ACCOUNT_LIMIT;
+const readEpochs = new Map<string, object>();
+function newReadEpoch(account: string): object {
+  const epoch = {};
+  readEpochs.delete(account);
+  readEpochs.set(account, epoch);
+  while (readEpochs.size > READ_EPOCH_MAX) readEpochs.delete(readEpochs.keys().next().value!);
+  return epoch;
+}
+export function accountReadEpoch(account: string): object {
+  return readEpochs.get(account) ?? newReadEpoch(account);
+}
+export function isCurrentReadEpoch(account: string, epoch: object): boolean {
+  return readEpochs.get(account) === epoch;
+}
+
 const cacheKey = (account: string, path: string) => `${account} ${path}`;
 
 /** A post this account read within the last 30 s, if any. */
@@ -111,6 +137,9 @@ export function keepStatus(account: string, path: string, value: unknown, now: n
 
 /** This account changed something on Fedizen: what it read before may no longer be true. */
 export function forgetAccountReads(account: string): void {
+  // Fence in-flight reads BEFORE clearing previous answers. The completing
+  // fetch's caller will fail closed instead of resurrecting old responses.
+  newReadEpoch(account);
   const prefix = `${account} `;
   for (const key of statuses.keys()) if (key.startsWith(prefix)) statuses.delete(key);
   // And its micro-cached reads (fedizen-microcache.ts), so its own like, reply or block shows on the next read.
@@ -119,6 +148,6 @@ export function forgetAccountReads(account: string): void {
 
 /** Test seam. */
 export function resetRateLimitState(): void {
-  waitUntil.clear(); statuses.clear(); recent.length = 0; sharedUntil = 0;
+  waitUntil.clear(); statuses.clear(); readEpochs.clear(); recent.length = 0; sharedUntil = 0;
   _resetMicrocache();
 }
