@@ -5,6 +5,7 @@ import { Button } from '@/components/ui/button';
 import { openFediProfile, type FediProfileTarget } from '@/lib/fedi-profile';
 import { useFediProfile } from './useFediProfile';
 import { Follow } from './FediProfileDialog';
+import { avatarUsable, noteFailedAvatar } from '@/lib/avatar-health';
 
 const n = (v?: number) => (v == null ? null : new Intl.NumberFormat(undefined, { notation: 'compact' }).format(v));
 
@@ -28,7 +29,8 @@ export function ProfileHoverCard({ target, children }: { target: FediProfileTarg
 function Card({ target }: { target: FediProfileTarget }) {
   const q = useFediProfile(target);
   const p = q.data?.profile;
-  const [broken, setBroken] = useState(false);
+  const [, refresh] = useState(0);
+  const avatar = avatarUsable(p?.avatar) ? p?.avatar : undefined;
   if (!p) return <div className="p-4 text-sm">
     <p className="font-semibold">{target.name ?? target.acct}</p>
     <p className="mt-1 text-xs text-muted-foreground">{q.isLoading ? 'Loading their profile…' : 'This profile couldn’t be loaded.'}</p>
@@ -37,8 +39,8 @@ function Card({ target }: { target: FediProfileTarget }) {
     <div className="h-20 w-full bg-muted bg-cover bg-center" style={p.header ? { backgroundImage: `url("${p.header.replace(/"/g, '%22')}")` } : undefined} aria-hidden="true" />
     <div className="px-4 pb-4">
       <div className="-mt-7 flex items-end justify-between gap-2">
-        {p.avatar && !broken
-          ? <img src={p.avatar} alt="" width={56} height={56} referrerPolicy="no-referrer" onError={() => setBroken(true)} className="size-14 atlas-avatar object-cover ring-4 ring-popover" />
+        {avatar
+          ? <img src={avatar} alt="" width={56} height={56} referrerPolicy="no-referrer" onError={() => { noteFailedAvatar(avatar); refresh(n => n + 1); }} className="size-14 atlas-avatar object-cover ring-4 ring-popover" />
           : <span aria-hidden="true" className="atlas-avatar flex size-14 items-center justify-center bg-muted font-serif text-xl ring-4 ring-popover">{p.name.charAt(0)}</span>}
         <Follow p={p} />
       </div>
