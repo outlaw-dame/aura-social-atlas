@@ -54,7 +54,7 @@ describe('Voices to know leaves out who you already follow', () => {
     const fns = readFileSync('src/lib/fedizen.functions.ts', 'utf8');
     expect(fns).toMatch(/handles: f\.accts\.filter\(a => !relayFromAcct\(a\)\)/);
     expect(readFileSync('src/lib/fedi-profile.functions.ts', 'utf8')).toMatch(/forgetRelayFollows\(context\.userId\)/);
-    expect(readFileSync('src/components/social/useFediProfile.ts', 'utf8')).toMatch(/invalidateQueries\(\{ queryKey: \['fedizen-followed-handles', id\] \}\)/);
+    expect(readFileSync('src/components/social/useFediProfile.ts', 'utf8')).toMatch(/invalidateQueries\(\{ queryKey: \['fedizen-followed-handles', ownerId\] \}\)/);
   });
 });
 
