@@ -330,7 +330,7 @@ export function useAiRunner() {
         try { return await onDevice(async (c, model) => {
           const worker = await tasks();
           if (permitted && !permitted()) throw new Error('translation-cancelled');
-          return worker.translateTexts(c, model, req);
+          return worker.translateTexts(c, model, req, permitted);
         }, true, permitted); } catch (e) { return { error: await problemOf(e) }; }
       }
       if (permitted && !permitted()) return { error: 'unavailable' };
