@@ -4,7 +4,7 @@
  *   browser ──PushManager.subscribe(Atlas VAPID)──▶ Atlas stores the device (atlas_push_devices)
  *   Atlas ──POST /api/v1/push/subscription {endpoint: Atlas relay URL, keys: relay keys}──▶ Fedizen
  *   Fedizen ──Web Push (RFC 8291, its VAPID)──▶ /api/push/relay/<id>  — checked, decrypted, token dropped
- *   Atlas ──Web Push (RFC 8291, Atlas VAPID): {title, body, kind}──▶ each of the person's browsers
+ *   Atlas ──Web Push (RFC 8291, Atlas VAPID): Declarative Web Push + {title, body, kind}──▶ each of the person's browsers
  *
  * Mastodon allows one push subscription per access token, and Atlas holds one token per person, so there is one relay
  * per person and it fans out to all their devices. Needs three Worker secrets: ATLAS_VAPID_PUBLIC_KEY and
@@ -187,6 +187,35 @@ export function safeNotice(payload: unknown): { title: string; body: string; kin
   return { title: title || 'Fedizen', body, kind: KINDS[typeof p.notification_type === 'string' ? p.notification_type : ''] ?? 'other' };
 }
 
+/** Push services take at most 4096 bytes of encrypted payload (RFC 8291 adds 86 + padding); keep well under. */
+const MESSAGE_MAX_BYTES = 3000;
+
+/**
+ * What Atlas sends a browser: a Declarative Web Push message (Push API; Safari on iOS and iPadOS 18.4+, macOS 15.5+),
+ * which the browser can show by itself even when the service worker can't run, with the older {title, body, kind}
+ * beside it for service workers installed before this format (public/sw.js reads both). `mutable` asks for the
+ * service worker's push event anyway, so it can replace the notification (one per kind) and count the icon badge.
+ * Tapping it opens Activity in the app.
+ */
+export function pushMessage(notice: { title: string; body: string; kind: string }, origin: string): Uint8Array {
+  // Absolute where the public origin is known (it is whenever Fedizen's VAPID check passed); otherwise the browser
+  // resolves the path against the subscription's scope.
+  const base = /^https:\/\/[^/]+$/.test(origin) ? origin : '';
+  const build = (body: string) => enc.encode(JSON.stringify({
+    web_push: 8030,
+    mutable: true,
+    notification: {
+      title: notice.title, body, navigate: `${base}/app?open=activity`, tag: `atlas-${notice.kind}`,
+      renotify: notice.kind === 'mention', silent: false, icon: `${base}/icon-192.png`, data: { kind: notice.kind },
+    },
+    title: notice.title, body, kind: notice.kind,
+  }));
+  let body = notice.body, out = build(body);
+  // The text is sent twice; text in many-byte scripts or emoji can still run long, so the body gives way.
+  while (out.length > MESSAGE_MAX_BYTES && body) { body = [...body].slice(0, Math.floor([...body].length * 0.75)).join(''); out = build(body); }
+  return out;
+}
+
 /**
  * A push from Fedizen to the relay. Answers 201 when handled (even when no device took it), 404 for an unknown relay,
  * 401 when the VAPID signature isn't Fedizen's, 400 for a message that doesn't decrypt.
@@ -212,7 +241,7 @@ export async function relay(relayId: string, request: Request): Promise<Response
   } catch { return new Response(null, { status: 400 }); }
   if (!notice) return new Response(null, { status: 201 });
   const { data: devices } = await db.from('atlas_push_devices').select('id, endpoint, p256dh, auth').eq('user_id', row.user_id).limit(20);
-  const message = enc.encode(JSON.stringify(notice));
+  const message = pushMessage(notice, new URL(request.url).origin);
   await Promise.all((devices ?? []).map(async d => {
     if (!pushEndpointAllowed(d.endpoint)) return;
     try {

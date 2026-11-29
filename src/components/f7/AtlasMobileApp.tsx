@@ -21,7 +21,7 @@ import { CollectionPopup } from './Collections';
 import { AccentPicker } from '@/components/social/AccentPicker';
 import { AvatarShapePicker } from '@/components/social/AvatarShapePicker';
 import { useAvatarShape } from '@/lib/avatar-shape';
-import { currentAppearance } from '@/lib/theme-mode';
+import { currentAppearance, syncThemeColor } from '@/lib/theme-mode';
 import { accentHex, useAccent } from '@/lib/accent';
 import { FediProfilePopup } from './FediProfile';
 import { MiniPlayer } from './MiniPlayer';
@@ -30,7 +30,9 @@ import { GroupPopup, MobileGroups } from './Groups';
 import { OPEN_GROUP_EVENT, groupStub, type Group, type GroupTarget } from '@/lib/groups';
 import { OPEN_COLLECTION_EVENT, type Collection } from '@/lib/collections';
 import { MobileRecentArticles, MobileActivity, MessagesPopup, FollowRequestsPage } from './FedizenMobile';
-import { badgeText, useUnreadActivity } from '@/components/social/useNotificationGroups';
+import { badgeText, useUnreadActivityState } from '@/components/social/useNotificationGroups';
+import { useAppBadge } from '@/components/social/useAppBadge';
+import { APP_OPEN, appOpenTarget, withoutOpen } from '@/lib/app-links';
 import { MobileFeeds } from './MobileFeeds';
 import { FollowedTagsPage, TagFeedPage } from './TagFeed';
 import { bindStack, popToRoot, postPageUrl, pushPage, showTab, tagPageUrl } from './navigation';
@@ -156,6 +158,15 @@ export default function AtlasMobileApp() {
   // Boost → Quote on any post opens the composer (ComposeSheet attaches the post).
   const composeIntent = useComposeIntent();
   useEffect(() => { if (composeIntent) setComposeOpen(true); }, [composeIntent]);
+  // A manifest shortcut or a notification opens the app at a place (/app?open=…, src/lib/app-links.ts), once.
+  useEffect(() => {
+    const open = appOpenTarget(window.location.search);
+    if (!open) return;
+    window.history.replaceState(window.history.state, '', withoutOpen(window.location.href));
+    if (open === 'compose') { setComposeOpen(true); return; }
+    const tab = APP_OPEN[open].tab;
+    f7ready(() => { try { showTab(tab); } catch { /* not ready */ } });
+  }, []);
   const [editProfileOpen, setEditProfileOpen] = useState(false);
   const [collectionOpen, setCollectionOpen] = useState<{ collection?: Collection; id?: string; link?: string } | null>(null);
   const [groupOpen, setGroupOpen] = useState<Group | null>(null);
@@ -214,12 +225,19 @@ export default function AtlasMobileApp() {
   const [feedsShown, setFeedsShown] = useState(false);
   const [activityShown, setActivityShown] = useState(false);
   // Unread notifications, on the Activity tab as Bluesky and Mastodon's apps badge it (Fedizen's notifications marker).
-  const unread = badgeText(useUnreadActivity());
+  const unreadState = useUnreadActivityState();
+  const unread = badgeText(unreadState.count);
+  // The same count on the app icon (Home Screen and Mac web apps, installed Chromium apps).
+  useAppBadge(unreadState);
 
   // Dim and Dark are both Framework7's dark mode; Dim only swaps the palette (data-theme="dim", styles.css). Framework7
   // starts from the class THEME_BOOT_SCRIPT put on <html> (no darkMode prop) and follows later changes here; the live
   // value is read, not this render's, which is 'light' while hydrating.
   useEffect(() => { f7ready(() => f7.setDarkMode(currentAppearance() !== 'light')); }, [appearance]);
+  // theme-color follows the app's page colour (Framework7's, once its styles and data-nav are on), and the site's again
+  // when the app goes.
+  useEffect(() => { const r = window.requestAnimationFrame(syncThemeColor); return () => window.cancelAnimationFrame(r); }, [appearance]);
+  useEffect(() => () => { window.requestAnimationFrame(syncThemeColor); }, []);
   // Hide the floating buttons while the feed scrolls, bring them back when it settles.
   useEffect(() => {
     let t: number | undefined;
