@@ -1,0 +1,85 @@
+import { describe, expect, test } from 'bun:test';
+import { FedizenReadBudget } from '../src/lib/fedizen-read-budget';
+
+const deferred = <T>() => {
+  let resolve!: (v: T) => void;
+  const promise = new Promise<T>(r => { resolve = r; });
+  return { promise, resolve };
+};
+const limits = { ordinary: 2, reservedModeration: 1, perAccountOrdinary: 1,
+  perAccountModeration: 2, maxWaiting: 3, ordinaryWaitMs: 250, moderationWaitMs: 250 };
+
+describe('Fedizen REST admission control (no real upstream requests)', () => {
+  test('reserves moderation capacity while ordinary reads saturate the budget', async () => {
+    const gate = new FedizenReadBudget(limits);
+    const a = deferred<string>(), b = deferred<string>(), m = deferred<string>();
+    let calls = 0;
+    const x = gate.schedule('account-1', 'ordinary', async () => { calls++; return a.promise; }, () => 'unavailable', () => true);
+    const y = gate.schedule('account-2', 'ordinary', async () => { calls++; return b.promise; }, () => 'unavailable', () => true);
+    const z = gate.schedule('account-1', 'moderation', async () => { calls++; return m.promise; }, () => 'unavailable', () => true);
+    expect(gate.snapshot).toEqual({ ordinary: 2, moderation: 1, waiting: 0, accounts: 2 });
+    await Promise.resolve();
+    expect(calls).toBe(3);
+    m.resolve('complete-blocks');
+    a.resolve('feed');
+    b.resolve('notifications');
+    expect(await Promise.all([x, y, z])).toEqual(['feed', 'notifications', 'complete-blocks']);
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(gate.snapshot).toEqual({ ordinary: 0, moderation: 0, waiting: 0, accounts: 0 });
+  });
+
+  test('does not let one busy owner starve other accounts; queue size is bounded', async () => {
+    const gate = new FedizenReadBudget(limits);
+    const first = deferred<string>();
+    const a = gate.schedule('a', 'ordinary', () => first.promise, () => 'refused', () => true);
+    const b = gate.schedule('a', 'ordinary', async () => 'second', () => 'refused', () => true);
+    const c = gate.schedule('b', 'ordinary', async () => 'different-owner', () => 'refused', () => true);
+    expect(gate.snapshot.ordinary).toBe(2);
+    expect(gate.snapshot.waiting).toBe(1);
+    expect(await c).toBe('different-owner');
+    first.resolve('first');
+    expect(await a).toBe('first');
+    expect(await b).toBe('second');
+  });
+
+  test('an upstream 429 observed while queued prevents any subsequent send', async () => {
+    const gate = new FedizenReadBudget({ ...limits, ordinary: 1 });
+    const hold = deferred<string>();
+    const a = gate.schedule('a', 'ordinary', () => hold.promise, () => 'refused', () => true);
+    let permitted = true, sent = 0;
+    const b = gate.schedule('a', 'ordinary', async () => { sent++; return 'unsafe'; },
+      () => 'rate-limited', () => permitted);
+    permitted = false; // another route returned 429 and established Retry-After
+    hold.resolve('done');
+    expect(await a).toBe('done');
+    expect(await b).toBe('rate-limited');
+    expect(sent).toBe(0);
+  });
+
+  test('queue saturation and timeout refuse promptly, never wait indefinitely or send beyond budget', async () => {
+    const gate = new FedizenReadBudget({ ...limits, ordinary: 1, maxWaiting: 1,
+      ordinaryWaitMs: 10 });
+    const hold = deferred<string>();
+    const active = gate.schedule('a', 'ordinary', () => hold.promise, () => 'refused', () => true);
+    let sent = 0;
+    const waiting = gate.schedule('a', 'ordinary', async () => { sent++; return 'unsafe'; },
+      () => 'overloaded', () => true);
+    const excessive = gate.schedule('a', 'ordinary', async () => { sent++; return 'unsafe2'; },
+      () => 'overloaded', () => true);
+    expect(await excessive).toBe('overloaded');
+    expect(await waiting).toBe('overloaded');
+    expect(sent).toBe(0);
+    hold.resolve('done');
+    expect(await active).toBe('done');
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(gate.snapshot.waiting).toBe(0);
+  });
+
+  test('exceptions free slots and do not poison subsequent admissions', async () => {
+    const gate = new FedizenReadBudget(limits);
+    expect(await gate.schedule('a', 'ordinary', async () => { throw new Error('network down'); },
+      () => 'unavailable', () => true)).toBe('unavailable');
+    expect(await gate.schedule('a', 'ordinary', async () => 'recovered',
+      () => 'unavailable', () => true)).toBe('recovered');
+  });
+});
