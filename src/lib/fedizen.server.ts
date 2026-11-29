@@ -788,7 +788,10 @@ export async function fedizenGet(token: string, path: string, opts: { requireCom
   // Reads must not create an unbounded collection of sleeping request
   // handlers during Retry-After; clients can try later. Writes retain
   // their separate bounded hold policy below.
-  if (waitLeft(account) > 0) return { status: 429, data: [], failure: 'refused' };
+  if (waitLeft(account) > 0) {
+    fedizenReadMetrics.recordRefusal('cooldown');
+    return { status: 429, data: [], failure: 'refused' };
+  }
   const isStatus = STATUS_PATH.test(path);
   if (isStatus) {
     const hit = cachedStatus(account, path);
@@ -796,14 +799,24 @@ export async function fedizenGet(token: string, path: string, opts: { requireCom
   }
 
   // The same read by this account moments ago, or one already on its way, is shared (fedizen-microcache.ts).
+  let admittedRefusalRecorded = false;
   const answer = await microcached(account, `${opts.requireCompleteModeration ? 'strict ' : ''}${path}`, reuseFor(path), () =>
     fedizenReadBudget.schedule(
       account,
       opts.requireCompleteModeration && (path.startsWith('/api/v1/blocks?') || path.startsWith('/api/v1/mutes?')) ? 'moderation' : 'ordinary',
       () => sendRead(token, path, account, read, isStatus, opts),
-      () => waitLeft(account) > 0
-        ? { status: 429, data: [], failure: 'refused' as const }
-        : { status: 503, data: [], failure: 'unreachable' as const },
+      () => {
+        // Distinguish provider-side 429s from Atlas rejecting a request
+        // locally. An improved upstream 429 graph alone can hide overload.
+        const kind = waitLeft(account) > 0 ? 'cooldown' as const
+          : !isCurrentReadEpoch(account, callerEpoch) ? 'stale' as const
+          : 'capacity' as const;
+        fedizenReadMetrics.recordRefusal(kind);
+        admittedRefusalRecorded = true;
+        return kind === 'cooldown'
+          ? { status: 429, data: [], failure: 'refused' as const }
+          : { status: 503, data: [], failure: 'unreachable' as const };
+      },
       // Recheck after waiting: a 429 from another in-flight route must
       // prohibit a NEW outbound request, not start another rate-limit burst.
       // Reject a queued read after a like, block, GraphQL write or account
@@ -813,8 +826,13 @@ export async function fedizenGet(token: string, path: string, opts: { requireCom
     ));
   // A write can complete after this GET started but before its result is
   // returned to the caller. Do not reveal or render that old owner state.
-  return isCurrentReadEpoch(account, callerEpoch) ? answer
-    : { status: 503, data: [], failure: 'unreachable' };
+  if (!isCurrentReadEpoch(account, callerEpoch)) {
+    // A completed outbound read may itself become obsolete after the write.
+    // A denied queued request is already counted above; do not count twice.
+    if (!admittedRefusalRecorded) fedizenReadMetrics.recordRefusal('stale');
+    return { status: 503, data: [], failure: 'unreachable' };
+  }
+  return answer;
 }
 
 /** Reads that take this long are logged (route and time only), to tell a slow Fedizen from a slow Atlas. */
