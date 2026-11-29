@@ -185,16 +185,27 @@ const flights = new Map<string, Promise<string | null>>();
 const waiters: (() => void)[] = [];
 let active = 0;
 
-/** Bounded global concurrency even when several users request recommendations. */
-async function limited<T>(fn: () => Promise<T>): Promise<T | undefined> {
+/**
+ * A released permit belongs to the oldest queued request immediately,
+ * not after that request resumes on the next microtask. Decrementing
+ * active before waking it lets an arriving request steal the same slot,
+ * briefly exceeding MAX_PARALLEL during directory refresh bursts.
+ *
+ * The permit is passed directly to the waiter; only an empty wait queue
+ * releases it to new callers. This also keeps the waiting bound exact.
+ */
+export async function limitedVoiceActivity<T>(fn: () => Promise<T>): Promise<T | undefined> {
   if (active >= MAX_PARALLEL) {
     if (waiters.length >= MAX_WAITING) return undefined;
     await new Promise<void>(resolve => waiters.push(resolve));
+    // The prior owner transferred its permit to this waiter.
+  } else {
+    active++;
   }
-  active++;
   try { return await fn(); } finally {
-    active--;
-    waiters.shift()?.();
+    const next = waiters.shift();
+    if (next) next();
+    else active--;
   }
 }
 async function cachedActivity(handle: string, network: string): Promise<string | null> {
@@ -206,7 +217,7 @@ async function cachedActivity(handle: string, network: string): Promise<string |
   const flight = flights.get(handle);
   if (flight) return flight;
   const preferActivityPub = ['Ghost', 'Owncast', 'Loops', 'PeerTube', 'Castopod'].includes(network);
-  const task = limited(() => checkVoiceActivity(handle, fetch, dohLookup, Date.now(), preferActivityPub)).then(date => {
+  const task = limitedVoiceActivity(() => checkVoiceActivity(handle, fetch, dohLookup, Date.now(), preferActivityPub)).then(date => {
     // Queue overload is unknown, not a negative result to cache for 10min.
     if (date === undefined) return null;
     if (cache.size >= MAX_ACTIVE) cache.delete(cache.keys().next().value!);
