@@ -8,7 +8,7 @@ import { getVoiceAvatars, getVoices } from '@/lib/voices.functions';
 import { getFollowedHandles } from '@/lib/fedizen.functions';
 import { useServerFn } from '@tanstack/react-start';
 import { useAtlasAuth } from './AuthState';
-import { categoryOf, podcastVoices, VOICE_CATEGORIES, videoVoices, voices as writers, voicesPage, VOICES_PER_PAGE, type Voice, type VoiceCategory } from '@/lib/voices';
+import { categoryOf, podcastVoices, VOICE_CATEGORIES, videoVoices, voices as writers, voicesPage, VOICES_PER_PAGE, voiceExclusionKey, type Voice, type VoiceCategory } from '@/lib/voices';
 import { parseHandle } from '@/lib/article-author';
 import { openFediProfile } from '@/lib/fedi-profile';
 import { readKeptPublic, writeKeptPublic } from '@/lib/kept-public';
@@ -17,18 +17,23 @@ const DAY = 24 * 3_600_000;
 
 export const compactCount = (n?: number) => (n == null ? null : new Intl.NumberFormat(undefined, { notation: 'compact' }).format(n));
 export const VOICE_BLURB: Record<VoiceCategory | 'all', string> = {
-  all: 'Writers, podcasters, video channels and the fediverse’s most-followed accounts',
-  popular: 'The most-followed accounts across the fediverse, from FediDB',
-  writer: 'Writers across Mastodon, Micro.blog, Write.as and Inkwell',
-  podcast: 'Podcasts on Castopod, including the Castopod Index’s most popular',
-  video: 'Video channels on PeerTube',
+  all: 'Public writers, journalists, artists, musicians, streamers and video creators across the fediverse',
+  popular: 'Directory-listed public creators, including Mastodon, Misskey, Sharkey, Catodon and FediDB',
+  writer: 'Writers and journalists from Ghost, Micro.blog, WriteFreely, Mastodon and other publishers',
+  podcast: 'Podcasters from Castopod and the open podcast ecosystem',
+  video: 'PeerTube channels, Loops creators, filmmakers and public video publishers',
 };
 
 /** Voices whose handle isn't among those the person follows (full, lowercase handles from Fedizen). */
-export function notFollowed(voices: Voice[], handles: string[] | undefined): Voice[] {
-  if (!handles?.length) return voices;
-  const followed = new Set(handles);
-  return voices.filter(v => { const h = parseHandle(v.handle); return !h || !followed.has(h.toLowerCase()); });
+export function notFollowed(voices: Voice[], handles: string[] | undefined, pending: readonly string[] = []): Voice[] {
+  if (!handles) return voices; // Only the signed-out public view is unscreened.
+  const excluded = new Set([...handles, ...pending].map(h => parseHandle(h)?.toLowerCase()).filter((h): h is string => !!h));
+  // An unparseable website/blog path cannot reliably be checked against a
+  // Fedizen follow and shouldn't masquerade as a new followable creator.
+  return voices.filter(v => {
+    const account = parseHandle(v.handle);
+    return !!account && !excluded.has(account.toLowerCase());
+  });
 }
 
 /**
@@ -48,12 +53,26 @@ export function useVoicesToKnow() {
   // Signed in with Fedizen: leave out who they already follow there.
   const { user } = useAtlasAuth();
   const followedFn = useServerFn(getFollowedHandles);
-  const { data: followed } = useQuery({
+  const { data: followed, isPending: readingFollows, refetch: retryFollows } = useQuery({
     queryKey: ['fedizen-followed-handles', user?.id],
     queryFn: () => followedFn({ data: { expectedAtlasUserId: user!.id } }),
-    enabled: !!user, staleTime: 10 * 60_000, retry: false,
+    enabled: !!user, staleTime: 90_000, retry: false, refetchOnWindowFocus: true,
   });
-  const all: Voice[] = useMemo(() => notFollowed(data?.voices ?? [...writers, ...podcastVoices, ...videoVoices], followed?.handles), [data?.voices, followed?.handles]);
+  const { data: locallyExcluded } = useQuery<string[]>({
+    queryKey: voiceExclusionKey(user?.id),
+    queryFn: async () => [], enabled: false, initialData: [],
+  });
+  const followStatus = !user ? 'public' as const : readingFollows ? 'checking' as const :
+    !followed?.complete || !!followed.error ? 'unavailable' as const : 'verified' as const;
+  // Never show a signed-in reader an unscreened recommendation while the
+  // COMPLETE following list is missing, refused or still being verified.
+  // Successive follow/request events exclude the account immediately even
+  // before the upstream list refreshes. The rest of the page fills in.
+  const all: Voice[] = useMemo(() => followStatus === 'public'
+    ? data?.voices ?? [...writers, ...podcastVoices, ...videoVoices]
+    : followStatus === 'verified'
+      ? notFollowed(data?.voices ?? [...writers, ...podcastVoices, ...videoVoices], followed?.handles ?? [], locallyExcluded)
+      : [], [data?.voices, followStatus, followed?.handles, locallyExcluded]);
   const list = useMemo(() => {
     if (kind !== 'all') return all.filter(v => categoryOf(v) === kind);
     const by = (['popular', 'writer', 'podcast', 'video'] as const).map(k => all.filter(v => categoryOf(v) === k));
@@ -72,12 +91,13 @@ export function useVoicesToKnow() {
     kind, setKind, page, pages, next: () => setPage(p => p + 1), open,
     voices: voicesPage(page, list).map(v => ({ ...v, avatar: v.avatar ?? avatars?.[v.id] ?? undefined, inAtlas: !!parseHandle(v.handle) })),
     fedidbDown: !!data && kind === 'popular' && !data.sources.fedidb,
+    followStatus, retryFollows: () => { void retryFollows(); },
   };
 }
 
 /** Rotating list of real open-web voices, six at a time; filter by kind. Each opens its profile in Atlas. */
 export function VoicesToKnow() {
-  const { kind, setKind, page, pages, next: nextPage, open, voices, fedidbDown } = useVoicesToKnow();
+  const { kind, setKind, page, pages, next: nextPage, open, voices, fedidbDown, followStatus, retryFollows } = useVoicesToKnow();
   return <div>
     <div role="tablist" aria-label="Kinds of voices" className="mb-3 flex flex-wrap gap-1.5">
       {VOICE_CATEGORIES.map(c => <button key={c.id} type="button" role="tab" aria-selected={kind === c.id} onClick={() => setKind(c.id)}
@@ -87,6 +107,8 @@ export function VoicesToKnow() {
       <p className="text-[11px] text-muted-foreground">{VOICE_BLURB[kind]}</p>
       <Button variant="ghost" size="sm" className="h-7 shrink-0 gap-1 rounded-full px-2 text-[11px]" onClick={nextPage} aria-label="Show more voices"><RefreshCw className="size-3" />{(page % pages) + 1}/{pages}</Button>
     </div>
+    {followStatus === 'checking' && <p className="text-xs text-muted-foreground">Checking your Fedizen following list before suggesting new creators…</p>}
+    {followStatus === 'unavailable' && <p className="text-xs text-muted-foreground">Your complete Fedizen following list is unavailable, so Atlas has paused personalized suggestions rather than recommending accounts you already follow. <button type="button" onClick={retryFollows} className="underline">Retry</button></p>}
     <ul className="space-y-5">{voices.map(v => {
       const avatar = v.avatar;
       return <li key={v.id} className="border-b border-border pb-5 animate-in fade-in duration-500">
