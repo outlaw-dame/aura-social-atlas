@@ -101,6 +101,39 @@ describe('public origin verification and hostile data rejection', () => {
     expect(await checkVoiceActivity('@artist@mastodon.social', makeFetcher({ manuallyApprovesFollowers: true }), dns, NOW, true)).toBeNull();
     expect(await checkVoiceActivity('@artist@mastodon.social', makeFetcher({ discoverable: false }), dns, NOW, true)).toBeNull();
   });
+  test('PeerTube channel own-video Announce counts, but generic boosts never do', async () => {
+    const channelId = 'https://tilvids.com/video-channels/demo';
+    const videoId = 'https://tilvids.com/w/video123';
+    const published = iso(-8 * 86400_000);
+    const video = { type: 'Video', id: videoId, to: [PUBLIC], attributedTo: [channelId], published };
+    const announce = { type: 'Announce', actor: channelId, to: [PUBLIC], object: video };
+    expect(recentOutboxPublicDate({ orderedItems: [announce] }, channelId, NOW)).toBeNull();
+    expect(recentOutboxPublicDate({ orderedItems: [announce] }, channelId, NOW, true)).toBe(published);
+    expect(recentOutboxPublicDate({ orderedItems: [
+      { ...announce, object: { ...video, attributedTo: 'https://tilvids.com/accounts/other' } },
+    ] }, channelId, NOW, true)).toBeNull();
+    expect(recentOutboxPublicDate({ orderedItems: [
+      { ...announce, object: { ...video, id: 'https://remote.example/w/video123' } },
+    ] }, channelId, NOW, true)).toBeNull();
+    const fixture = (channel: boolean) => (async (url: string) => {
+      const u = String(url);
+      if (u.includes('/.well-known/webfinger?')) return json({
+        links: [{ rel: 'self', type: 'application/activity+json', href: channelId }],
+      }, 'application/jrd+json');
+      if (u === channelId) return json({
+        type: channel ? 'Group' : 'Person', id: channelId,
+        ...(channel ? { postingRestrictedToMods: true, playlists: `${channelId}/playlists` } : {}),
+        outbox: `${channelId}/outbox`,
+      }, 'application/activity+json');
+      if (u === `${channelId}/outbox`) return json({
+        orderedItems: [{ type: 'Announce', actor: channelId, to: [PUBLIC], object: videoId }],
+      }, 'application/activity+json');
+      if (u === videoId) return json(video, 'application/activity+json');
+      return new Response('missing', { status: 404 });
+    }) as typeof fetch;
+    expect(await checkVoiceActivity('@demo@tilvids.com', fixture(true), dns, NOW, true)).toBe(published);
+    expect(await checkVoiceActivity('@demo@tilvids.com', fixture(false), dns, NOW, true)).toBeNull();
+  });
   test('origin Mastodon transport reads only two fixed safe public paths, without credentials', async () => {
     const asked: { url: string; options: RequestInit | undefined }[] = [];
     const fetcher = (async (url: string, options?: RequestInit) => {
