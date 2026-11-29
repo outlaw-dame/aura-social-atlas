@@ -4,6 +4,7 @@ import {
   forgetAccountReads, resetRateLimitState,
 } from '../src/lib/fedizen-rate-limit';
 import { fedizenGet, fedizenSend } from '../src/lib/fedizen.server';
+import { fedizenReadBudget } from '../src/lib/fedizen-read-budget';
 
 const originalFetch = globalThis.fetch;
 beforeEach(resetRateLimitState);
@@ -49,6 +50,30 @@ describe('owner-write fencing of in-flight authenticated GETs', () => {
     // No hidden status-cache resurrection after the first request settles.
     expect((await fedizenGet('token-a', '/api/v1/statuses/01STALE')).status).toBe(200);
     expect(reads).toBe(2);
+  });
+
+  test('a queued pre-write read never dispatches after its account generation changes', async () => {
+    const release = deferred();
+    let started = 0;
+    globalThis.fetch = mock(async () => {
+      started++;
+      await release.promise;
+      return new Response(JSON.stringify(post(false)), { status: 200 });
+    }) as typeof fetch;
+    const pending = Array.from({ length: 5 }, (_, i) =>
+      fedizenGet('token-queued-write', `/api/v1/statuses/01PREWRITE${i}`));
+    // Four same-owner reads are in flight; the fifth must be admitted only
+    // after one slot releases (the queue has a separate 1.5s deadline).
+    for (let i = 0; i < 100 && fedizenReadBudget.snapshot.waiting === 0; i++)
+      await Promise.resolve();
+    expect(fedizenReadBudget.snapshot.waiting).toBe(1);
+    expect(started).toBe(4);
+    forgetAccountReads(await accountKey('token-queued-write'));
+    release.resolve();
+    const answers = await Promise.all(pending);
+    expect(answers.map(a => a.status)).toEqual([503, 503, 503, 503, 503]);
+    expect(started).toBe(4); // pre-write queued fifth GET was never sent
+    expect(fedizenReadBudget.snapshot.waiting).toBe(0);
   });
 
   test('invalidating a different Fedizen account does not poison another owner read', async () => {
