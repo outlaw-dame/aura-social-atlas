@@ -1,0 +1,67 @@
+import { describe, expect, test } from 'bun:test';
+import { FedizenReadMetrics, FEDIZEN_READ_METRICS_WINDOW_MS, type FedizenReadReport } from '../src/lib/fedizen-read-telemetry';
+import { readRoute } from '../src/lib/fedizen.server';
+
+describe('process-local privacy-preserving Fedizen upstream telemetry', () => {
+  test('aggregates bounded latency buckets and 429s without retaining individual read data', () => {
+    const reports: FedizenReadReport[] = [];
+    const t = new FedizenReadMetrics(r => reports.push(r));
+    const base = 100_000;
+    t.record(readRoute('/api/v1/accounts/alice/statuses?limit=20'), 200, 80, base);
+    t.record(readRoute('/api/v1/accounts/bob/statuses?limit=20'), 429, 4_700, base + 10);
+    t.record(readRoute('/api/v1/mutes?limit=80'), 503, 11_000, base + 20);
+    const report = t.flush(base + 22);
+    expect(reports).toHaveLength(1);
+    expect(report?.requests).toBe(3);
+    expect(report?.rateLimited).toBe(1);
+    expect(report?.errors).toBe(1);
+    const accounts = report?.routes.find(r => r.route === '/api/v1/accounts/:x/statuses');
+    expect(accounts).toMatchObject({ requests: 2, rateLimited: 1, errors: 0,
+      meanMs: 2390, maxMs: 4700, p50UpperMs: 100, p95UpperMs: 5000 });
+    expect(JSON.stringify(report)).not.toContain('alice');
+    expect(JSON.stringify(report)).not.toContain('bob');
+    expect(t.flush()).toBeNull();
+  });
+
+  test('flushes at a minute boundary without timers or a log line per request', () => {
+    const reports: FedizenReadReport[] = [];
+    const t = new FedizenReadMetrics(r => reports.push(r));
+    for (let n = 0; n < 1_000; n++) t.record('/api/v1/blocks', 200, 120, 1_000 + n);
+    expect(reports).toHaveLength(0);
+    t.record('/api/v1/blocks', 429, 2_000, 1_000 + FEDIZEN_READ_METRICS_WINDOW_MS);
+    expect(reports).toHaveLength(1);
+    expect(reports[0]?.requests).toBe(1_000);
+    expect(reports[0]?.rateLimited).toBe(0);
+    expect(t.flush(62_000)?.requests).toBe(1);
+    expect(reports).toHaveLength(2);
+  });
+
+  test('unredacted or malformed routes collapse to a fixed overflow category', () => {
+    const t = new FedizenReadMetrics(() => {});
+    for (const path of [
+      '/api/v1/accounts/secretuser/statuses', '/api/v1/search?q=private',
+      '/api/v1/accounts/%40someone', 'https://fedizen.net/api/v1/mutes',
+      '/hidden/VeryPrivate', '/api/v1/accounts/abc123/statuses',
+    ]) t.record(path, 200, 10, 1_000);
+    const report = t.flush(1_100);
+    expect(report?.requests).toBe(6);
+    expect(report?.routes).toHaveLength(1);
+    expect(report?.routes[0]?.route).toBe('/api/:x');
+    expect(JSON.stringify(report)).not.toMatch(/secretuser|someone|private|abc123/i);
+  });
+
+  test('bounds category growth and stays functional after injected telemetry failure', () => {
+    const t = new FedizenReadMetrics(() => { throw new Error('logger unavailable'); });
+    const roots = ['accounts','statuses','timelines','blocks','mutes','lists','groups','bookmarks',
+      'notifications','favourites','conversations','markers','follow_requests','followed_tags','tags'];
+    for (let n = 0; n < 100; n++) {
+      t.record('/api/v1/' + roots[n % roots.length] + '/' + roots[Math.floor(n / roots.length) % roots.length], 200, 1_000, 2_000);
+    }
+    const report = t.flush(2_500);
+    expect(report?.requests).toBe(100);
+    expect(report?.routes.length).toBeLessThanOrEqual(48);
+    expect(report?.routes.some(r => r.route === '/api/:x')).toBe(true);
+    t.record('/api/v1/mutes', 200, 8, 2_600);
+    expect(t.flush(2_700)?.requests).toBe(1);
+  });
+});
