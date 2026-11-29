@@ -16,16 +16,25 @@ import { useAtlasAuth } from './AuthState';
 export function useLiveAvatar(avatar: string | undefined, actor: string | undefined) {
   const { user } = useAtlasAuth();
   const [, setFailures] = useState(0);
+  const [lastFailure, setLastFailure] = useState<{ actor: string; url: string; attempts: number } | null>(null);
   const read = useServerFn(getActorAvatar);
   const source = !isPlaceholderAvatar(avatar) ? avatar : undefined;
-  const needFresh = !avatarUsable(source) && !!actor && actor.startsWith('https://') && !!user;
+  const attempts = lastFailure?.actor === actor ? lastFailure.attempts : 0;
+  const failedUrl = lastFailure?.actor === actor ? lastFailure.url : undefined;
+  const needFresh = !avatarUsable(source) && !!actor && actor.startsWith('https://') && !!user && attempts < 3;
   const fresh = useQuery({
-    queryKey: ['actor-avatar', actor],
-    queryFn: () => read({ data: { actor: actor! } }),
-    // The server already caches a positive actor icon for six hours. Negative
-    // network results need to become eligible for a fresh lookup much sooner.
+    queryKey: ['actor-avatar', actor, failedUrl],
+    queryFn: () => read({ data: { actor: actor!, ...(failedUrl ? { failedUrl } : {}) } }),
+    // Each genuinely failed URL may warrant a different verified replacement.
+    // Two retries at most, never an unbounded browser/server refetch loop.
     enabled: needFresh, staleTime: 2 * 60_000, retry: false, refetchOnWindowFocus: false,
   });
   const src = [source, fresh.data?.avatar ?? undefined].find(u => avatarUsable(u));
-  return { src, onError: () => { if (src) { noteFailedAvatar(src); setFailures(n => n + 1); } } };
+  return { src, onError: () => {
+    if (!src) return;
+    noteFailedAvatar(src);
+    setLastFailure(previous => ({ actor: actor ?? '', url: src,
+      attempts: (previous?.actor === actor ? previous.attempts : 0) + 1 }));
+    setFailures(n => n + 1);
+  } };
 }
