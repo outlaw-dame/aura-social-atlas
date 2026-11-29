@@ -14,6 +14,7 @@ import { Route as ActivityRouteImport } from './routes/activity'
 import { Route as AppRouteImport } from './routes/app'
 import { Route as AuthRouteImport } from './routes/auth'
 import { Route as FedizenAcceptanceRouteImport } from './routes/fedizen-acceptance'
+import { Route as FedizenSignInCheckRouteImport } from './routes/fedizen-sign-in-check'
 import { Route as FeedsRouteImport } from './routes/feeds'
 import { Route as FollowingRouteImport } from './routes/following'
 import { Route as GroupsRouteImport } from './routes/groups'
@@ -68,6 +69,11 @@ const AuthRoute = AuthRouteImport.update({
 const FedizenAcceptanceRoute = FedizenAcceptanceRouteImport.update({
   id: '/fedizen-acceptance',
   path: '/fedizen-acceptance',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const FedizenSignInCheckRoute = FedizenSignInCheckRouteImport.update({
+  id: '/fedizen-sign-in-check',
+  path: '/fedizen-sign-in-check',
   getParentRoute: () => rootRouteImport,
 } as any)
 const FeedsRoute = FeedsRouteImport.update({
@@ -228,6 +234,7 @@ export interface FileRoutesByFullPath {
   '/app': typeof AppRoute
   '/auth': typeof AuthRoute
   '/fedizen-acceptance': typeof FedizenAcceptanceRoute
+  '/fedizen-sign-in-check': typeof FedizenSignInCheckRoute
   '/feeds': typeof FeedsRoute
   '/following': typeof FollowingRoute
   '/groups': typeof GroupsRoute
@@ -265,6 +272,7 @@ export interface FileRoutesByTo {
   '/app': typeof AppRoute
   '/auth': typeof AuthRoute
   '/fedizen-acceptance': typeof FedizenAcceptanceRoute
+  '/fedizen-sign-in-check': typeof FedizenSignInCheckRoute
   '/feeds': typeof FeedsRoute
   '/following': typeof FollowingRoute
   '/groups': typeof GroupsRoute
@@ -302,6 +310,7 @@ export interface FileRoutesById {
   '/app': typeof AppRoute
   '/auth': typeof AuthRoute
   '/fedizen-acceptance': typeof FedizenAcceptanceRoute
+  '/fedizen-sign-in-check': typeof FedizenSignInCheckRoute
   '/feeds': typeof FeedsRoute
   '/following': typeof FollowingRoute
   '/groups': typeof GroupsRoute
@@ -341,6 +350,7 @@ export interface FileRouteTypes {
     | '/app'
     | '/auth'
     | '/fedizen-acceptance'
+    | '/fedizen-sign-in-check'
     | '/feeds'
     | '/following'
     | '/groups'
@@ -378,6 +388,7 @@ export interface FileRouteTypes {
     | '/app'
     | '/auth'
     | '/fedizen-acceptance'
+    | '/fedizen-sign-in-check'
     | '/feeds'
     | '/following'
     | '/groups'
@@ -414,6 +425,7 @@ export interface FileRouteTypes {
     | '/app'
     | '/auth'
     | '/fedizen-acceptance'
+    | '/fedizen-sign-in-check'
     | '/feeds'
     | '/following'
     | '/groups'
@@ -452,6 +464,7 @@ export interface RootRouteChildren {
   AppRoute: typeof AppRoute
   AuthRoute: typeof AuthRoute
   FedizenAcceptanceRoute: typeof FedizenAcceptanceRoute
+  FedizenSignInCheckRoute: typeof FedizenSignInCheckRoute
   FeedsRoute: typeof FeedsRoute
   FollowingRoute: typeof FollowingRoute
   GroupsRoute: typeof GroupsRoute
@@ -512,6 +525,13 @@ declare module '@tanstack/react-router' {
       path: '/fedizen-acceptance'
       fullPath: '/fedizen-acceptance'
       preLoaderRoute: typeof FedizenAcceptanceRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/fedizen-sign-in-check': {
+      id: '/fedizen-sign-in-check'
+      path: '/fedizen-sign-in-check'
+      fullPath: '/fedizen-sign-in-check'
+      preLoaderRoute: typeof FedizenSignInCheckRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/feeds': {
@@ -757,6 +777,7 @@ const rootRouteChildren: RootRouteChildren = {
   AppRoute: AppRoute,
   AuthRoute: AuthRoute,
   FedizenAcceptanceRoute: FedizenAcceptanceRoute,
+  FedizenSignInCheckRoute: FedizenSignInCheckRoute,
   FeedsRoute: FeedsRoute,
   FollowingRoute: FollowingRoute,
   GroupsRoute: GroupsRoute,
