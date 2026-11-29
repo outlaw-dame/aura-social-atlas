@@ -34,6 +34,11 @@ export function FedizenFeed() {
   // Opens where the reader left Home, on this device or another (Fedizen's marker); keeps where they are.
   useReadingPosition(f.userId, 'home', tl.posts, list, restSource, { has: tl.hasOlder, loading: tl.loadingOlder, load: tl.loadOlder });
   const nativeSource = !!f.data?.connected && !f.data.error && selectBonfireHome(f.data, f.native).source === 'native';
+  useReadingPosition(f.userId, 'home-native', f.native?.posts ?? [], list, nativeSource, {
+    has: !!f.hasMoreNative,
+    loading: !!f.loadingMoreNative,
+    load: f.loadMoreNative,
+  });
   const nativeEnd = useLoadMoreSentinel(nativeSource && !!f.hasMoreNative && !f.moreNativeError, f.loadMoreNative);
   const nativeNew = useNativeNewPosts(nativeSource, nativeSource ? f.native?.posts ?? [] : [], f.refreshNative, list);
   // One pill for either source: what's new above the feed, and how to show it.

@@ -4,6 +4,12 @@ import { appendOlder } from '@/lib/home-timeline';
 
 type Page<P, C> = { posts: P[]; next?: C; error?: unknown };
 
+/** A failed older read must never become a successful terminal page: preserve the previous cursor. */
+export function checkedOlderPage<P, C>(page: Page<P, C>): Page<P, C> {
+  if (page.error) throw new Error('Older feed page unavailable');
+  return page;
+}
+
 /**
  * A feed's older pages, below its first: read from the cursor the first page ended on, one page ahead of the reader
  * (the next page is asked for as soon as the one before it arrives on screen, and again as the reader nears the end),
@@ -13,20 +19,22 @@ type Page<P, C> = { posts: P[]; next?: C; error?: unknown };
 export function useOlderPages<P extends { id: string }, C>(key: readonly unknown[], first: P[], start: C | undefined, read: (cursor: C) => Promise<Page<P, C>>, enabled: boolean) {
   const q = useInfiniteQuery({
     queryKey: [...key, 'older', start ?? null],
-    queryFn: ({ pageParam }) => read(pageParam as C),
+    queryFn: async ({ pageParam }) => checkedOlderPage(await read(pageParam as C)),
     initialPageParam: start as C,
-    getNextPageParam: (last: Page<P, C>) => (last.error ? undefined : last.next),
-    enabled: enabled && start != null, staleTime: 5 * 60_000,
+    getNextPageParam: (last: Page<P, C>) => last.next,
+    enabled: enabled && start != null, staleTime: 5 * 60_000, retry: false,
   });
   const pages = q.data?.pages;
   const posts = useMemo(() => (pages ?? []).reduce<P[]>((all, pg) => appendOlder(all, pg.posts), first).slice(first.length), [pages, first]);
-  const last = pages?.[pages.length - 1];
-  const { hasNextPage, isFetchingNextPage, isFetching, fetchNextPage, refetch } = q;
-  const failed = !!last?.error || q.isError;
+  const { hasNextPage, isFetching, fetchNextPage, refetch } = q;
+  const failed = q.isError;
   const loadMore = useCallback(() => {
-    if (failed && pages?.length === 1 && !pages[0].posts.length) void refetch();
-    else if (hasNextPage && !isFetchingNextPage) void fetchNextPage();
-  }, [failed, pages, refetch, hasNextPage, isFetchingNextPage, fetchNextPage]);
+    if (isFetching || !enabled || start == null) return;
+    // The first page failed: retry it. A later page failed: fetchNextPage
+    // reuses the last SUCCESSFUL page's cursor, never a fabricated empty page.
+    if (!pages?.length) { void refetch(); return; }
+    if (hasNextPage) void fetchNextPage();
+  }, [isFetching, enabled, start, pages, refetch, hasNextPage, fetchNextPage]);
   return { posts, hasMore: start != null && (!pages || !!hasNextPage || failed), loading: isFetching, failed, loadMore };
 }
 
