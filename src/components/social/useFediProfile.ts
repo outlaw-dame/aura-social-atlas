@@ -61,36 +61,41 @@ export function useFediFollow(acct: string | undefined, actor: string | undefine
     queryFn: () => { if (!id || !acct || !actor) throw new Error('Nothing to read.'); return read({ data: { expectedAtlasUserId: id, acct, actor } }); },
     enabled: !!id && !!acct && !!actor, staleTime: 30_000,
   });
+  // Mutation variables capture the initiating account AND the verified actor.
+  // React Query may invoke onSuccess after the hook rerendered for a different
+  // Atlas account. Never re-read id/acct/actor from the latest render there.
+  type FollowRequest = { ownerId: string; targetAcct: string; targetActor: string; on: boolean };
   const m = useMutation({
-    mutationFn: async (on: boolean) => {
-      if (!id || !acct || !actor) return { ok: false as const, error: 'not-connected' as const };
-      return write({ data: { expectedAtlasUserId: id, acct, actor, on } });
-    },
-    onSuccess: (r, on) => {
-      if (r.ok) {
-        qc.setQueryData(['fedi-follow', id, acct, actor], (old: { canWrite: boolean } | undefined) => ({ canWrite: old?.canWrite ?? true, state: r.state }));
-        // The owner follows (or has requested to follow) this creator NOW.
-        // Suppress them from Voices in the same UI tick; the server's
-        // paginated following read may not include pending requests.
-        const normalized = fullAcct(acct)?.toLowerCase();
-        if (id && normalized) qc.setQueryData<string[]>(voiceExclusionKey(id), previous => {
-          const existing = previous ?? [];
-          return on && (r.state === 'following' || r.state === 'requested')
-            ? existing.includes(normalized) ? existing : [...existing, normalized]
-            : existing.filter(x => x !== normalized);
-        });
-      }
+    mutationFn: ({ ownerId, targetAcct, targetActor, on }: FollowRequest) =>
+      write({ data: { expectedAtlasUserId: ownerId, acct: targetAcct, actor: targetActor, on } }),
+    onSuccess: (r, { ownerId, targetAcct, targetActor, on }) => {
+      if (!r.ok) return;
+      qc.setQueryData(['fedi-follow', ownerId, targetAcct, targetActor],
+        (old: { canWrite: boolean } | undefined) => ({ canWrite: old?.canWrite ?? true, state: r.state }));
+      // The owner follows (or has requested to follow) this creator NOW.
+      // Exclude only on the account that initiated this request, even if
+      // another user signed in before the network call finished.
+      const normalized = fullAcct(targetAcct)?.toLowerCase();
+      if (normalized) qc.setQueryData<string[]>(voiceExclusionKey(ownerId), previous => {
+        const existing = previous ?? [];
+        return on && (r.state === 'following' || r.state === 'requested')
+          ? existing.includes(normalized) ? existing : [...existing, normalized]
+          : existing.filter(x => x !== normalized);
+      });
       void qc.invalidateQueries({ queryKey: ['fedizen-home'] });
-      // Re-check all accepted follows; a failed/incomplete refresh must not
-      // be interpreted as "follows nobody".
-      void qc.invalidateQueries({ queryKey: ['fedizen-followed-handles', id] });
+      void qc.invalidateQueries({ queryKey: ['fedizen-followed-handles', ownerId] });
     },
   });
   const state: FollowState | undefined = q.data?.state;
   const error = m.data && !m.data.ok ? FOLLOW_PROBLEM[m.data.error] : m.isError ? FOLLOW_PROBLEM.unavailable : q.data?.error && q.data.error !== 'not-found' ? FOLLOW_PROBLEM[q.data.error] : null;
   return {
     signedIn: !!id, state, canFollow: !!q.data?.canWrite && !!state, busy: m.isPending || q.isLoading,
-    toggle: () => m.mutate(state !== 'following' && state !== 'requested'), error,
+    toggle: () => {
+      if (id && acct && actor) m.mutate({
+        ownerId: id, targetAcct: acct, targetActor: actor,
+        on: state !== 'following' && state !== 'requested',
+      });
+    }, error,
   };
 }
 
