@@ -65,7 +65,7 @@ describe('owner-write fencing of in-flight authenticated GETs', () => {
     // Four same-owner reads are in flight; the fifth must be admitted only
     // after one slot releases (the queue has a separate 1.5s deadline).
     for (let i = 0; i < 100 && fedizenReadBudget.snapshot.waiting === 0; i++)
-      await Promise.resolve();
+      await new Promise(resolve => setTimeout(resolve, 5));
     expect(fedizenReadBudget.snapshot.waiting).toBe(1);
     expect(started).toBe(4);
     forgetAccountReads(await accountKey('token-queued-write'));
