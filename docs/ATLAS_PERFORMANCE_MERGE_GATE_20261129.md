@@ -42,6 +42,10 @@ The release gate **is still open**: this code has not by itself established any 
 
 `fedizen-rate-limit.ts` now issues a bounded, opaque generation witness per Fedizen account/token hash, refreshed on every `forgetAccountReads` call (writes and connection changes). The authenticated REST GET path checks the witness **after** coalescing and again before caching a successful post. A pre-write GET finishing after the account's mutation returns a fail-closed 503 instead of restoring or displaying stale pre-write state. Across accounts, no witness is shared; eviction invalidates old witnesses rather than reviving them. This closes a cache-resurrection race independent from per-process backpressure. Mocked simultaneous read/write, account isolation and bounded-generation eviction tests are in `tests/fedizen-stale-read.test.ts`.
 
+### Bonfire GraphQL mutations and post-write read consistency
+
+`requestBonfireGraphQL` already fences cached authenticated reads before each mutation (no automatic mutation retries). It now **also invalidates on exit**, including when a write's network/response result is indeterminate: an authenticated REST read completed while the mutation was in flight must not remain cached after the write. `tests/graphql-mutation-read-fence.test.ts` simulates a successful write and an upstream-committed write whose response was lost, and verifies fresh owner data is read afterward without replaying the mutation.
+
 ## Capacity/architecture limits
 
 The new Fedizen REST admission budget lives in the one web process. When Atlas scales to **N replicas**, its possible aggregate outbound request rate can grow approximately N-fold. This is not a cluster-global limiter. **Do not increase web replicas or assert horizontally scalable Fedizen ingestion** until a shared coordinator or central egress gateway enforces global concurrency/RPS and per-user quotas, with timeouts/leases, release on crash, and chaos tests. Keep OAuth secrets and moderation results owner-scoped. A distinct service can coalesce public reads but never share private responses across accounts.
