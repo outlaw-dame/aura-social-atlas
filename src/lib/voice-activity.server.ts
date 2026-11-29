@@ -14,6 +14,7 @@
 import { isPublicHttpsUrl } from './article-author';
 import { dohLookup, fetchActor, safeFetch, type Lookup } from './article-author.server';
 import { webfingerActor } from './fedi-profile.server';
+import { isVideoChannel } from './fedi-profile';
 import { isRecentVoiceActivity } from './voice-recency';
 import { allVoices } from './voices.server';
 
@@ -74,14 +75,18 @@ export function recentMastodonPublicDate(
   return latest;
 }
 
-/** Only a same-actor, public Create is proof of recent authored activity. */
-export function recentOutboxPublicDate(page: unknown, actorId: string, now = Date.now()): string | null {
+/** Only a same-actor public Create (or a PeerTube channel's own Video Announce) proves authorship. */
+export function recentOutboxPublicDate(page: unknown, actorId: string, now = Date.now(), allowVideoAnnounce = false): string | null {
   if (!object(page) || !isPublicHttpsUrl(actorId)) return null;
   const records = Array.isArray(page.orderedItems) ? page.orderedItems : Array.isArray(page.items) ? page.items : [];
   let latest: string | null = null;
   for (const item of records.slice(0, 20)) {
-    if (!object(item) || !linksTo(item.type, 'Create') || !linksTo(item.actor, actorId) ||
+    if (!object(item) || !linksTo(item.actor, actorId) ||
       !publicAudience(item) || !object(item.object)) continue;
+    const create = linksTo(item.type, 'Create');
+    const videoAnnounce = allowVideoAnnounce && linksTo(item.type, 'Announce') &&
+      linksTo(item.object.type, 'Video');
+    if (!create && !videoAnnounce) continue;
     const post = item.object;
     // A dated object must be an authored public contribution, not merely
     // an arbitrary attributed ActivityStreams object such as Like/Follow.
@@ -138,19 +143,23 @@ async function outboxRecent(fullHandle: string, f: FetchLike, dns: Lookup, now: 
     page = sameHost(page, host) ? await getJson(page, AP, f, dns) : null;
   }
   if (!object(page)) return null;
-  // Small bounded dereference for PeerTube-style Create references. The
-  // original item's actor/audience still have to be verified.
+  // PeerTube channels announce videos from their own origin; this is a
+  // publication by the channel only when the fetched Video itself credits
+  // that same channel and both levels are addressed to Public. Ordinary
+  // boosts are never recency proof, even when the announcement is public.
+  const channel = isVideoChannel(actor);
   const items = Array.isArray(page.orderedItems) ? page.orderedItems : Array.isArray(page.items) ? page.items : [];
   const mutable = items.slice(0, 20).map((v: unknown) => object(v) ? { ...v } : v);
   let references = 0;
   for (const item of mutable) {
-    if (!object(item) || !linksTo(item.type, 'Create') || !linksTo(item.actor, id) ||
+    if (!object(item) || !linksTo(item.actor, id) ||
+      !(linksTo(item.type, 'Create') || (channel && linksTo(item.type, 'Announce'))) ||
       !publicAudience(item) || typeof item.object !== 'string' ||
       !sameHost(item.object, host) || references++ >= 2) continue;
     const obj = await getJson(item.object, AP, f, dns);
     if (object(obj) && obj.id === item.object) item.object = obj;
   }
-  return recentOutboxPublicDate({ orderedItems: mutable }, id, now);
+  return recentOutboxPublicDate({ orderedItems: mutable }, id, now, channel);
 }
 
 /** One public account; null means stale, undiscoverable or unverified. */
