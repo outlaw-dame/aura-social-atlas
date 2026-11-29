@@ -145,6 +145,13 @@ describe('queued cloud translation consent, account and freshness fencing', () =
     expect(source).toContain('status.scope === service.scope && status.busy');
     expect(source).toContain('status.scope === service.scope && status.failed');
     expect(source).toContain('attempted.current === attemptKey');
+    const aiRunner = readFileSync('src/components/social/useIntelligence.tsx', 'utf8');
+    expect(aiRunner).toContain('permitted?: () => boolean');
+    expect(aiRunner).toContain('if (permitted && !permitted()) throw new Error(\'translation-cancelled\');');
+    expect(aiRunner).toContain('const c = await d.deviceCredential(id, k.id);');
+    expect(aiRunner).toContain('const worker = await tasks();');
+    expect(aiRunner).toContain('}, true, permitted)');
+    expect(source).toContain('}, permitted).catch(');
   });
 });
 
