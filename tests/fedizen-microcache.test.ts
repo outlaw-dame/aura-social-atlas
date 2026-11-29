@@ -77,7 +77,7 @@ describe('micro-caching Fedizen reads', () => {
     const server = readFileSync('src/lib/fedizen.server.ts', 'utf8');
     // The call still coalesces by exact owner/path/strictness; the awaited
     // result is now fenced against writes that completed in the meantime.
-    expect(server).toMatch(/const answer = await microcached(?:<[^>]+>)?\\(account,/);
+    expect(server).toMatch(/const answer = await microcached(?:<[^>]+>)?\(account,/);
     expect(server).toContain("reuseFor(path), () =>");
     expect(server).toContain("isCurrentReadEpoch(account, callerEpoch)");
     expect(server).toContain("isCurrentReadEpoch(account, dispatchEpoch)");
