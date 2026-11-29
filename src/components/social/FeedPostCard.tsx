@@ -10,7 +10,7 @@ import { MentionField } from './MentionField';
 import { PostActionBar } from './PostActionBar';
 import { BoostedBy, canOpen, openAuthor } from './PostPeople';
 import { ProfileHoverCard } from './ProfileHoverCard';
-import { ReplyParent, ReplyParentUnavailable } from './ReplyParent';
+import { AltText, ReplyParent, ReplyParentUnavailable } from './ReplyParent';
 import { PollView } from './PollView';
 import { useIsDeleted, useIsMine } from './useOwnPosts';
 import { useTagLine } from './useFeeds';
@@ -26,7 +26,7 @@ import { AuthorWarning } from '@/components/social/ContentWarning';
 import { cn } from '@/lib/utils';
 import { isPostClick, isStatusId, rememberSeed } from '@/lib/open-post';
 import { PostBody } from './PostBody';
-import { TranslationLineView, usePostTranslation } from './useTranslation';
+import { TranslationLineView, TranslationScope, usePostTranslation, usePreviewTranslation } from './useTranslation';
 import { useLiveAvatar } from './useLiveAvatar';
 
 function ChipGroupFace({ name, avatar }: { name: string; avatar?: string }) {
@@ -95,7 +95,8 @@ export function FeedPostCard(props: { post: FedizenPost; actions: FeedActions; r
   const deleted = useIsDeleted(props.post.statusId);
   useEffect(() => { if (!deleted) queueForIndex(props.post); }, [deleted, props.post]);
   if (deleted) return null;
-  return <FilterGate post={props.post}><FeedPostCardBody {...props} /></FilterGate>;
+  // A reply and the post it answers translate together (TranslationScope); in a conversation, the whole conversation.
+  return <FilterGate post={props.post}><TranslationScope><FeedPostCardBody {...props} /></TranslationScope></FilterGate>;
 }
 
 function FeedPostCardBody({ post: p, actions, reasons, inTag, mode = 'feed' }: { post: FedizenPost; actions: FeedActions; reasons?: ForYouReason[]; /** The hashtag page this card is on. */ inTag?: string; mode?: CardMode }) {
@@ -112,7 +113,7 @@ function FeedPostCardBody({ post: p, actions, reasons, inTag, mode = 'feed' }: {
     {mode === 'feed' && <ReasonChips reasons={reasons} />}
     <BoostedBy post={p} className="mb-2 flex items-center gap-1.5 text-[11px] text-muted-foreground" onTag={tag => void navigate({ to: '/tags/$tag', params: { tag } })} />
     {mode === 'feed' && p.replyTo && (p.replyTo.post
-      ? <ReplyParent post={p.replyTo.post} onTag={tag => void navigate({ to: '/tags/$tag', params: { tag } })} Gate={FilterGate} />
+      ? <ReplyParent post={p.replyTo.post} onTag={tag => void navigate({ to: '/tags/$tag', params: { tag } })} Gate={FilterGate} onSettings={() => void navigate({ to: '/settings/intelligence' })} />
       : <ReplyParentUnavailable />)}
     <div className="flex items-center gap-3">
       {canOpen(p)
@@ -141,14 +142,17 @@ export function PostContent({ post: original, large = false }: { post: FedizenPo
   // Translated in place when the person reads another language (useTranslation.tsx).
   const tr = usePostTranslation(original);
   const p = tr.shown;
+  // The link preview, in its own page's language.
+  const pv = usePreviewTranslation(p.article, original);
   return <div ref={tr.ref} lang={tr.shownLang} className="atlas-post-content">
     <AuthorWarning cw={p.cw} article={p.longform} credits={<AuthorCards authors={foldCredits(p)} className="mt-3" />} after={<AuthorCards authors={p.credits} />}>
       <div className={cn('mt-3 space-y-2 leading-relaxed', large ? 'text-base' : 'text-sm')}><PostBody post={p} onTag={tag => void navigate({ to: '/tags/$tag', params: { tag } })} /></div>
       <TranslationLineView line={tr.line} onSettings={() => void navigate({ to: '/settings/intelligence' })} />
-      <SensitiveMedia sensitive={p.sensitive}>{p.video ? <VideoPlayer video={p.video} /> : p.image && <img src={p.image} alt="" loading="lazy" referrerPolicy="no-referrer" className="mt-3 max-h-80 w-full rounded-2xl bg-muted object-cover" {...reserve(p.imageSize)} />}</SensitiveMedia>
+      <SensitiveMedia sensitive={p.sensitive}>{p.video ? <VideoPlayer video={p.video} /> : p.image && <><img src={p.image} alt={p.alt?.[0] ?? ''} loading="lazy" referrerPolicy="no-referrer" className="mt-3 max-h-80 w-full rounded-2xl bg-muted object-cover" {...reserve(p.imageSize)} /><AltText text={p.alt?.[0]} /></>}</SensitiveMedia>
       {p.pollState && <PollView poll={p.pollState} mine={mine} />}
       <CollectionLinks links={p.collections} />
-      <PostArticleCard article={p.article} />
+      <div ref={pv.ref} lang={pv.lang}><PostArticleCard article={pv.shown} /></div>
+      <TranslationLineView line={pv.line} onSettings={() => void navigate({ to: '/settings/intelligence' })} />
     </AuthorWarning>
   </div>;
 }

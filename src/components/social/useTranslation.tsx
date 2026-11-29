@@ -1,13 +1,13 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { useServerFn } from '@tanstack/react-start';
 import { Languages } from 'lucide-react';
-import type { FedizenPost } from '@/lib/fedizen-feed';
+import type { FedizenPost, PostArticle } from '@/lib/fedizen-feed';
 import { getTranslationKeys, translateWithDeepl } from '@/lib/translation.functions';
 import { browserCode, deeplSource, deeplTarget, languageName, TARGET_LANGUAGES } from '@/lib/translation/languages';
 import { targetOf, useTranslationPrefs } from '@/lib/translation/prefs';
 import { engines, noEngine, offer, type Engine } from '@/lib/translation/plan';
-import { detectionText, translationJob, type Mode } from '@/lib/translation/segments';
+import { detectionText, previewDetectionText, textsJob, translationJob, type Mode } from '@/lib/translation/segments';
 import { canTranslateOnDevice, detectLanguage, onDeviceStatus, translateOnDevice } from '@/lib/translation/on-device';
 import { PROVIDERS } from '@/lib/intelligence/providers';
 import { useAtlasAuth } from './AuthState';
@@ -50,8 +50,28 @@ const PROBLEM: Record<string, string> = {
   'not-configured': 'This Atlas server can’t keep keys.', failed: 'The browser couldn’t translate it.', unavailable: 'Translation isn’t available right now.',
 };
 
-export function usePostTranslation(post: FedizenPost): PostTranslation {
+/**
+ * Translating together: inside a scope, asking to translate one post (a tap on Translate) translates every other post
+ * in it that's in a language the reader doesn't read, as each comes on screen — a whole conversation, or a reply and
+ * the post it answers. Through the cloud service too, since the reader asked; a language download still needs its
+ * own tap. Nested scopes share the outermost one, so a card inside a conversation joins the conversation's.
+ */
+type Scope = { all: boolean; askAll: () => void };
+const ScopeContext = createContext<Scope | null>(null);
+export function TranslationScope({ children }: { children: ReactNode }) {
+  const outer = useContext(ScopeContext);
+  const [all, setAll] = useState(false);
+  const value = useMemo<Scope>(() => ({ all, askAll: () => setAll(true) }), [all]);
+  if (outer) return <>{children}</>;
+  return <ScopeContext.Provider value={value}>{children}</ScopeContext.Provider>;
+}
+
+/** Something to translate: a post, or a link preview. `like` stands in for its post in the plan (audience, words). */
+type Translatable = { id: string; version?: string; language?: string | null; detectText: string; like: FedizenPost; job: (mode: Mode) => { texts: string[] } };
+
+function useTranslatable(item: Translatable) {
   const prefs = useTranslationPrefs();
+  const scope = useContext(ScopeContext);
   const { user } = useAtlasAuth();
   const runner = useAiRunner();
   const ai = useIntelligence().data;
@@ -59,8 +79,8 @@ export function usePostTranslation(post: FedizenPost): PostTranslation {
   const keys = useQuery({ queryKey: ['translation-keys', user?.id], queryFn: () => keysFn(), enabled: !!user && prefs.enabled && prefs.cloud === 'deepl', staleTime: 5 * 60_000 });
   const cloudReady = prefs.cloud === 'deepl' ? !!keys.data?.deepl : prefs.cloud === 'ai' ? runner.ready : false;
   const via = (e: Engine) => (e === 'device' ? 'on this device' : e === 'deepl' ? 'with DeepL' : `with ${ai?.active ? PROVIDERS[ai.active.provider].product : 'your AI provider'}`);
+  const { id, like } = item;
 
-  const id = post.statusId ?? post.id;
   const [visible, setVisible] = useState(false);
   const observer = useRef<IntersectionObserver | null>(null);
   const ref = useCallback((el: HTMLElement | null) => {
@@ -70,25 +90,25 @@ export function usePostTranslation(post: FedizenPost): PostTranslation {
     observer.current.observe(el);
   }, []);
 
-  // The post's language: as its author set it, else detected here once it's on screen.
-  const [found, setFound] = useState<string | null | undefined>(() => post.language ?? detected.get(id));
+  // Its language: as its author set it, else detected here once it's on screen.
+  const [found, setFound] = useState<string | null | undefined>(() => item.language ?? detected.get(id));
   useEffect(() => {
-    if (post.language) { setFound(post.language); return; }
+    if (item.language) { setFound(item.language); return; }
     if (!prefs.enabled || !visible || detected.has(id)) { if (detected.has(id)) setFound(detected.get(id)); return; }
     let live = true;
-    void detectLanguage(detectionText(post)).then(l => { detected.set(id, l); if (live) setFound(l); });
+    void detectLanguage(item.detectText).then(l => { detected.set(id, l); if (live) setFound(l); });
     return () => { live = false; };
-  }, [id, post, visible, prefs.enabled]);
+  }, [id, item.language, item.detectText, visible, prefs.enabled]);
 
   const target = targetOf(prefs);
   const [source, setSource] = useState<string | null>(null);
   const lang = source ?? found ?? null;
-  const offered = offer(post, lang, prefs);
-  const cacheKey = `${id}|${post.editedAt ?? ''}|${target}|${lang ?? ''}`;
-  // A translation belongs to one version of the post, one target and one source: when any changes (an edit arrives,
-  // the target is changed), it's no longer shown, and an answer still on its way for the old one is ignored.
+  const offered = offer(like, lang, prefs);
+  const cacheKey = `${id}|${item.version ?? ''}|${target}|${lang ?? ''}`;
+  // A translation belongs to one version, one target and one source: when any changes (an edit arrives, the target is
+  // changed), it's no longer shown, and an answer still on its way for the old one is ignored.
   const [made1, setDone] = useState<(Done & { key: string }) | null>(null);
-  // Turning translation off shows every post as written again, even ones already translated.
+  // Turning translation off shows everything as written again, even what's already translated.
   const done = !prefs.enabled ? null : made1?.key === cacheKey ? made1 : made.get(cacheKey) ?? null;
   const latest = useRef(cacheKey);
   latest.current = cacheKey;
@@ -106,32 +126,33 @@ export function usePostTranslation(post: FedizenPost): PostTranslation {
     return () => { live = false; };
   }, [offered, device, lang, target, prefs.useDevice]);
 
-  const run = useCallback(async (manual: boolean, from = lang) => {
+  /** `manual`: a tap (a download may start). `asked`: the reader asked for this scope, so the service may be used. */
+  const run = useCallback(async (manual: boolean, from = lang, asked = false) => {
     if (!from) return;
-    const list = engines(post, prefs, { manual, device, cloudReady });
-    if (!list.length) { if (manual) setState({ problem: noEngine(post, prefs, { device, cloudReady }) }); return; }
-    const key = `${id}|${post.editedAt ?? ''}|${target}|${from}`;
+    const list = engines(like, prefs, { manual: manual || asked, device, cloudReady });
+    if (!list.length) { if (manual) setState({ problem: noEngine(like, prefs, { device, cloudReady }) }); return; }
+    const key = `${id}|${item.version ?? ''}|${target}|${from}`;
     const cached = made.get(key);
     if (cached) { setDone({ ...cached, key }); setOriginal(false); return; }
     setState({ busy: true });
     let last = 'unavailable';
     for (const e of list) {
       const mode: Mode = e === 'device' ? 'plain' : 'html';
-      const job = translationJob(post, mode);
+      const job = item.job(mode);
       let r: { texts: string[]; detected?: string } | { error: string };
       if (e === 'device') {
         const go = () => translateOnDevice(job.texts, browserCode(from), browserCode(target));
         // During a tap, start at once (a download needs the gesture); otherwise wait in line.
         r = manual ? await go() : await (deviceQueue = deviceQueue.then(go, go)) as Awaited<ReturnType<typeof go>>;
       } else if (e === 'deepl') {
-        r = await deeplFn({ data: { expectedAtlasUserId: user!.id, texts: job.texts, target: deeplTarget(target), ...(source || post.language ? { source: deeplSource(from) } : {}) } }).catch(() => ({ error: 'unavailable' }));
+        r = await deeplFn({ data: { expectedAtlasUserId: user!.id, texts: job.texts, target: deeplTarget(target), ...(source || item.language ? { source: deeplSource(from) } : {}) } }).catch(() => ({ error: 'unavailable' }));
       } else {
-        r = await runner.translate({ texts: job.texts, target, ...(source || post.language ? { source: from } : {}) });
+        r = await runner.translate({ texts: job.texts, target, ...(source || item.language ? { source: from } : {}) });
       }
       if ('texts' in r) {
         const d: Done = { texts: r.texts, mode, engine: e, ...(r.detected ? { detected: r.detected } : {}) };
         made.set(key, d);
-        // The post was edited or the target changed meanwhile: keep the answer for later, show nothing stale.
+        // Edited or the target changed meanwhile: keep the answer for later, show nothing stale.
         if (latest.current !== key && from === lang) return;
         setDone({ ...d, key }); setOriginal(false); setState({});
         return;
@@ -141,28 +162,59 @@ export function usePostTranslation(post: FedizenPost): PostTranslation {
     }
     if (latest.current !== key && from === lang) return;
     setState({ problem: last });
-  }, [lang, post, prefs, device, cloudReady, id, target, source, deeplFn, user, runner]);
+  }, [lang, like, item, prefs, device, cloudReady, id, target, source, deeplFn, user, runner]);
 
-  // Automatically, once it's on screen.
+  // Automatically once it's on screen: when the reader turned that on, or asked for the whole scope.
+  const askedAll = !!scope?.all;
   useEffect(() => {
-    if (!prefs.auto || !offered || !visible || done || state.busy || state.problem || state.waiting) return;
-    void run(false);
-  }, [prefs.auto, offered, visible, done, state.busy, state.problem, state.waiting, run]);
+    if (!(prefs.auto || askedAll) || !offered || !visible || done || state.busy || state.problem || state.waiting) return;
+    void run(false, lang, askedAll);
+  }, [prefs.auto, askedAll, offered, visible, done, state.busy, state.problem, state.waiting, run, lang]);
 
-  const shown = useMemo(() => {
-    if (!done || original) return post;
-    try { return translationJob(post, done.mode).build(done.texts); } catch { return post; }
-  }, [done, original, post]);
-
-  const sourceName = lang ? languageName(done?.detected && !source && !post.language ? done.detected : lang) : '';
+  const tap = (from = lang) => { scope?.askAll(); void run(true, from); };
+  const sourceName = lang ? languageName(done?.detected && !source && !item.language ? done.detected : lang) : '';
   let line: TranslationLine | null = null;
-  if (done) line = { kind: 'done', source: sourceName, via: via(done.engine), original, toggle: () => setOriginal(o => !o), retranslate: l => { setSource(l); void run(true, l); } };
+  if (done) line = { kind: 'done', source: sourceName, via: via(done.engine), original, toggle: () => setOriginal(o => !o), retranslate: l => { setSource(l); tap(l); } };
   else if (!offered) line = null;
   else if (state.busy) line = { kind: 'busy', source: sourceName };
-  else if (state.problem) line = { kind: 'problem', source: sourceName, message: state.problem === 'setup' ? 'This browser can’t translate on the device. Choose a translation service in Settings → Intelligence.' : PROBLEM[state.problem] ?? PROBLEM.unavailable, settings: ['setup', 'no-key', 'no-ai', 'device-off'].includes(state.problem), run: () => void run(true) };
-  else line = { kind: 'offer', source: sourceName, download: !!state.download && prefs.useDevice && device, run: () => void run(true) };
+  else if (state.problem) line = { kind: 'problem', source: sourceName, message: state.problem === 'setup' ? 'This browser can’t translate on the device. Choose a translation service in Settings → Intelligence.' : PROBLEM[state.problem] ?? PROBLEM.unavailable, settings: ['setup', 'no-key', 'no-ai', 'device-off'].includes(state.problem), run: () => tap() };
+  else line = { kind: 'offer', source: sourceName, download: !!state.download && prefs.useDevice && device, run: () => tap() };
 
-  return { ref, shown, shownLang: done && !original ? target : post.language, line };
+  return { ref, done: done && !original ? done : null, target, line };
+}
+
+export function usePostTranslation(post: FedizenPost): PostTranslation {
+  const item = useMemo<Translatable>(() => ({
+    id: post.statusId ?? post.id, version: post.editedAt, language: post.language, detectText: detectionText(post), like: post,
+    job: mode => translationJob(post, mode),
+  }), [post]);
+  const t = useTranslatable(item);
+  const shown = useMemo(() => {
+    if (!t.done) return post;
+    try { return translationJob(post, t.done.mode).build(t.done.texts); } catch { return post; }
+  }, [t.done, post]);
+  return { ref: t.ref, shown, shownLang: t.done ? t.target : post.language, line: t.line };
+}
+
+/**
+ * A link preview's title and summary, translated on their own: a page is often in another language than the post
+ * that shares it (an English post linking a German article). Its language is detected on this device; it goes to the
+ * translation service only when the post sharing it could (its audience), else it stays on this device.
+ */
+export function usePreviewTranslation(article: PostArticle | undefined, owner?: FedizenPost): { ref: (el: HTMLElement | null) => void; shown: PostArticle | undefined; line: TranslationLine | null; lang?: string } {
+  const strings = useMemo(() => [article?.title ?? '', article?.description ?? ''], [article?.title, article?.description]);
+  const item = useMemo<Translatable>(() => ({
+    id: `preview:${article?.url ?? ''}`, detectText: previewDetectionText(article?.title, article?.description),
+    // Stands in for the preview in the plan: its words, and the audience of the post that shares it.
+    like: { id: `preview:${article?.url ?? ''}`, author: '', handle: '', url: article?.url ?? '', paragraphs: strings.filter(Boolean), visibility: owner?.visibility } as FedizenPost,
+    job: mode => textsJob(strings, mode),
+  }), [article?.url, article?.title, article?.description, strings, owner?.visibility]);
+  const t = useTranslatable(item);
+  const shown = useMemo(() => {
+    if (!article || !t.done) return article;
+    try { const [title, description] = textsJob(strings, t.done.mode).build(t.done.texts); return { ...article, ...(article.title ? { title } : {}), ...(article.description ? { description } : {}) }; } catch { return article; }
+  }, [article, t.done, strings]);
+  return { ref: t.ref, shown, line: article?.title ? t.line : null, lang: t.done ? t.target : undefined };
 }
 
 /** Languages to choose from when the detected one is wrong. */

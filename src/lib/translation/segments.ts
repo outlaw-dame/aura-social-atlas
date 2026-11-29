@@ -4,8 +4,9 @@ import type { RichBlock, RichInline } from '../rich-text';
 /**
  * What of a post is translated, and how it's put back, so a translation keeps the post's shape (lib/translation).
  *
- * Translated: the content warning, every paragraph (and paragraphs inside quotes, lists and centred blocks), and poll
- * option titles. Never translated: links' addresses, @mentions, #hashtags, :custom_emoji:, code, times, ruby and MFM
+ * Translated: the content warning, every paragraph (and paragraphs inside quotes, lists and centred blocks), poll
+ * option titles and image descriptions (alt text). A link preview is in its own page's language, so it's a separate
+ * job (textsJob). Never translated: links' addresses, @mentions, #hashtags, :custom_emoji:, code, times, ruby and MFM
  * effects, preformatted blocks and formulas — these come back exactly as they were, so the translated post still
  * links, mentions and draws as the original does.
  *
@@ -141,6 +142,8 @@ export function translationJob(post: FedizenPost, mode: Mode): Job {
   const plan = (b: RichBlock): unknown => b.t === 'p' ? add(b.c) : b.t === 'quote' || b.t === 'center' ? b.c.map(plan) : b.t === 'list' ? b.items.map(it => it.map(plan)) : null;
   const plans = blocks.map(plan);
   const options = post.pollState?.options.map(o => add([{ t: 'text', v: o.title }])) ?? [];
+  // Image descriptions are the author's words too, in the post's language.
+  const alts = post.alt?.map(a => (a && /\p{L}/u.test(a) ? add([{ t: 'text', v: a }]) : -1)) ?? [];
   return {
     texts: units.map(u => u.text),
     build: out => {
@@ -159,6 +162,7 @@ export function translationJob(post: FedizenPost, mode: Mode): Job {
         ...(lf && post.longform ? { longform: { title: flat(nodes[lf.title]) || post.longform.title, lede: flat(nodes[lf.lede]) || post.longform.lede } } : {}),
         ...(post.pollState ? { pollState: { ...post.pollState, options: post.pollState.options.map((o, i) => ({ ...o, title: flat(nodes[options[i]]) || o.title })) } } : {}),
         ...(post.poll && options.length ? { poll: options.map((u, i) => flat(nodes[u]) || post.poll![i]) } : {}),
+        ...(post.alt && alts.some(a => a >= 0) ? { alt: post.alt.map((a, i) => (alts[i] >= 0 ? flat(nodes[alts[i]]) || a : a)) } : {}),
       };
     },
   };
@@ -167,4 +171,21 @@ export function translationJob(post: FedizenPost, mode: Mode): Job {
 /** A post's words for detecting its language: no addresses, mentions, hashtags or emoji codes. */
 export function detectionText(post: FedizenPost): string {
   return [post.cw ?? '', post.longform?.lede ?? '', ...post.paragraphs].join('\n').replace(KEEP, ' ').replace(/\s+/g, ' ').trim();
+}
+
+/**
+ * Plain strings to translate on their own (a link preview's title and summary, in its page's language), with the
+ * same keeping of addresses, mentions, hashtags and emoji as a post's text.
+ */
+export function textsJob(strings: string[], mode: Mode): { texts: string[]; build: (out: string[]) => string[] } {
+  const units = strings.map(v => { const keep: RichInline[] = []; return { text: inlineUnit([{ t: 'text', v }], keep, mode), keep }; });
+  return {
+    texts: units.map(u => u.text),
+    build: out => units.map((u, i) => flat(back(out[i] ?? u.text, u.keep, mode)) || strings[i]),
+  };
+}
+
+/** A post's alt text and link preview are detected apart from its text only when there's enough to go on. */
+export function previewDetectionText(title?: string, description?: string): string {
+  return [title ?? '', description ?? ''].join('\n').replace(KEEP, ' ').replace(/\s+/g, ' ').trim();
 }
