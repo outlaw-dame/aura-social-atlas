@@ -220,7 +220,7 @@ export async function allVoices(): Promise<{ voices: Voice[]; sources: VoiceSour
     return combinedCache.value;
   const { readLookups, writeLookup } = await import('./lookup-cache.server');
   if (!popularCache && !podcastCache && !inkwellCache) {
-    const kept = (await readLookups<{ voices: Voice[]; sources: VoiceSources }>('voices', ['all-v2'])).get('all-v2');
+    const kept = (await readLookups<{ voices: Voice[]; sources: VoiceSources }>('voices', ['all-v3'])).get('all-v3');
     if (kept && Array.isArray(kept.voices) && complete(kept.sources)) {
       combinedCache = { at: Date.now(), value: kept };
       return kept;
@@ -228,7 +228,7 @@ export async function allVoices(): Promise<{ voices: Voice[]; sources: VoiceSour
   }
   const result = await allVoicesFresh();
   combinedCache = { at: Date.now(), value: result };
-  if (complete(result.sources)) writeLookup('voices', 'all-v2', result, DAY);
+  if (complete(result.sources)) writeLookup('voices', 'all-v3', result, DAY);
   return result;
 }
 
