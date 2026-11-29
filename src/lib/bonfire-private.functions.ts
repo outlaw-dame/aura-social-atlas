@@ -80,6 +80,9 @@ export const getNativeBonfireSnapshot = createServerFn({ method: 'GET' })
         native.readNativeBonfirePage(connection.accessToken, 'notifications', data.notificationsAfter ?? null),
       ]);
       if (!home || !notifications) return { ...base, status: 'authorization-required' };
+      if (home.viewerAccountId && home.viewerAccountId !== connection.identity?.accountId) {
+        return { ...base, status: 'identity-unverified' };
+      }
       const normalizedNotifications = native.normalizeNativeBonfireNotifications(notifications);
       return {
         status: 'available',
@@ -134,6 +137,9 @@ export const getNativeBonfireHomeContinuation = createServerFn({ method: 'GET' }
 
       const home = await native.readNativeBonfirePage(connection.accessToken, 'myFeed', data.after);
       if (!home) return { ...base, status: 'authorization-required' };
+      if (home.viewerAccountId && home.viewerAccountId !== connection.identity?.accountId) {
+        return { ...base, status: 'identity-unverified' };
+      }
       // Repeating the incoming cursor with a claimed next page would leave
       // a client in a non-advancing pagination loop. Reject such a response.
       if (home.pageInfo.hasNextPage &&
@@ -204,6 +210,9 @@ export const getNativeBonfireHomeLatest = createServerFn({ method: 'GET' })
       if (connection.status !== 'available') return { status: connection.status, posts: [] };
       const home = await native.readNativeBonfirePage(connection.accessToken, 'myFeed', null);
       if (!home) return { status: 'authorization-required', posts: [] };
+      if (home.viewerAccountId && home.viewerAccountId !== connection.identity?.accountId) {
+        return { status: 'identity-unverified', posts: [] };
+      }
       return { status: 'available', posts: native.nativeLatestPreview(home) };
     } catch {
       return { status: 'unavailable', posts: [] };
