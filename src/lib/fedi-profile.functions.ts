@@ -104,11 +104,34 @@ export const getFediCircles = createServerFn({ method: 'GET' }).middleware([requ
  * server (feed-enrich.server actorAvatars); null when the actor gives none.
  */
 export const getActorAvatar = createServerFn({ method: 'GET' }).middleware([requireSupabaseAuth])
-  .inputValidator(d => z.object({ actor: actorInput }).strict().parse(d))
+  .inputValidator(d => z.object({
+    actor: actorInput,
+    /** Bounded browser-confirmed failures; never retry one as a candidate. */
+    failedUrls: z.array(z.string().url().max(2048).startsWith('https://')).max(3).optional(),
+  }).strict().parse(d))
   .handler(async ({ data }): Promise<{ avatar: string | null }> => {
     const { actorAvatars } = await import('./feed-enrich.server');
-    const found = await actorAvatars([data.actor], 4000).catch(() => new Map<string, string>());
-    return { avatar: found.get(data.actor) ?? null };
+    // A browser-confirmed broken source is a reason to look up a replacement
+    // immediately. Start origin metadata in parallel with the existing actor
+    // cache, so neither slow public API nor a signed-fetch refusal is placed
+    // in series on the recovery path.
+    const rejected = data.failedUrls ?? [];
+    const fallback = rejected.length
+      ? import('./origin-avatar.server').then(m => m.originAccountAvatar(data.actor, rejected)).catch(() => null)
+      : null;
+    const found = await actorAvatars([data.actor], 1700).catch(() => new Map<string, string>());
+    const icon = found.get(data.actor);
+    // Once the browser has reported a failed URL, prefer a fresh verified
+    // origin alternative over a cached actor icon that may already have
+    // failed in an EARLIER attempt. The client tracks that failure history.
+    if (icon && !rejected.length) return { avatar: icon };
+    // Mastodon and other Mastodon-API-compatible origins can provide a
+    // verified replacement even if their ActivityPub actor requires HTTP
+    // signatures. No viewer token, proxying or cross-origin substitution.
+    const replacement = await (fallback ??
+      import('./origin-avatar.server').then(m => m.originAccountAvatar(data.actor, icon))
+    ).catch(() => null);
+    return { avatar: replacement ?? (icon && !rejected.includes(icon) ? icon : null) };
   });
 
 /**
