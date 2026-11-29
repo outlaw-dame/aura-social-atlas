@@ -75,5 +75,16 @@ describe('the Voices list kept for a day', () => {
     expect(readFileSync('src/components/social/useFediProfile.ts', 'utf8')).toContain('qc.setQueryData<string[]>(voiceExclusionKey(id)');
     expect(readFileSync('src/components/f7/Discover.tsx', 'utf8')).toContain("v.followStatus === 'unavailable'");
   });
+  test('explicit Retry bypasses stale incomplete server following cache for the authenticated reader', () => {
+    const api = readFileSync('src/lib/fedizen.functions.ts', 'utf8');
+    const view = readFileSync('src/components/social/VoicesToKnow.tsx', 'utf8');
+    expect(api).toContain('if (data.refresh) forgetRelayFollows(context.userId)');
+    expect(view).toContain('forceNextFollowRead.current = true');
+    expect(view).toContain('...(refresh ? { refresh: true } : {})');
+  });
+  test('every configured directory must answer before the combined daily cache is considered complete', () => {
+    const src = readFileSync('src/lib/voices.server.ts', 'utf8');
+    expect(src).toContain('misskey: misskey.every(x => x !== null)');
+    expect(src).toContain('mastodonDirectories: mastodon.every(x => x !== null)');
   });
 });
