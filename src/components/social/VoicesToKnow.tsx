@@ -1,9 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowUpRight, RefreshCw } from 'lucide-react';
 import { Button } from '@/components/ui/button';
-import { NetworkBadge } from '@/lib/networks';
 import { useQueries, useQuery } from '@tanstack/react-query';
-import { linkifyHashtags } from '@/lib/hashtags';
 import { getVoiceAvatars, getVoices } from '@/lib/voices.functions';
 import { getVoiceActivity } from '@/lib/voice-activity.functions';
 import { recentlyActiveVoices, spreadVoiceCategories } from '@/lib/voice-recency';
@@ -14,11 +12,12 @@ import { categoryOf, VOICE_CATEGORIES, voicesPage, VOICES_PER_PAGE, voiceExclusi
 import { parseHandle } from '@/lib/article-author';
 import { openFediProfile } from '@/lib/fedi-profile';
 import { VoiceAvatar } from './VoiceAvatar';
+import { VoiceCopy, useVoiceTranslationService } from './VoiceCopy';
+export { compactCount } from '@/lib/voices-format';
 import { readKeptPublic, writeKeptPublic } from '@/lib/kept-public';
 
 const DAY = 24 * 3_600_000;
 
-export const compactCount = (n?: number) => (n == null ? null : new Intl.NumberFormat(undefined, { notation: 'compact' }).format(n));
 export const VOICE_BLURB: Record<VoiceCategory | 'all', string> = {
   all: 'Public writers, journalists, artists, musicians, streamers and video creators across the fediverse',
   popular: 'Directory-listed public creators, including Mastodon, Misskey, Sharkey, Catodon and FediDB',
@@ -49,6 +48,7 @@ export function useVoicesToKnow() {
   const [clockNow, setClockNow] = useState(() => Date.now());
   const forceNextFollowRead = useRef(false);
   const [kind, setKind] = useState<VoiceCategory | 'all'>('all');
+  const translation = useVoiceTranslationService();
   // Opens on this device's copy from the last day (kept-public.ts), then asks the server when it's over an hour old.
   const keptAvatars = useMemo(() => (typeof window === 'undefined' ? null : readKeptPublic<Awaited<ReturnType<typeof getVoiceAvatars>>>('voice-avatars', DAY)), []);
   const keptVoices = useMemo(() => (typeof window === 'undefined' ? null : readKeptPublic<Awaited<ReturnType<typeof getVoices>>>('voices-v3', DAY)), []);
@@ -141,13 +141,14 @@ export function useVoicesToKnow() {
     voices: voicesPage(page, list).map(v => ({ ...v, avatar: v.avatar ?? avatars?.[v.id] ?? undefined, inAtlas: !!parseHandle(v.handle) })),
     fedidbDown: !!data && kind === 'popular' && !data.sources.fedidb,
     activityChecking: canVerify && activityBusy,
+    translation,
     followStatus, retryFollows: () => { forceNextFollowRead.current = true; void refetchFollows(); },
   };
 }
 
 /** Rotating list of real open-web voices, six at a time; filter by kind. Each opens its profile in Atlas. */
 export function VoicesToKnow() {
-  const { kind, setKind, page, pages, next: nextPage, open, voices, fedidbDown, activityChecking, followStatus, retryFollows } = useVoicesToKnow();
+  const { kind, setKind, page, pages, next: nextPage, open, voices, fedidbDown, activityChecking, followStatus, retryFollows, translation } = useVoicesToKnow();
   return <div>
     <div role="tablist" aria-label="Kinds of voices" className="mb-3 flex flex-wrap gap-1.5">
       {VOICE_CATEGORIES.map(c => <button key={c.id} type="button" role="tab" aria-selected={kind === c.id} onClick={() => setKind(c.id)}
@@ -161,6 +162,7 @@ export function VoicesToKnow() {
     {followStatus === 'unavailable' && <p className="text-xs text-muted-foreground">Your complete Fedizen following list is unavailable, so Atlas has paused personalized suggestions rather than recommending accounts you already follow. <button type="button" onClick={retryFollows} className="underline">Retry</button></p>}
     {activityChecking && !voices.length && followStatus !== 'unavailable' && <p className="text-xs text-muted-foreground">Checking creators’ recent public posts before recommending them…</p>}
     {!activityChecking && !voices.length && (followStatus === 'public' || followStatus === 'verified') && <p className="text-xs text-muted-foreground">No recently active public creators could be verified from the available directories.</p>}
+    {translation.enabled && !translation.hasEngine && !!voices.length && <p className="mb-3 text-[11px] text-muted-foreground">To translate creator descriptions, set up a translation service in Settings → Intelligence.</p>}
     <ul className="space-y-5">{voices.map(v => {
       return <li key={v.id} className="border-b border-border pb-5 animate-in fade-in duration-500">
         <button type="button" onClick={() => open(v)} className="group flex w-full items-start gap-3 text-left" aria-label={`${v.name} on ${v.network}`}>
@@ -168,10 +170,10 @@ export function VoicesToKnow() {
           <span className="min-w-0 flex-1">
             <span className="flex items-center gap-1 text-xs font-semibold group-hover:underline">{v.name}{!v.inAtlas && <ArrowUpRight className="size-3 text-muted-foreground" />}</span>
             <span className="block truncate text-[10px] text-muted-foreground">{v.handle}</span>
-            <span className="mt-1 flex items-center gap-1 text-[10px] text-muted-foreground"><NetworkBadge network={v.network} /> · {compactCount(v.followers) ? `${compactCount(v.followers)} followers` : v.topic}</span>
+
           </span>
         </button>
-        {v.bio && <p className="mt-2 pl-[52px] text-xs leading-relaxed text-muted-foreground">{linkifyHashtags(v.bio)}</p>}
+        <div className="pl-[52px]"><VoiceCopy voice={v} service={translation} /></div>
       </li>;
     })}</ul>
     {fedidbDown && <p className="text-[11px] text-muted-foreground">FediDB couldn’t be reached; try again later.</p>}
