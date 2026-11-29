@@ -25,6 +25,24 @@ export const videoVoices: Voice[] = [
   { id: 'pt-puppet', name: 'Operation: Puppet', handle: '@operationpuppet@puppet.zone', network: 'PeerTube', topic: 'Culture', bio: 'Puppet-building livestreams, tutorials and a comedy show.', url: 'https://puppet.zone/c/operationpuppet', category: 'video' },
 ];
 
+/** Explicit public ActivityPub handles published by Ghost Explore's Social Web
+ * directory (https://explore.ghost.org/social-web, checked 2026-11-29).
+ * These are creator/publisher nominations, NOT fabricated follower rankings.
+ * No scraping, API keys or unverified links are required at runtime. */
+export const ghostVoices: Voice[] = [
+  { id: 'ghost-404media', name: '404 Media', handle: '@feed@www.404media.co', network: 'Ghost', topic: 'Investigative journalism', bio: 'Independent reporting on technology, the internet and digital culture.', url: 'https://www.404media.co/', category: 'writer' },
+  { id: 'ghost-lever', name: 'The Lever', handle: '@news@www.levernews.com', network: 'Ghost', topic: 'Journalism', bio: 'Reader-supported investigative reporting.', url: 'https://www.levernews.com/', category: 'writer' },
+  { id: 'ghost-tangle', name: 'Tangle', handle: '@tangle_news@www.readtangle.com', network: 'Ghost', topic: 'Journalism', bio: 'Independent analysis that presents competing perspectives on the news.', url: 'https://www.readtangle.com/', category: 'writer' },
+  { id: 'ghost-opendemocracy', name: 'openDemocracy', handle: '@openDemocracy@www.opendemocracy.net', network: 'Ghost', topic: 'Journalism', bio: 'Investigative and movement-focused reporting.', url: 'https://www.opendemocracy.net/', category: 'writer' },
+  { id: 'ghost-benwerdmuller', name: 'Ben Werdmuller', handle: '@ben@werd.io', network: 'Ghost', topic: 'Technology', bio: 'Writing about technology, journalism and community.', url: 'https://werd.io/', category: 'writer' },
+  { id: 'ghost-onemanhisblog', name: 'One Man & His Blog', handle: '@adam@onemanandhisblog.com', network: 'Ghost', topic: 'Media', bio: 'Adam Tinworth on digital journalism, audience strategy and creators.', url: 'https://onemanandhisblog.com/', category: 'writer' },
+  { id: 'ghost-elenarossini', name: 'Elena Rossini', handle: '@ele@blog.elenarossini.com', network: 'Ghost', topic: 'Film and writing', bio: 'Filmmaking, photography, essays and the open social web.', url: 'https://blog.elenarossini.com/', category: 'writer' },
+  { id: 'ghost-disconnect', name: 'Disconnect', handle: '@feed@disconnect.blog', network: 'Ghost', topic: 'Technology', bio: 'Technology journalism without the boosterism.', url: 'https://disconnect.blog/', category: 'writer' },
+  { id: 'ghost-dailyrecords', name: 'Daily Records', handle: '@dailyrecords@www.auditorymusings.net', network: 'Ghost', topic: 'Music', bio: 'Independent recommendations and writing about records.', url: 'https://www.auditorymusings.net/', category: 'writer' },
+  { id: 'ghost-cabinet', name: 'Cabinet of Delights', handle: '@index@www.cabinetofdelights.com', network: 'Ghost', topic: 'Arts', bio: 'Human-curated art, creativity and cultural discoveries.', url: 'https://www.cabinetofdelights.com/', category: 'writer' },
+  { id: 'ghost-gonewithwynns', name: 'Gone With The Wynns', handle: '@index@www.gonewiththewynns.com', network: 'Ghost', topic: 'Travel documentary', bio: 'Independent travel filmmaking, storytelling and exploration.', url: 'https://www.gonewiththewynns.com/', category: 'video' },
+];
+
 /** Podcasts on Castopod that are part of the fediverse themselves; the Castopod Index adds its most popular. */
 export const podcastVoices: Voice[] = [
   { id: 'cp-fedipodcast', name: 'FediPodcast', handle: '@FediPodcast@fedipodcast.castopod.org', network: 'Castopod', topic: 'Technology', bio: 'A podcast about the #fediverse, made with Castopod.', url: 'https://fedipodcast.castopod.org/@FediPodcast', category: 'podcast' },
