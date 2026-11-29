@@ -15,6 +15,7 @@ describe('Lemmy ActivityPub actor images', () => {
     expect(activityPubImageUrl(actor.icon)).toBe(url);
     expect(activityPubImageUrl({ type: 'Image', url })).toBe(url);
     expect(activityPubImageUrl({ type: 'Link', href: url })).toBe(url);
+    expect(activityPubImageUrl({ type: 'Image', url: 'http://unsafe.example.org/x.jpg', href: url })).toBe(url);
     expect(activityPubImageUrl(url)).toBe(url);
     expect(activityPubImageUrl([{ type: 'Image', url: 'http://lemmy.world/insecure.png' }, actor.icon])).toBe(url);
   });
