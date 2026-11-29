@@ -138,6 +138,13 @@ describe('queued cloud translation consent, account and freshness fencing', () =
     expect(source).toContain('if (!permitted()) return null;');
     expect(source).toContain('if (!allowed()) return;');
     expect(source).toContain('useLayoutEffect(() => { currentRequest.current = { key, service }; }');
+    // The old spinner cannot survive consent revocation, a provider switch or
+    // a target-language switch while retaining stale automatic-attempt state.
+    expect(source).toContain('const attemptKey = JSON.stringify([key, service.scope])');
+    expect(source).toContain('useEffect(() => { setStatus(null); }, [service.scope])');
+    expect(source).toContain('status.scope === service.scope && status.busy');
+    expect(source).toContain('status.scope === service.scope && status.failed');
+    expect(source).toContain('attempted.current === attemptKey');
   });
 });
 
