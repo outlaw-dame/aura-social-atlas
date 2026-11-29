@@ -120,14 +120,17 @@ export const getActorAvatar = createServerFn({ method: 'GET' }).middleware([requ
       : null;
     const found = await actorAvatars([data.actor], 1700).catch(() => new Map<string, string>());
     const icon = found.get(data.actor);
-    if (icon && icon !== data.failedUrl) return { avatar: icon };
+    // Once the browser has reported a failed URL, prefer a fresh verified
+    // origin alternative over a cached actor icon that may already have
+    // failed in an EARLIER attempt. The client tracks that failure history.
+    if (icon && !data.failedUrl) return { avatar: icon };
     // Mastodon and other Mastodon-API-compatible origins can provide a
     // verified replacement even if their ActivityPub actor requires HTTP
     // signatures. No viewer token, proxying or cross-origin substitution.
     const replacement = await (fallback ??
       import('./origin-avatar.server').then(m => m.originAccountAvatar(data.actor, icon))
     ).catch(() => null);
-    return { avatar: replacement };
+    return { avatar: replacement ?? (icon && icon !== data.failedUrl ? icon : null) };
   });
 
 /**
