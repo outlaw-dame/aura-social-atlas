@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { curatedVisualVoices, ghostVoices, podcastVoices, videoVoices, voices as writerVoices, type Voice, type VoiceCategory } from './voices';
+import { directoryCreativeVoices } from './voices-curated-directories';
 import {
   MISSKEY_PROVIDERS, MASTODON_DIRECTORIES,
   loopsDirectoryVoices, misskeyDirectoryVoices, mastodonDirectoryVoices,
@@ -244,7 +245,7 @@ async function allVoicesFresh(): Promise<{ voices: Voice[]; sources: VoiceSource
   // merely for having the same display name or linking to the same website.
   for (const v of [
     ...writerVoices.map(v => ({ ...v, category: 'writer' as const })),
-    ...ghostVoices, ...curatedVisualVoices,
+    ...ghostVoices, ...curatedVisualVoices, ...directoryCreativeVoices,
     ...(ink ?? []), ...podcastVoices, ...videoVoices,
     ...dirs.voices, ...(pods ?? []), ...(pop ?? []),
   ]) {
