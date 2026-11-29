@@ -30,7 +30,7 @@ These observations confirm upstream pressure and a diagnostic-logging incident, 
 
 ## Implemented telemetry and its interpretation
 
-`src/lib/fedizen-read-telemetry.ts` aggregates only real upstream GET attempts after admission, in one **process-local** minute window. Each report includes outbound attempt counts, 429s, transport/5xx failures and approximate p50/p95/p99 **upper histogram buckets** of time to Fedizen response headers, per redacted structural route. The number of route categories is bounded to 48 with overflow; reports contain no usernames, tokens, cursors, account-specific paths or response bodies. On Railway Node, one unref'ed timer flushes the completed active window even if requests stop; there is no recurring idle timer. On an ephemeral Worker runtime, an incoming read or explicit flush remains the fallback, because the worker may stop after responding. Logging failure cannot make an application read fail. **A second, separately labelled counter** records local GET refusal events by reason (cooldown, bounded queue capacity, invalidated owner read). Never interpret falling upstream 429 counts as an improvement without checking these counts and the rate at which moderated content actually appears; the counters cover logical admission events and can include coalesced callers, so they are not a universal per-screen request denominator.
+`src/lib/fedizen-read-telemetry.ts` aggregates only real upstream GET attempts after admission, in one **process-local** minute window. Each report includes outbound attempt counts, 429s, transport/5xx failures and approximate p50/p95/p99 **upper histogram buckets** of time to Fedizen response headers, per redacted structural route. The number of route categories is bounded to 48 with overflow; reports contain no usernames, tokens, cursors, account-specific paths or response bodies. On Railway Node, one unref'ed timer flushes the completed active window even if requests stop; there is no recurring idle timer. On an ephemeral Worker runtime, an incoming read or explicit flush remains the fallback, because the worker may stop after responding. Logging failure cannot make an application read fail. **A second, separately labelled counter** records local GET refusal events by reason (cooldown, bounded queue capacity, invalidated owner read). Never interpret falling upstream 429 counts as an improvement without checking these counts and the rate at which moderated content actually appears; local refusal outcomes are counted **once per calling GET**, including each caller of a coalesced refusal; upstream attempts are still counted once per real HTTP fetch. These counters are not a universal per-screen request denominator (cached successes and browser-only work are not included).
 
 The release gate **is still open**: this code has not by itself established any reduction in upstream request rate, eliminated 429s, or measured UI p50/p95/p99. Use deliberately consented staging browser sessions; collect redacted summaries before and after deployment, and measure time to **visible moderated content** separately. Process-local metrics are not fleet-global admission, and tunnel-excluded Railway proxy HTTP panels remain insufficient for acceptance.
 
@@ -45,6 +45,28 @@ The release gate **is still open**: this code has not by itself established any 
 ### Bonfire GraphQL mutations and post-write read consistency
 
 `requestBonfireGraphQL` already fences cached authenticated reads before each mutation (no automatic mutation retries). It now **also invalidates on exit**, including when a write's network/response result is indeterminate: an authenticated REST read completed while the mutation was in flight must not remain cached after the write. `tests/graphql-mutation-read-fence.test.ts` simulates a successful write and an upstream-committed write whose response was lost, and verifies fresh owner data is read afterward without replaying the mutation.
+
+### Retirement fence for late-start requests after disconnect
+
+A token-hash generation alone cannot stop a handler that captured an old token
+before disconnect and begins its **first** read afterward. The candidate now
+retains a bounded, process-local retired-grant set: `forgetConnection` and the
+durable pre-change Fedizen grant retirement invalidate old reads and refuse
+fresh REST and GraphQL dispatches with that token. Only a fresh successful
+owner-scoped `tokenFor` database lookup activates the matching token hash
+again; a stale, evicted connection lookup cannot reactivate it. Over 5,000
+retired grants, evicted tombstones enter conservative
+`requireValidatedGrant` mode, so eviction cannot silently authorize old
+requests. No raw tokens are recorded. Tests in
+`tests/fedizen-grant-retirement.test.ts` cover late-start GET/write,
+GraphQL, replacement grant isolation and overflow, while the existing
+connection-boundary suite checks database cache invalidation.
+
+**Boundary:** This is a single-process guard. Cross-replica revocation remains
+unproven without a shared grant lease/revocation witness; complete fail-closed
+signout still requires live end-to-end verification, including revocation
+uncertainty and client state. Issue #325 documents the threat schedule and
+acceptance gate. Do not claim distributed authorization certification.
 
 ## Capacity/architecture limits
 
