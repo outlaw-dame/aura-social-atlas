@@ -74,6 +74,8 @@ export function MobileVoicesToKnow() {
       Your complete following list is unavailable. Suggestions are paused to avoid showing accounts you already follow.
       <button type="button" className="underline" onClick={v.retryFollows}>Retry</button>
     </BlockFooter>}
+    {v.activityChecking && !v.voices.length && v.followStatus !== 'unavailable' && <BlockFooter>Checking creators’ public posts from the last 45 days…</BlockFooter>}
+    {!v.activityChecking && !v.voices.length && (v.followStatus === 'public' || v.followStatus === 'verified') && <BlockFooter>No recently active public creators could be verified from these sources.</BlockFooter>}
     <List strong inset dividers mediaList>
       {v.voices.map(x => <ListItem key={x.id} link="#" onClick={() => v.open(x)} title={x.name} subtitle={x.handle}
 >

@@ -67,7 +67,7 @@ describe('public lookups kept in Supabase across sleeps', () => {
     const authors = readFileSync('src/lib/article-author.server.ts', 'utf8');
     expect(authors).toMatch(/readLookups<\{ authors\?: FediAuthor\[\]; media\?: FoundMedia \}>\('authors', missing\)/);
     expect(authors).toMatch(/writeLookup\('authors', url,/);
-    expect(readFileSync('src/lib/voices.server.ts', 'utf8')).toMatch(/writeLookup\('voices', 'all-v2'/);
+    expect(readFileSync('src/lib/voices.server.ts', 'utf8')).toMatch(/writeLookup\('voices', 'all-v3'/);
     expect(readFileSync('src/lib/voices.functions.ts', 'utf8')).toMatch(/writeLookup\('voice-avatars', 'all'/);
     const sql = readFileSync('supabase/migrations/20261125000000_lookup_cache.sql', 'utf8');
     expect(sql).toMatch(/enable row level security/);
