@@ -1,5 +1,9 @@
 import { beforeEach, describe, expect, test } from 'bun:test';
 import { mastodonOriginLookup, originAccountAvatar, _clearOriginAvatarForTests } from '../src/lib/origin-avatar.server';
+import {
+  _resetFailedAvatarsForTests, failedAvatarUrlsForActor, noteFailedActorAvatar,
+  noteFailedAvatar, subscribeAvatarFailures, FAILED_AVATAR_TTL_MS,
+} from '../src/lib/avatar-health';
 
 const actor = 'https://mastodon.social/users/alice';
 const picture = 'https://files.mastodon.social/accounts/avatars/new.png';
@@ -62,5 +66,42 @@ describe('verified Mastodon origin avatar fallback', () => {
     const result = await Promise.all(Array.from({ length: 8 }, () => originAccountAvatar(actor, undefined, lookup)));
     expect(result).toEqual(Array(8).fill(picture));
     expect(calls).toBe(1);
+  });
+});
+
+describe('shared browser failure history for federated avatars', () => {
+  test('all rows for the same actor see failures without local component state', () => {
+    _resetFailedAvatarsForTests();
+    let notifications = 0;
+    const unsubscribe = subscribeAvatarFailures(() => { notifications++; });
+    const a = 'https://files.mastodon.social/a.png';
+    const b = 'https://files.mastodon.social/b.png';
+    noteFailedActorAvatar(actor, a, 1000);
+    const first = failedAvatarUrlsForActor(actor, 1001);
+    expect(first).toEqual([a]);
+    expect(failedAvatarUrlsForActor(actor, 1001)).toBe(first); // stable useSyncExternalStore snapshot
+    noteFailedActorAvatar(actor, b, 1002);
+    expect(failedAvatarUrlsForActor(actor, 1003)).toEqual([a, b]);
+    expect(failedAvatarUrlsForActor('https://mastodon.social/users/bob', 1003)).toEqual([]);
+    expect(notifications).toBe(2);
+    unsubscribe();
+    _resetFailedAvatarsForTests();
+  });
+  test('failed history expires with actual broken URLs and is capped per actor', () => {
+    _resetFailedAvatarsForTests();
+    for (let i = 0; i < 8; i++) noteFailedActorAvatar(actor, `https://files.mastodon.social/${i}.png`, 1000 + i);
+    expect(failedAvatarUrlsForActor(actor, 1009)).toEqual([
+      'https://files.mastodon.social/5.png',
+      'https://files.mastodon.social/6.png',
+      'https://files.mastodon.social/7.png',
+    ]);
+    expect(failedAvatarUrlsForActor(actor, 1000 + 7 + FAILED_AVATAR_TTL_MS)).toEqual([]);
+    _resetFailedAvatarsForTests();
+  });
+  test('non-actor avatar failure still informs shared dead URL cache', () => {
+    _resetFailedAvatarsForTests();
+    noteFailedAvatar('https://files.mastodon.social/other.png', 1000);
+    expect(failedAvatarUrlsForActor(actor, 1001)).toEqual([]);
+    _resetFailedAvatarsForTests();
   });
 });
