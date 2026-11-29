@@ -323,9 +323,18 @@ export async function tokenFor(userId: string) {
 /** This person's connection changed: read it again next time. */
 /** The connection changed (connected, reconnected, disconnected): its token and what was kept for it are read afresh. */
 export function forgetConnection(userId: string) {
+  const previous = connections.get(userId);
   connections.delete(userId);
   // Block and mute lists kept for the old Fedizen account must never be used for a new one.
   forgetModeration(userId);
+  // A pending read using the previous grant may finish after disconnect or
+  // reconnect. Expire its owner-scoped cache and read generation once we
+  // obtain that prior token (never store or log the token in this map).
+  if (previous) {
+    void previous.value.then(async conn => {
+      if (conn?.access_token) forgetAccountReads(await accountKey(conn.access_token));
+    }).catch(() => {});
+  }
 }
 
 /**
