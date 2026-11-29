@@ -47,6 +47,17 @@ describe('creator translation cache: public content, target and bounded persiste
     expect(getVoiceCopy(onlyTopic, store, NOW + 60_000)).toEqual(translated);
     expect(getVoiceCopy({ ...onlyTopic, bio: 'New biography' }, store, NOW)).toBeNull();
   });
+  test('English and Portuguese dialects never share a cached translation', () => {
+    const store = memory();
+    const european = { ...input, target: 'pt-PT' };
+    const brazilian = { ...input, target: 'pt-BR' };
+    expect(putVoiceCopy(european, { ...result, bio: 'Desenho paisagens.', topic: 'Arte' }, store, NOW)).toBe(true);
+    expect(getVoiceCopy(european, store, NOW + 1)?.bio).toBe('Desenho paisagens.');
+    expect(getVoiceCopy(brazilian, store, NOW + 1)).toBeNull();
+    expect(putVoiceCopy(brazilian, { ...result, bio: 'Eu desenho paisagens.', topic: 'Arte' }, store, NOW + 2)).toBe(true);
+    expect(getVoiceCopy(european, store, NOW + 3)?.bio).toBe('Desenho paisagens.');
+    expect(getVoiceCopy(brazilian, store, NOW + 3)?.bio).toBe('Eu desenho paisagens.');
+  });
   test('a dated translation is never shown again after expiration, nor if the clock travels backward', () => {
     const store = memory();
     putVoiceCopy(input, result, store, NOW);
@@ -195,8 +206,13 @@ describe('desktop/mobile and consent are shared, not duplicated', () => {
     const v = readFileSync('src/components/social/VoiceCopy.tsx', 'utf8');
     const desktop = readFileSync('src/components/social/VoicesToKnow.tsx', 'utf8');
     const mobile = readFileSync('src/components/f7/Discover.tsx', 'utf8');
-    expect(v).toContain('targetOf(prefs, browsers)');
+    expect(v).toContain('targetLocaleOf(targetOf(prefs, browserLanguages(browsers)), browsers)');
     expect(v).toContain("addEventListener('languagechange', refresh)");
+    expect(v).toContain('target: deeplTarget(target, target)');
+    expect(v).toContain('needs && service.enabled && !service.hasEngine');
+    expect(v).toContain('Translation needs a service in Settings → Intelligence.');
+    expect(desktop).not.toContain('translation.enabled && !translation.hasEngine');
+    expect(mobile).not.toContain('v.translation.enabled && !v.translation.hasEngine');
     expect(v).toContain("(!manual && !prefs.autoCloud)");
     expect(v).toContain('useVoiceTranslationService');
     expect(v).toContain('getVoiceCopy(input)');
