@@ -51,7 +51,7 @@ export function useFollowBack(p: Person) {
   });
   // A previous row's or account's async result must never briefly show on
   // the new row, including between render and the next React effect.
-  const now = (state?.ownerId === user?.id && state?.accountId === p.id && state?.acct === p.acct
+  const now = (state && state.ownerId === user?.id && state.accountId === p.id && state.acct === p.acct
     ? state.value : null) ?? (p.id && known.has(p.id) ? 'following' : 'none');
   const activeMutation = m.variables?.ownerId === user?.id && m.variables?.accountId === p.id &&
     m.variables?.acct === p.acct;
