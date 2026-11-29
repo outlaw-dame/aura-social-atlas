@@ -114,7 +114,7 @@ function useTranslatable(item: Translatable) {
   latest.current = cacheKey;
   const [original, setOriginal] = useState(false);
   /** `waiting`: automatic translation needs a language download, which only a tap may start. */
-  const [state, setState] = useState<{ busy?: boolean; problem?: string; download?: boolean; waiting?: boolean }>({});
+  const [state, setState] = useState<{ busy?: boolean; problem?: string; download?: boolean; waiting?: 'auto' | 'asked' }>({});
   useEffect(() => { setState(x => (x.busy ? x : {})); setOriginal(false); }, [cacheKey]);
   const device = canTranslateOnDevice();
 
@@ -158,16 +158,22 @@ function useTranslatable(item: Translatable) {
         return;
       }
       last = r.error;
-      if (r.error === 'needs-download' && !manual) { setState({ download: true, waiting: true }); return; }
+      // Without a tap a download can't start. Automatic translation waits for one; a request for the whole scope
+      // goes on to the service the reader allowed, if any, and waits only when nothing else could translate it.
+      if (r.error === 'needs-download' && !manual && !asked) { setState({ download: true, waiting: 'auto' }); return; }
     }
     if (latest.current !== key && from === lang) return;
+    if (last === 'needs-download' && !manual) { setState({ download: true, waiting: 'asked' }); return; }
     setState({ problem: last });
   }, [lang, like, item, prefs, device, cloudReady, id, target, source, deeplFn, user, runner]);
 
   // Automatically once it's on screen: when the reader turned that on, or asked for the whole scope.
   const askedAll = !!scope?.all;
   useEffect(() => {
-    if (!(prefs.auto || askedAll) || !offered || !visible || done || state.busy || state.problem || state.waiting) return;
+    if (!(prefs.auto || askedAll) || !offered || !visible || done || state.busy || state.problem) return;
+    // Waiting for a download: automatic translation stops there; a scope request tries once more (the service may
+    // translate it now), then waits for a tap too.
+    if (state.waiting === 'asked' || (state.waiting === 'auto' && !askedAll)) return;
     void run(false, lang, askedAll);
   }, [prefs.auto, askedAll, offered, visible, done, state.busy, state.problem, state.waiting, run, lang]);
 
@@ -204,7 +210,9 @@ export function usePostTranslation(post: FedizenPost): PostTranslation {
 export function usePreviewTranslation(article: PostArticle | undefined, owner?: FedizenPost): { ref: (el: HTMLElement | null) => void; shown: PostArticle | undefined; line: TranslationLine | null; lang?: string } {
   const strings = useMemo(() => [article?.title ?? '', article?.description ?? ''], [article?.title, article?.description]);
   const item = useMemo<Translatable>(() => ({
-    id: `preview:${article?.url ?? ''}`, detectText: previewDetectionText(article?.title, article?.description),
+    // Its words are part of its identity: a refreshed card, or another post's card for the same address, is detected
+    // and translated again rather than shown with an older translation.
+    id: `preview:${article?.url ?? ''}\u0000${article?.title ?? ''}\u0000${article?.description ?? ''}`, detectText: previewDetectionText(article?.title, article?.description),
     // Stands in for the preview in the plan: its words, and the audience of the post that shares it.
     like: { id: `preview:${article?.url ?? ''}`, author: '', handle: '', url: article?.url ?? '', paragraphs: strings.filter(Boolean), visibility: owner?.visibility } as FedizenPost,
     job: mode => textsJob(strings, mode),

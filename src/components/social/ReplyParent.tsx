@@ -36,7 +36,8 @@ export function ReplyParent({ post: original, onTag, Gate, onSettings }: { post:
     ? <img src={avatar.src} alt="" width={32} height={32} loading="lazy" referrerPolicy="no-referrer" onError={avatar.onError} className="atlas-reply-parent-avatar atlas-avatar" />
     : <span aria-hidden="true" className="atlas-reply-parent-avatar atlas-avatar atlas-reply-parent-initial">{p.author.charAt(0)}</span>;
   const who = <>{face}<span className="atlas-reply-parent-who"><b>{p.author}</b> <span>{p.handle}</span></span></>;
-  return <Gate post={p}><section className="atlas-reply-parent" aria-label={`In reply to ${p.author}`}>
+  // The reader's filters judge what the author wrote, never a translation of it (as for every other post).
+  return <Gate post={original}><section className="atlas-reply-parent" aria-label={`In reply to ${p.author}`}>
     <div className="atlas-reply-parent-head">
       {canOpen(p)
         ? <ProfileHoverCard target={{ actor: p.actor, acct: p.acct, name: p.author }}><button type="button" className="atlas-author-button atlas-author-fill" onClick={() => openAuthor(p)} aria-label={`${p.author} ${p.handle}. Open their profile`}>{who}</button></ProfileHoverCard>
