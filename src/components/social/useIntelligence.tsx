@@ -328,8 +328,9 @@ export function useAiRunner() {
       if (!ready) return { error: 'no-key' };
       if (active?.where === 'device') {
         try { return await onDevice(async (c, model) => {
+          const worker = await tasks();
           if (permitted && !permitted()) throw new Error('translation-cancelled');
-          return (await tasks()).translateTexts(c, model, req);
+          return worker.translateTexts(c, model, req);
         }, true, permitted); } catch (e) { return { error: await problemOf(e) }; }
       }
       if (permitted && !permitted()) return { error: 'unavailable' };
