@@ -415,7 +415,11 @@ async function issuingApps(db: Awaited<ReturnType<typeof admin>>, userId: string
  */
 export async function disconnect(userId: string): Promise<{ revoked: boolean }> {
   const db = await admin();
-  const conn = await connectionFor(db, userId).catch(() => null);
+  // Never erase an owner's grant while losing its identity: if the current
+  // database connection read fails, an uncached in-flight GET could otherwise
+  // escape the previous token's epoch invalidation. A transient DB failure
+  // must be retried before reporting a successful disconnect.
+  const conn = await connectionFor(db, userId);
   let revoked = false;
   if (conn?.access_token) revoked = await revokeFedizenToken(conn.access_token, await issuingApps(db, userId));
   await forgetConnection(userId);
