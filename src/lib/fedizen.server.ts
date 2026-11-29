@@ -735,7 +735,7 @@ export async function fedizenGet(token: string, path: string, opts: { requireCom
   return microcached(account, `${opts.requireCompleteModeration ? 'strict ' : ''}${path}`, reuseFor(path), () =>
     fedizenReadBudget.schedule(
       account,
-      opts.requireCompleteModeration && /^\\/api\\/v1\\/(blocks|mutes)\\?/.test(path) ? 'moderation' : 'ordinary',
+      opts.requireCompleteModeration && (path.startsWith('/api/v1/blocks?') || path.startsWith('/api/v1/mutes?')) ? 'moderation' : 'ordinary',
       () => sendRead(token, path, account, read, isStatus, opts),
       () => waitLeft(account) > 0
         ? { status: 429, data: [], failure: 'refused' as const }
