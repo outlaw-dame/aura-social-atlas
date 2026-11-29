@@ -35,7 +35,8 @@ import { useAppBadge } from '@/components/social/useAppBadge';
 import { APP_OPEN, appOpenTarget, withoutOpen } from '@/lib/app-links';
 import { MobileFeeds } from './MobileFeeds';
 import { FollowedTagsPage, TagFeedPage } from './TagFeed';
-import { bindStack, popToRoot, postPageUrl, pushPage, showTab, tagPageUrl } from './navigation';
+import { bindStack, popToRoot, postPageUrl, pushPage, revealInApp, showTab, tagPageUrl } from './navigation';
+import { setEmbedRevealer } from '@/lib/embed-player';
 import { BlockedPeoplePage, BlockedServersPage, ModerationPage, MutedPeoplePage } from './Moderation';
 import { MobileImportPage } from './ImportPage';
 import { AppearancePage, MobileSettingsList } from './SettingsPages';
@@ -173,8 +174,8 @@ export default function AtlasMobileApp() {
   // Pushed pages (a hashtag's feed) live in the stack view laid over the tabs; see navigation.ts.
   useEffect(() => {
     let off = () => {};
-    f7ready(() => { off = bindStack(); });
-    return () => off();
+    f7ready(() => { off = bindStack(); setEmbedRevealer(revealInApp); });
+    return () => { off(); setEmbedRevealer(null); };
   }, []);
   // A hashtag in a post (or a followed-tag line) pushes its feed onto the main view, like any feed.
   useEffect(() => {

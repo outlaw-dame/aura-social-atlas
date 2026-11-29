@@ -15,6 +15,7 @@ import { OPEN_POST_EVENT, type OpenPostDetail } from '@/lib/open-post';
 import { labLive } from './live';
 import { ISS } from './data/posts';
 import { labSignIn } from './stubs/supabase';
+import { EmbedStage } from '@/components/social/EmbedStage';
 import { startReporting } from './report';
 import '@/styles.css';
 
@@ -40,6 +41,7 @@ function Lab() {
           <Suspense fallback={<div className="min-h-dvh bg-background" aria-busy="true" />}><AtlasMobileApp /></Suspense>
         </ContentFilterProvider></SocialProvider>
       </AtlasAuthProvider>
+      <EmbedStage />
     </QueryClientProvider>
   );
 }

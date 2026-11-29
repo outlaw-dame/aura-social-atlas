@@ -54,6 +54,26 @@ export function showTab(id: string) {
   f7.tab.show(`#${id}`);
 }
 
+/**
+ * Brings what holds `el` to the front, for "back to the post" from the mini player: popups over it close, a pushed
+ * page in front of its tab goes (or, if it is on the page behind the current pushed one, the stack goes back to it),
+ * and its tabs, outermost first, are shown.
+ */
+export function revealInApp(el: HTMLElement) {
+  document.querySelectorAll<HTMLElement>('.popup.modal-in').forEach(p => { if (!p.contains(el)) f7.popup.close(p); });
+  const stackPage = el.closest(`${STACK} .page`);
+  if (stackPage) {
+    if (stackPage.classList.contains('page-previous')) stackRouter()?.back();
+    return;
+  }
+  const tabs: HTMLElement[] = [];
+  for (let t = el.closest<HTMLElement>('.tab'); t; t = t.parentElement?.closest<HTMLElement>('.tab') ?? null) tabs.unshift(t);
+  const [outer, ...inner] = tabs;
+  if (outer?.id && outer.closest('.view-main') && (!outer.classList.contains('tab-active') || document.documentElement.classList.contains('atlas-stack-open'))) showTab(outer.id);
+  else if (!outer) popToRoot();
+  for (const t of inner) if (!t.classList.contains('tab-active')) f7.tab.show(t);
+}
+
 export const tagPageUrl = (tag: string) => `/tag/${encodeURIComponent(tag.toLowerCase())}/`;
 
 export const postPageUrl = (id: string) => `/post/${encodeURIComponent(id)}/`;

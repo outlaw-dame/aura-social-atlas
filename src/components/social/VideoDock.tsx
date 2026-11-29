@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import { CornerUpLeft, Pause, PictureInPicture2, Play, Volume2, VolumeX, X } from 'lucide-react';
 import { canSystemPip, closeVideo, dockFrame, seekVideo, systemPip, toggleMute, togglePlay, useVideoState } from '@/lib/video-player';
 import { clock } from '@/lib/podcast-episode';
+import { defaultCorner } from '@/lib/embed-geometry';
 
 /**
  * The floating video player (after Arc's Mini Player): when a playing video leaves the screen it floats in a
@@ -15,11 +16,17 @@ const MIN_W = 200, MAX_W = 640;
 export function VideoDock() {
   const s = useVideoState();
   const [frame, setFrame] = useState<HTMLElement | null>(null);
-  const [corner, setCorner] = useState<Corner>('br');
+  // Bottom left on tab-bar phones, clear of the Compose button; bottom right elsewhere.
+  const [corner, setCorner] = useState<Corner>(() => defaultCorner(typeof document !== 'undefined' && document.documentElement.classList.contains('atlas-has-tabbar')));
   // Unset until the reader resizes it: the default is sized to the screen (CSS).
   const [width, setWidth] = useState<number | null>(null);
   const drag = useRef<{ x: number; y: number; moved: boolean } | null>(null);
   useEffect(() => { setFrame(dockFrame()); }, []);
+  // The layout is known only once the app has laid itself out: start each floating video in the default corner for
+  // it, unless the reader has moved the player.
+  const moved = useRef(false);
+  const floating = s.mode === 'floating';
+  useEffect(() => { if (floating && !moved.current) setCorner(defaultCorner(document.documentElement.classList.contains('atlas-has-tabbar'))); }, [floating]);
   useEffect(() => {
     if (!frame) return;
     frame.dataset.corner = corner;
@@ -47,6 +54,7 @@ export function VideoDock() {
     frame.style.translate = '';
     if (!d?.moved) return;
     // Snap to the nearest corner, as picture-in-picture does on iOS.
+    moved.current = true;
     setCorner(`${e.clientY > innerHeight / 2 ? 'b' : 't'}${e.clientX > innerWidth / 2 ? 'r' : 'l'}` as Corner);
   };
   const resize = (e: React.PointerEvent) => {
