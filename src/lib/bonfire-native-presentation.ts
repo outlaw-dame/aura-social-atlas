@@ -86,8 +86,20 @@ export function mergeNativeBonfirePages(
       if (!keys.length) keys.push(`activity:${post.id}`);
       const idx = keys.map(k => at.get(k)).find((i): i is number => i !== undefined);
       if (idx !== undefined) {
-        // Same object already represented by its newest activity; retain the
-        // first boost attribution and page/scroll identity.
+        const previous = combined[idx];
+        // A later page may have the successfully hydrated REST status after an
+        // earlier GraphQL-only statusRef. Keep its richer verified content and
+        // action state, but NEVER change the original Activity ID (scroll
+        // anchor) or attribution of the first boost/relay the reader saw.
+        if (!previous.statusId && post.statusId) {
+          combined[idx] = {
+            ...post,
+            id: previous.id,
+            ...(previous.boostedBy ? { boostedBy: previous.boostedBy } : {}),
+            ...(previous.booster ? { booster: previous.booster } : {}),
+            ...(previous.relayed ? { relayed: previous.relayed } : {}),
+          };
+        }
         for (const key of keys) if (!at.has(key)) at.set(key, idx);
         continue;
       }
