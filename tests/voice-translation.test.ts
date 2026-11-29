@@ -2,6 +2,7 @@ import { describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import {
   VOICE_COPY_CACHE_MS, getVoiceCopy, putVoiceCopy, protectVoiceTokens, acceptVoiceCopy,
+  mayContinueVoiceTranslation,
 } from '../src/lib/translation/voice-copy-cache';
 import { voiceCopyGroups } from '../src/components/social/VoiceCopy';
 import type { Voice } from '../src/lib/voices';
@@ -33,6 +34,14 @@ describe('creator translation cache: public content, target and bounded persiste
     expect(getVoiceCopy({ ...input, bio: 'I painted a new picture.' }, store, NOW + 60_000)).toBeNull();
     expect(getVoiceCopy({ ...input, topic: 'Photography' }, store, NOW + 60_000)).toBeNull();
     expect(getVoiceCopy({ ...input, handle: '@other@pixelfed.social' }, store, NOW + 60_000)).toBeNull();
+  });
+  test('topic-only creators with no biography are cached without a paid retranslation', () => {
+    const store = memory();
+    const onlyTopic = { ...input, bio: '' };
+    const translated = { ...result, bio: '' };
+    expect(putVoiceCopy(onlyTopic, translated, store, NOW)).toBe(true);
+    expect(getVoiceCopy(onlyTopic, store, NOW + 60_000)).toEqual(translated);
+    expect(getVoiceCopy({ ...onlyTopic, bio: 'New biography' }, store, NOW)).toBeNull();
   });
   test('a dated translation is never shown again after expiration, nor if the clock travels backward', () => {
     const store = memory();
@@ -104,6 +113,28 @@ describe('language direction for mixed-language creator descriptions', () => {
         { source: undefined, fields: ['bio'], texts: [voice.bio] },
         { source: 'en', fields: ['topic'], texts: [voice.topic] },
       ]);
+  });
+});
+
+describe('queued cloud translation consent, account and freshness fencing', () => {
+  const start = { key: 'profile:es', scope: 'accountA|en-es|deepl|auto' };
+  const current = { ...start, enabled: true };
+  test('permits only the same committed request under the same consent', () => {
+    expect(mayContinueVoiceTranslation(start, current, true)).toBe(true);
+    expect(mayContinueVoiceTranslation(start, { ...current, enabled: false }, true)).toBe(false);
+    expect(mayContinueVoiceTranslation(start, { ...current, scope: 'accountA|en-es|deepl|NO-auto' }, true)).toBe(false);
+    expect(mayContinueVoiceTranslation(start, { ...current, scope: 'accountB|en-es|deepl|auto' }, true)).toBe(false);
+    expect(mayContinueVoiceTranslation(start, { ...current, scope: 'accountA|en-es|ai|auto' }, true)).toBe(false);
+    expect(mayContinueVoiceTranslation(start, { ...current, key: 'profile:fr' }, true)).toBe(false);
+    expect(mayContinueVoiceTranslation(start, current, false)).toBe(false);
+  });
+  test('the translation loop rechecks the current generation before each external call and state write', () => {
+    const source = readFileSync('src/components/social/VoiceCopy.tsx', 'utf8');
+    expect(source).toContain('const started = { key, scope: service.scope }');
+    expect(source).toContain('if (!allowed()) return null;');
+    expect(source).toContain('currentRequest.current.service.translate(');
+    expect(source).toContain('if (!allowed()) return;');
+    expect(source).toContain('useLayoutEffect(() => { currentRequest.current = { key, service }; }');
   });
 });
 
