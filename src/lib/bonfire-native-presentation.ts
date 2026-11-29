@@ -1,6 +1,7 @@
 import type { FedizenHome } from './fedizen.functions';
 import type { NativeBonfireSnapshot } from './bonfire-private.functions';
 import { boostFields, type FedizenPost } from './fedizen-feed';
+import { isPublicHttpsUrl } from './article-author';
 
 /**
  * The old REST timeline remains the fallback until a server-gated, identity
@@ -64,7 +65,11 @@ export function mergeNativeBonfirePages(
     !rest.connected || rest.nativeReadEnabled !== true || first.restAccountHandle !== rest.accountHandle) {
     return undefined;
   }
-  const seen = new Set<string>();
+  // A Create and a Boost have different Activity IDs but can refer to the
+  // same original post, including across page boundaries. Use only verified
+  // provider status IDs or canonical ActivityPub object URIs to coalesce
+  // them, never identical text or a common external link URL.
+  const at = new Map<string, number>();
   const combined: NativeBonfireSnapshot['posts'] = [];
   for (const page of pages) {
     if (page.status !== 'available' ||
@@ -73,10 +78,22 @@ export function mergeNativeBonfirePages(
       return undefined;
     }
     for (const post of page.posts) {
-      if (!seen.has(post.id)) {
-        seen.add(post.id);
-        combined.push(post);
+      const keys = [
+        ...(post.statusId ? [`status:${post.statusId}`] : []),
+        ...(post.statusRef ? [`status:${post.statusRef}`] : []),
+        ...(isPublicHttpsUrl(post.uri) ? [`uri:${post.uri}`] : []),
+      ];
+      if (!keys.length) keys.push(`activity:${post.id}`);
+      const idx = keys.map(k => at.get(k)).find((i): i is number => i !== undefined);
+      if (idx !== undefined) {
+        // Same object already represented by its newest activity; retain the
+        // first boost attribution and page/scroll identity.
+        for (const key of keys) if (!at.has(key)) at.set(key, idx);
+        continue;
       }
+      const next = combined.length;
+      combined.push(post);
+      for (const key of keys) at.set(key, next);
     }
   }
   const last = pages[pages.length - 1];
