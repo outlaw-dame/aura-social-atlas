@@ -34,6 +34,10 @@ These observations confirm upstream pressure and a diagnostic-logging incident, 
 
 The release gate **is still open**: this code has not by itself established any reduction in upstream request rate, eliminated 429s, or measured UI p50/p95/p99. Use deliberately consented staging browser sessions; collect redacted summaries before and after deployment, and measure time to **visible moderated content** separately. Process-local metrics are not fleet-global admission, and tunnel-excluded Railway proxy HTTP panels remain insufficient for acceptance.
 
+### SSR failure-log storm containment
+
+`src/lib/bounded-failure-log.ts` caps unexpected SSR failure diagnostics at 10 fixed, sanitized lines per active minute; subsequent failures are counted and reported once (count-only) at the next window transition. Client-disconnect classification in `src/lib/client-abort.ts` still requires actual incoming request cancellation, avoiding false suppression of upstream resets. These changes prevent one error pattern from flooding the logging transport but do **not** establish that the underlying SSR disconnect cause or Fedizen upstream slowdown is resolved. Verify staging with an approved, bounded disconnect scenario and confirm Railway has no log drops.
+
 ## Capacity/architecture limits
 
 The new Fedizen REST admission budget lives in the one web process. When Atlas scales to **N replicas**, its possible aggregate outbound request rate can grow approximately N-fold. This is not a cluster-global limiter. **Do not increase web replicas or assert horizontally scalable Fedizen ingestion** until a shared coordinator or central egress gateway enforces global concurrency/RPS and per-user quotas, with timeouts/leases, release on crash, and chaos tests. Keep OAuth secrets and moderation results owner-scoped. A distinct service can coalesce public reads but never share private responses across accounts.
