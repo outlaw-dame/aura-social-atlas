@@ -92,12 +92,19 @@ export function mergeNativeBonfirePages(
         // action state, but NEVER change the original Activity ID (scroll
         // anchor) or attribution of the first boost/relay the reader saw.
         if (!previous.statusId && post.statusId) {
+          // The later REST status may represent a DIFFERENT activity: a relay
+          // boost, a person's boost or the original Create. Its attribution is
+          // not evidence about the FIRST activity. Explicitly discard all
+          // three fields, including their absence, before restoring the first
+          // activity's provenance. Otherwise a late relay can mask a person's
+          // original boost in BoostedBy (which prioritizes relayed).
+          const { boostedBy: _newBoostedBy, booster: _newBooster, relayed: _newRelayed, ...details } = post;
           combined[idx] = {
-            ...post,
+            ...details,
             id: previous.id,
-            ...(previous.boostedBy ? { boostedBy: previous.boostedBy } : {}),
-            ...(previous.booster ? { booster: previous.booster } : {}),
-            ...(previous.relayed ? { relayed: previous.relayed } : {}),
+            ...(previous.boostedBy !== undefined ? { boostedBy: previous.boostedBy } : {}),
+            ...(previous.booster !== undefined ? { booster: previous.booster } : {}),
+            ...(previous.relayed !== undefined ? { relayed: previous.relayed } : {}),
           };
         }
         for (const key of keys) if (!at.has(key)) at.set(key, idx);
