@@ -130,10 +130,24 @@ function useTranslatable(item: Translatable) {
   const authorization = JSON.stringify([identity, target, prefs.enabled, prefs.autoCloud,
     prefs.useDevice, prefs.cloud, cloudReady, runner.where, ai?.active?.provider, ai?.active?.model]);
   const currentAuth = useRef(authorization);
+  const currentAutoPermission = useRef(prefs.auto);
   useLayoutEffect(() => {
     currentAuth.current = authorization;
     return () => { if (currentAuth.current === authorization) currentAuth.current = ''; };
   }, [authorization]);
+  useLayoutEffect(() => {
+    currentAutoPermission.current = prefs.auto;
+  }, [prefs.auto]);
+  // Only queued *automatic* work is cancelled when automatic translation
+  // is disabled. Explicitly requested whole-thread or manual translations
+  // retain their own authorization, as the reader asked for those.
+  const pendingAutomatic = useRef(false);
+  useEffect(() => {
+    if (!prefs.auto && pendingAutomatic.current) {
+      pendingAutomatic.current = false;
+      setState({});
+    }
+  }, [prefs.auto]);
   useEffect(() => { setState({}); }, [authorization]);
   const device = canTranslateOnDevice();
 
@@ -154,7 +168,11 @@ function useTranslatable(item: Translatable) {
     // A manual correction selects a new language before React commits the
     // controlled <select>; fence older requests immediately.
     if (manual && from !== lang) latest.current = key;
-    const permitted = () => prefs.enabled && currentAuth.current === authorization && latest.current === key;
+    const autoJob = !manual && !asked;
+    const permitted = () => prefs.enabled && currentAuth.current === authorization &&
+      latest.current === key && (!autoJob || currentAutoPermission.current);
+    if (autoJob) pendingAutomatic.current = true;
+    else pendingAutomatic.current = false;
     if (!permitted()) return;
     const cached = made.get(key);
     if (cached) { setDone({ ...cached, key }); setOriginal(false); setState({}); return; }
@@ -202,6 +220,7 @@ function useTranslatable(item: Translatable) {
           ...(result.detected ? { detected: result.detected } : {}) };
         made.set(key, translation);
         if (!permitted()) return;
+        pendingAutomatic.current = false;
         setDone({ ...translation, key });
         setOriginal(false);
         setState({});
@@ -215,7 +234,8 @@ function useTranslatable(item: Translatable) {
       }
     }
     if (!permitted()) return;
-    if (last === 'needs-download' && !manual) { setState({ download: true, waiting: 'asked' }); return; }
+    if (last === 'needs-download' && !manual) { pendingAutomatic.current = false; setState({ download: true, waiting: 'asked' }); return; }
+    pendingAutomatic.current = false;
     setState({ problem: last });
   }, [lang, like, item, prefs, device, cloudReady, id, identity, target, source, deeplFn, user, runner, authorization]);
 
