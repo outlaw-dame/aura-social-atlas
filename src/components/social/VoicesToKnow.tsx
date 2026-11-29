@@ -42,6 +42,7 @@ export function notFollowed(voices: Voice[], handles: string[] | undefined, pend
  */
 export function useVoicesToKnow() {
   const [page, setPage] = useState(0);
+  const [followRetry, setFollowRetry] = useState(0);
   const [kind, setKind] = useState<VoiceCategory | 'all'>('all');
   // Opens on this device's copy from the last day (kept-public.ts), then asks the server when it's over an hour old.
   const keptAvatars = useMemo(() => (typeof window === 'undefined' ? null : readKeptPublic<Awaited<ReturnType<typeof getVoiceAvatars>>>('voice-avatars', DAY)), []);
@@ -53,9 +54,9 @@ export function useVoicesToKnow() {
   // Signed in with Fedizen: leave out who they already follow there.
   const { user } = useAtlasAuth();
   const followedFn = useServerFn(getFollowedHandles);
-  const { data: followed, isPending: readingFollows, refetch: retryFollows } = useQuery({
-    queryKey: ['fedizen-followed-handles', user?.id],
-    queryFn: () => followedFn({ data: { expectedAtlasUserId: user!.id } }),
+  const { data: followed, isPending: readingFollows } = useQuery({
+    queryKey: ['fedizen-followed-handles', user?.id, followRetry],
+    queryFn: () => followedFn({ data: { expectedAtlasUserId: user!.id, ...(followRetry ? { refresh: true } : {}) } }),
     enabled: !!user, staleTime: 90_000, retry: false, refetchOnWindowFocus: true,
   });
   const { data: locallyExcluded } = useQuery<string[]>({
@@ -91,7 +92,7 @@ export function useVoicesToKnow() {
     kind, setKind, page, pages, next: () => setPage(p => p + 1), open,
     voices: voicesPage(page, list).map(v => ({ ...v, avatar: v.avatar ?? avatars?.[v.id] ?? undefined, inAtlas: !!parseHandle(v.handle) })),
     fedidbDown: !!data && kind === 'popular' && !data.sources.fedidb,
-    followStatus, retryFollows: () => { void retryFollows(); },
+    followStatus, retryFollows: () => setFollowRetry(n => n + 1),
   };
 }
 
