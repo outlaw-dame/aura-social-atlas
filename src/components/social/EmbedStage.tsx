@@ -204,8 +204,10 @@ export function EmbedStage() {
       }
       if (!wantInline) {
         const video = now.embed.kind === 'video';
-        const w = video ? Math.min(340, innerWidth * 0.62, innerHeight * 0.8) : Math.min(400, innerWidth - 2 * GAP);
-        const body = video ? w / (now.embed.aspect ?? 16 / 9) : dockedHeight(now.embed);
+        // Twitch's player needs at least 400 × 300 (its embedding rules), so its dock is never smaller.
+        const twitch = now.embed.provider === 'twitch';
+        const w = twitch ? Math.min(innerWidth - 2 * GAP, 400) : video ? Math.min(340, innerWidth * 0.62, innerHeight * 0.8) : Math.min(400, innerWidth - 2 * GAP);
+        const body = twitch ? Math.max(300, w * 3 / 4) : video ? w / (now.embed.aspect ?? 16 / 9) : dockedHeight(now.embed);
         box = collapsedNow.current ? dockBox(cornerNow.current, Math.min(300, innerWidth - 2 * GAP), PILL_H) : dockBox(cornerNow.current, w, HEADER + body);
       }
       if (wantInline !== inlineNow.current) {
