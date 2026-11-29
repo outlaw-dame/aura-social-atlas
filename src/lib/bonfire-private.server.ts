@@ -61,6 +61,8 @@ const pageInfoSchema = z.object({
 export type NativeBonfirePage = {
   nodes: BonfireActivityNode[];
   pageInfo: z.infer<typeof pageInfoSchema>;
+  /** Verified in the same query as the owner-scoped native Home. */
+  viewerAccountId?: string;
 };
 
 export function validateNativeBonfirePage(data: unknown, field: 'myFeed' | 'notifications'): NativeBonfirePage | null {
@@ -70,14 +72,23 @@ export function validateNativeBonfirePage(data: unknown, field: 'myFeed' | 'noti
   const me = (data as Record<string, unknown>).me;
   if (me === null) return null; // The caller does not have an authenticated Bonfire identity.
   if (!me || typeof me !== 'object' || Array.isArray(me)) throw new Error('Invalid Me');
-  const value = (me as Record<string, unknown>)[field];
+  // Root feedActivitiesPreloaded is still the caller's :my feed. Requiring a
+  // non-empty Me account in the SAME operation prevents anonymous fallback.
+  const viewerAccountId = (me as Record<string, unknown>).accountId;
+  if (field === 'myFeed' &&
+    (typeof viewerAccountId !== 'string' || !viewerAccountId || viewerAccountId.length > 256)) {
+    throw new Error('Missing native feed viewer identity');
+  }
+  const value = field === 'myFeed'
+    ? (data as Record<string, unknown>).home
+    : (me as Record<string, unknown>).notifications;
   if (!value || typeof value !== 'object' || Array.isArray(value)) {
     throw new Error('Missing authorized native Bonfire feed');
   }
   const obj = value as Record<string, unknown>;
   const nodes = validatedBonfireNodes(obj.edges, 20);
   const pageInfo = pageInfoSchema.parse(obj.pageInfo);
-  return { nodes, pageInfo };
+  return { nodes, pageInfo, ...(field === 'myFeed' ? { viewerAccountId: viewerAccountId as string } : {}) };
 }
 
 export async function readNativeBonfirePage(
