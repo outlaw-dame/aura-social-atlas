@@ -142,46 +142,79 @@ function useTranslatable(item: Translatable) {
     return () => { live = false; };
   }, [offered, device, lang, target, prefs.useDevice]);
 
-  /** `manual`: a tap (a download may start). `asked`: the reader asked for this scope, so the service may be used. */
+  /** `manual`: a tap (a download may start). `asked`: the reader asked for this scope. */
   const run = useCallback(async (manual: boolean, from = lang, asked = false) => {
-    if (!from) return;
+    if (!from || !prefs.enabled) return;
     const list = engines(like, prefs, { manual: manual || asked, device, cloudReady });
     if (!list.length) { if (manual) setState({ problem: noEngine(like, prefs, { device, cloudReady }) }); return; }
-    const key = `${id}|${item.version ?? ''}|${target}|${from}`;
+    const key = JSON.stringify([identity, target, from]);
+    // A manual correction selects a new language before React commits the
+    // controlled <select>; fence older requests immediately.
+    if (manual && from !== lang) latest.current = key;
+    const permitted = () => prefs.enabled && currentAuth.current === authorization && latest.current === key;
+    if (!permitted()) return;
     const cached = made.get(key);
-    if (cached) { setDone({ ...cached, key }); setOriginal(false); return; }
+    if (cached) { setDone({ ...cached, key }); setOriginal(false); setState({}); return; }
     setState({ busy: true });
     let last = 'unavailable';
     for (const e of list) {
+      if (!permitted()) return;
       const mode: Mode = e === 'device' ? 'plain' : 'html';
       const job = item.job(mode);
-      let r: { texts: string[]; detected?: string } | { error: string };
-      if (e === 'device') {
-        const go = () => translateOnDevice(job.texts, browserCode(from), browserCode(target));
-        // During a tap, start at once (a download needs the gesture); otherwise wait in line.
-        r = manual ? await go() : await (deviceQueue = deviceQueue.then(go, go)) as Awaited<ReturnType<typeof go>>;
-      } else if (e === 'deepl') {
-        r = await deeplFn({ data: { expectedAtlasUserId: user!.id, texts: job.texts, target: deeplTarget(target), ...(source || item.language ? { source: deeplSource(from) } : {}) } }).catch(() => ({ error: 'unavailable' }));
-      } else {
-        r = await runner.translate({ texts: job.texts, target, ...(source || item.language ? { source: from } : {}) });
+      // A maliciously huge ActivityPub post must not create unbounded
+      // provider requests or exhaust a browser's translation memory.
+      if (job.texts.length > 64 || job.texts.reduce((n, t) => n + t.length, 0) > 20_000) {
+        last = 'too-long';
+        break;
       }
-      if ('texts' in r) {
-        const d: Done = { texts: r.texts, mode, engine: e, ...(r.detected ? { detected: r.detected } : {}) };
-        made.set(key, d);
-        // Edited or the target changed meanwhile: keep the answer for later, show nothing stale.
-        if (latest.current !== key && from === lang) return;
-        setDone({ ...d, key }); setOriginal(false); setState({});
+      let result: { texts: string[]; detected?: string } | { error: string };
+      try {
+        if (e === 'device') {
+          const go = () => translateOnDevice(job.texts, browserCode(from), browserCode(target));
+          // A device language-pack download needs the originating tap; only
+          // non-manual on-device translations can wait in the bounded queue.
+          result = (manual ? await go() : await deviceQueue.enqueue(go, permitted)) ?? { error: 'unavailable' };
+        } else if (e === 'deepl') {
+          if (!user) return;
+          result = (await cloudQueue.enqueue(() => deeplFn({ data: {
+            expectedAtlasUserId: user.id, texts: job.texts, target: deeplTarget(target),
+            ...(source || item.language ? { source: deeplSource(from) } : {}),
+          } }), permitted)) ?? { error: 'unavailable' };
+        } else {
+          result = (await cloudQueue.enqueue(() => runner.translate({
+            texts: job.texts, target, ...(source || item.language ? { source: from } : {}),
+          }, permitted), permitted)) ?? { error: 'unavailable' };
+        }
+      } catch { result = { error: 'unavailable' }; }
+      // Provider fallback would be a NEW dispatch. Revalidate consent,
+      // owner, locale and source before touching the UI or trying it.
+      if (!permitted()) return;
+      if ('texts' in result) {
+        if (result.texts.length !== job.texts.length ||
+            result.texts.some(text => typeof text !== 'string' || text.length > 20_000)) {
+          last = 'failed';
+          continue;
+        }
+        const translation: Done = { texts: result.texts, mode, engine: e,
+          ...(result.detected ? { detected: result.detected } : {}) };
+        made.set(key, translation);
+        if (!permitted()) return;
+        setDone({ ...translation, key });
+        setOriginal(false);
+        setState({});
         return;
       }
-      last = r.error;
-      // Without a tap a download can't start. Automatic translation waits for one; a request for the whole scope
-      // goes on to the service the reader allowed, if any, and waits only when nothing else could translate it.
-      if (r.error === 'needs-download' && !manual && !asked) { setState({ download: true, waiting: 'auto' }); return; }
+      last = result.error;
+      // No automatic language-pack download without a gesture.
+      if (result.error === 'needs-download' && !manual && !asked) {
+        if (permitted()) setState({ download: true, waiting: 'auto' });
+        return;
+      }
     }
-    if (latest.current !== key && from === lang) return;
+    if (!permitted()) return;
     if (last === 'needs-download' && !manual) { setState({ download: true, waiting: 'asked' }); return; }
     setState({ problem: last });
-  }, [lang, like, item, prefs, device, cloudReady, id, target, source, deeplFn, user, runner]);
+  }, [lang, like, item, prefs, device, cloudReady, id, identity, target, source, deeplFn, user, runner, authorization]);
 
   // Automatically once it's on screen: when the reader turned that on, or asked for the whole scope.
   const askedAll = !!scope?.all;
@@ -207,7 +240,9 @@ function useTranslatable(item: Translatable) {
 
 export function usePostTranslation(post: FedizenPost): PostTranslation {
   const item = useMemo<Translatable>(() => ({
-    id: post.statusId ?? post.id, version: post.editedAt, language: post.language, detectText: detectionText(post), like: post,
+    id: post.statusId ?? post.id,
+    version: JSON.stringify([post.editedAt, post.cw, post.longform?.title, post.longform?.lede,
+      post.alt, post.pollState?.options, post.rich]), language: post.language, detectText: detectionText(post), like: post,
     job: mode => translationJob(post, mode),
   }), [post]);
   const t = useTranslatable(item);
