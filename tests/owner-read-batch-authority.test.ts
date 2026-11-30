@@ -149,7 +149,10 @@ describe('bounded owner-scoped private batch publication', () => {
       expect(i).toBeGreaterThan(-1);
       expect(body).toContain('authorizedOwnerReadBatch(context.userId,');
       expect(body).toContain("batch.authorized ? batch.value :");
-      expect(body).toContain("error: 'unavailable'");
+      // Exact typed protocol: bodyless 401/403 is retained while a failed
+      // owner witness produces the separate cache-evicting error.
+      expect(body).toContain("batch.providerDenial ?? 'authorization-unverified'");
+      expect(body).toContain('denialOf: bodylessProviderDenial');
       expect(body).not.toContain('keptHome');
       expect(body).not.toContain('savedAt:');
     }
