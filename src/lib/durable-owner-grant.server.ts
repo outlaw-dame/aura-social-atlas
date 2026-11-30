@@ -1,0 +1,72 @@
+/**
+ * Durable Fedizen OWNER grant witness (Phase 10, OFF until staged/verified).
+ *
+ * An old bearer can survive in another Railway worker's 15-second process
+ * cache, even after an atomic disconnect removes the PostgreSQL row. A token
+ * hash and process-local grant epoch are not durable owner authorization.
+ *
+ * Read the current owner row immediately before a multi-GET provider read
+ * and again just before publishing its personally authorized bodies.
+ * DB reads are per Home/thread BATCH, NOT per status or per HTTP attempt.
+ *
+ * These checks reduce the cross-process publication race but are not a
+ * transactional provider-side authorization lease: a mutation can race
+ * between the final SQL witness and response delivery. Issue #325 remains
+ * open pending fully fenced transport and multi-replica tests.
+ */
+import { accountKey, isUsableAccountGrant } from './fedizen-rate-limit';
+
+export type FreshOwnerGrant = {
+  connected: boolean;
+  generation: string | null;
+  grantKey: string | null;
+};
+export type GrantReader = (ownerId: string) => Promise<FreshOwnerGrant>;
+export type GrantWitness =
+  | { mode: 'legacy' }
+  | { mode: 'verified'; ownerId: string; grantKey: string; generation: string };
+
+const GENERATION = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+const SHORT_HASH = /^[0-9a-f]{32}$/;
+
+export function durableOwnerGrantWitnessEnabled(): boolean {
+  return typeof process !== 'undefined' &&
+    process.env['ATLAS_FEDIZEN_DURABLE_GRANT_WITNESS'] === 'verified';
+}
+
+async function liveGrant(ownerId: string, read?: GrantReader): Promise<FreshOwnerGrant> {
+  if (read) return read(ownerId);
+  const { deviceCacheConnection } = await import('./fedizen.server');
+  return deviceCacheConnection(ownerId);
+}
+
+export async function captureOwnerGrantWitness(
+  ownerId: string, bearer: string,
+  read?: GrantReader,
+  enabled = durableOwnerGrantWitnessEnabled(),
+): Promise<GrantWitness | null> {
+  if (!ownerId || !bearer) return null;
+  if (!enabled) return { mode: 'legacy' };
+  const key = await accountKey(bearer);
+  if (!SHORT_HASH.test(key) || !isUsableAccountGrant(key)) return null;
+  try {
+    const fresh = await liveGrant(ownerId, read);
+    if (!fresh.connected || fresh.grantKey !== key ||
+        typeof fresh.generation !== 'string' || !GENERATION.test(fresh.generation)) return null;
+    return { mode: 'verified', ownerId, grantKey: key, generation: fresh.generation };
+  } catch { return null; }
+}
+
+export async function isCurrentOwnerGrantWitness(
+  witness: GrantWitness | null,
+  read?: GrantReader,
+): Promise<boolean> {
+  if (!witness) return false;
+  if (witness.mode === 'legacy') return true;
+  if (!isUsableAccountGrant(witness.grantKey)) return false;
+  try {
+    const fresh = await liveGrant(witness.ownerId, read);
+    return fresh.connected && fresh.grantKey === witness.grantKey &&
+      fresh.generation === witness.generation;
+  } catch { return false; }
+}
