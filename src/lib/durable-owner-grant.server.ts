@@ -115,13 +115,16 @@ export async function mayPublishAfterDurableGrantCheck(
  */
 export type OwnerReadBatchResult<T> =
   | { authorized: true; value: T }
-  | { authorized: false };
+  | { authorized: false; providerDenial?: 'expired' | 'needs-permission' };
 
 export async function authorizedOwnerReadBatch<T>(
   ownerId: string, bearer: string, read: () => Promise<T>,
   authority: {
     capture?: typeof captureOwnerGrantWitness;
     confirm?: typeof isCurrentOwnerGrantWitness;
+    /** Only returns a fixed, bodyless provider 401/403 denial. Content
+     *  is NEVER returned from an unverified grant, regardless of callback. */
+    denialOf?: (value: T) => 'expired' | 'needs-permission' | null;
   } = {},
 ): Promise<OwnerReadBatchResult<T>> {
   const key = await accountKey(bearer);
@@ -130,6 +133,13 @@ export async function authorizedOwnerReadBatch<T>(
   const witness = await (authority.capture ?? captureOwnerGrantWitness)(ownerId, bearer);
   if (!witness || !locallyCurrent()) return { authorized: false };
   const value = await read();
+  // A genuine provider 401/403 is independently authoritative as a
+  // NEGATIVE answer. Even if a concurrent revoke or SQL timeout prevents
+  // postflight, preserve its bodyless reason so the browser will clear
+  // the old Home/query/IndexedDB representations. Never publish value.
+  const providerDenial = authority.denialOf?.(value);
+  if (providerDenial === 'expired' || providerDenial === 'needs-permission')
+    return { authorized: false, providerDenial };
   if (!(await mayPublishAfterDurableGrantCheck(locallyCurrent, witness,
     authority.confirm))) return { authorized: false };
   return { authorized: true, value };
