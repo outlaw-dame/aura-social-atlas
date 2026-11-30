@@ -24,13 +24,14 @@ disconnect, and process-local SHA-256 retirement is not a shared authority.
    `ATLAS_FEDIZEN_DURABLE_GRANT_WITNESS=verified` mode. A fresh, server-only
    `deviceCacheConnection(owner)` read verifies the exact token hash and
    durable `cache_generation` before an entire private Home/thread batch
-   starts. Another fresh read before publication prevents returning personally
-   authorized content from a grant removed/replaced **during** the upstream
-   call. Unavailable DB, missing UUID, mismatched owner/hash or new
+   starts. A small second SQL witness RPC before publication verifies the
+   same exact owner, SHA-256 grant fingerprint and consent generation without
+   SELECTing/transferring the raw bearer again, preventing publication after
+   an already committed removal/replacement. Unavailable DB, missing UUID, mismatched owner/hash or new
    same-bearer generation deny content. No OAuth secrets are sent to client.
-3. Only Home and conversation are currently wired. Two fresh DB reads per
-   successful batch, never per status, with an expected latency cost to
-   measure. Existing provider REST admission, retry limits, deletion
+3. Only Home and conversation are currently wired. One fresh owner row read
+   plus one service-only point-in-time SQL boolean check per successful
+   batch, never per status, with an expected latency cost to measure. Existing provider REST admission, retry limits, deletion
    tombstones and native fallback controls remain unchanged. The default
    mode performs **zero** new DB checks to permit safe opt-in.
 
@@ -86,3 +87,20 @@ multi-replica failure tests, and independent review.
 **Release:** DRAFT, UNMERGED, UNDEPLOYED. Feature OFF. Phase 9 and its
 parent PRs remain required and should not be merged individually while
 review/acceptance are incomplete.
+
+## Canonical postflight SQL migration
+
+Before enabling the feature in a separately isolated environment, apply
+`supabase/migrations/20261130183000_fedizen_owner_grant_witness.sql`
+**after** the existing `cache_generation` migration. The new
+`public.atlas_fedizen_grant_matches(uuid,text,uuid)` is invoker-security,
+service-role-only, indexed by `fedizen_connections.user_id`, and returns
+only an exact boolean. It takes the SHA-256 fingerprint in a PostgREST
+**RPC JSON body**, not the raw token or a URL query filter. PostgreSQL
+`sha256` hashes exactly one candidate row. A missing RPC, timeout,
+invalid token/generation or false response denies publication.
+
+`tests/postgres/fedizen-owner-grant-witness.sql` runs under a disposable
+CI PostgreSQL database, checking role grants, same-token new-consent
+generation, wrong owner, invalid fingerprint and disconnect. The test
+rolls back dummy rows. It is not a multi-Railway-worker acceptance test.
