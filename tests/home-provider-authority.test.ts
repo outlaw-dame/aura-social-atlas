@@ -141,6 +141,11 @@ describe('provider-authoritative Home first-page reconciliation', () => {
     const latest = server.slice(server.indexOf('export const getFedizenHomeLatest'),
       server.indexOf('/** Feed enrichment lives'));
     expect(latest).toContain("if (n?.status === 401) return { posts: [], error: 'expired' }");
+    // A 401 from notifications is definitive even when the simultaneous
+    // Home attempt is 429/503; its error must be classified FIRST.
+    expect(latest.indexOf("if (n?.status === 401)")).toBeGreaterThan(-1);
+    expect(latest.indexOf("if (n?.status === 401)"))
+      .toBeLessThan(latest.indexOf('if (!r || r.status !== 200)'));
   });
 
   test('Home focus and explicit Retry cannot bypass older/native content invalidation', () => {
