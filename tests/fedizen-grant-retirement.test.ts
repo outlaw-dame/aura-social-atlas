@@ -4,7 +4,7 @@ import {
   accountKey, grantSha256, isUsableAccountGrant, retireAccountGrant,
   validateAccountGrant, activateAccountGrantAfterConnect, resetRateLimitState,
 } from '../src/lib/fedizen-rate-limit';
-import { beginConnectionChange, rememberOwnerGrant, tokenFor, fedizenGet, fedizenSend } from '../src/lib/fedizen.server';
+import { beginConnectionChange, hasOwnerGrantCapacity, rememberOwnerGrant, tokenFor, fedizenGet, fedizenSend } from '../src/lib/fedizen.server';
 import { BonfireGraphQLError, requestBonfireGraphQL } from '../src/lib/bonfire-graphql.server';
 
 const originalFetch = globalThis.fetch;
@@ -119,6 +119,17 @@ describe('old grant retirement after Fedizen disconnect', () => {
     expect(isUsableAccountGrant(hash)).toBe(false);
   });
 
+  test('a full ledger rejects only the next owner, never evicting an active owner', () => {
+    const active = new Map<string, string>([
+      ['alice', 'alice-live-hash'], ['bob', 'bob-live-hash'],
+    ]);
+    expect(hasOwnerGrantCapacity(active, 'alice', 2)).toBe(true);
+    expect(hasOwnerGrantCapacity(active, 'bob', 2)).toBe(true);
+    expect(hasOwnerGrantCapacity(active, 'charlie', 2)).toBe(false);
+    expect(active.get('alice')).toBe('alice-live-hash');
+    expect(active.get('bob')).toBe('bob-live-hash');
+  });
+
   test('GraphQL reads and mutations also refuse old grants before transport dispatch', async () => {
     const token = 'retired-graphql-grant';
     retireAccountGrant(await accountKey(token));
@@ -189,7 +200,8 @@ describe('old grant retirement after Fedizen disconnect', () => {
     expect(migration).toContain('TO service_role;');
     expect(migration).toContain('pg_catalog.sha256');
     expect(migration).not.toContain('SECURITY DEFINER');
-    expect(server.match(/retireAccountGrant\(await accountKey\(/g)?.length).toBe(3);
+    expect(server).toContain('if (previousGrant?.access_token) retireAccountGrant(await accountKey(previousGrant.access_token));');
+    expect(server).toContain('if (conn?.access_token) retireAccountGrant(await accountKey(conn.access_token));');
     expect(server).toContain('isUsableAccountGrant(account)');
     expect(graphql).toContain('isUsableAccountGrant(account)');
   });
