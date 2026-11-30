@@ -18,6 +18,9 @@ describe('moderation and post-mutation disk cache invalidation', () => {
     expect(isOwnerDeviceFeedQuery(['fedizen-home', ownerA + '-other'], ownerA)).toBe(false);
     expect(isOwnerDeviceFeedQuery(['fedizen-home'], ownerA)).toBe(false);
     expect(isOwnerDeviceFeedQuery(['fedizen-home', ownerB], ownerB)).toBe(true);
+    expect(isOwnerDeviceFeedQuery(['fedizen-thread', ownerA, 'status', 'reader', 1], ownerA)).toBe(true);
+    expect(isOwnerDeviceFeedQuery(['origin-replies', ownerA, 1, 'reader', 'example.org'], ownerA)).toBe(true);
+    expect(isOwnerDeviceFeedQuery(['fedizen-thread', ownerB, 'status', 'reader', 1], ownerA)).toBe(false);
   });
 
   test('a mutation immediately fences pending writes, drops only its owner feeds and retains settings/other owner', async () => {
@@ -26,6 +29,12 @@ describe('moderation and post-mutation disk cache invalidation', () => {
     qc.setQueryData(['fedizen-home', ownerA], { posts: [{ id: 'obsolete' }] });
     qc.setQueryData(['fedizen-home', ownerA, 'older', 'cursor'], { pages: [{ posts: [] }] });
     qc.setQueryData(['fedizen-foryou', ownerA], { posts: [{ id: 'obsolete' }] });
+    qc.setQueryData(['fedizen-thread', ownerA, 'status', 'reader', 1],
+      { post: { paragraphs: ['old thread body'] } });
+    qc.setQueryData(['origin-replies', ownerA, 1, 'reader', 'example.org', 'status'],
+      { replies: [{ paragraphs: ['old origin reply'] }] });
+    qc.setQueryData(['fedizen-thread', ownerB, 'status', 'reader', 1],
+      { post: { paragraphs: ['another owner'] } });
     qc.setQueryData(['fedizen-messages', ownerA], { conversations: [{ id: 'keep' }] });
     qc.setQueryData(['fedizen-home', ownerB], { posts: [{ id: 'other-owner' }] });
     qc.setQueryData(['content-filters', ownerA], { filters: [] });
@@ -34,6 +43,11 @@ describe('moderation and post-mutation disk cache invalidation', () => {
     expect(qc.getQueryData(['fedizen-home', ownerA])).toBeUndefined();
     expect(qc.getQueryData(['fedizen-home', ownerA, 'older', 'cursor'])).toBeUndefined();
     expect(qc.getQueryData(['fedizen-foryou', ownerA])).toBeUndefined();
+    expect(qc.getQueryData(['fedizen-thread', ownerA, 'status', 'reader', 1])).toBeUndefined();
+    expect(qc.getQueryData(['origin-replies', ownerA, 1, 'reader', 'example.org', 'status']))
+      .toBeUndefined();
+    expect(qc.getQueryData(['fedizen-thread', ownerB, 'status', 'reader', 1]))
+      .toEqual({ post: { paragraphs: ['another owner'] } });
     expect(qc.getQueryData(['fedizen-messages', ownerA])).toBeDefined();
     expect(qc.getQueryData(['fedizen-home', ownerB])).toEqual({ posts: [{ id: 'other-owner' }] });
     expect(qc.getQueryData(['content-filters', ownerA])).toBeDefined();
