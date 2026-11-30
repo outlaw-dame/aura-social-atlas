@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, mock, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import {
-  accountKey, isUsableAccountGrant, retireAccountGrant,
+  accountKey, grantSha256, isUsableAccountGrant, retireAccountGrant,
   validateAccountGrant, activateAccountGrantAfterConnect, resetRateLimitState,
 } from '../src/lib/fedizen-rate-limit';
 import { beginConnectionChange, rememberOwnerGrant, tokenFor, fedizenGet, fedizenSend } from '../src/lib/fedizen.server';
@@ -18,6 +18,15 @@ const post = {
 };
 
 describe('old grant retirement after Fedizen disconnect', () => {
+  test('full grant fingerprint is deterministic and cannot act as the raw OAuth bearer', async () => {
+    const token = 'opaque-one-time-owner-grant';
+    const digest = await grantSha256(token);
+    expect(digest).toMatch(/^[0-9a-f]{64}$/);
+    expect(digest).not.toContain(token);
+    expect((await accountKey(token))).toBe(digest.slice(0, 32));
+    expect(await grantSha256(token + '-different')).not.toBe(digest);
+  });
+
   test('a late-start REST GET and write using the retired token do not reach the upstream', async () => {
     let networkCalls = 0;
     globalThis.fetch = mock(async () => {
@@ -171,7 +180,15 @@ describe('old grant retirement after Fedizen disconnect', () => {
     expect(server).toContain('if (!validateAccountGrant(key)) return null;');
     expect(server).toContain('activateAccountGrantAfterConnect(nextKey);');
     expect(server).toContain('const endChange = beginConnectionChange(userId);');
-    expect(server).toContain(".eq('user_id', userId).eq('access_token', conn.access_token).select('user_id')");
+    expect(server).toContain("await db.rpc('atlas_disconnect_fedizen_grant',");
+    expect(server).toContain('p_grant_sha256: await grantSha256(conn.access_token)');
+    expect(server).not.toContain(".eq('access_token', conn.access_token)");
+    const migration = readFileSync('supabase/migrations/20261129233000_fedizen_grant_atomic_disconnect.sql', 'utf8');
+    expect(migration).toContain('SECURITY INVOKER');
+    expect(migration).toContain('REVOKE ALL ON FUNCTION');
+    expect(migration).toContain('TO service_role;');
+    expect(migration).toContain('pg_catalog.sha256');
+    expect(migration).not.toContain('SECURITY DEFINER');
     expect(server.match(/retireAccountGrant\(await accountKey\(/g)?.length).toBe(3);
     expect(server).toContain('isUsableAccountGrant(account)');
     expect(graphql).toContain('isUsableAccountGrant(account)');
