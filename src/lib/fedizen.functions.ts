@@ -133,17 +133,23 @@ export const disconnectFedizen = createServerFn({ method: 'POST' }).middleware([
 
 /** Direct conversations (Mastodon `GET /api/v1/conversations`, which Bonfire v1.1.0-rc.1 serves) for Messages. */
 export type FedizenMessages = { connected: boolean; conversations: FedizenConversation[]; error?: 'expired' | 'unavailable' };
+
 export const getFedizenMessages = createServerFn({ method: 'GET' }).middleware([requireSupabaseAuth])
   .inputValidator(d => z.object({ expectedAtlasUserId: z.string().uuid() }).parse(d))
   .handler(async ({ data, context }): Promise<FedizenMessages> => {
-  assertFedizenSessionIntent(data.expectedAtlasUserId, context.userId);
-  const { tokenFor, fedizenGet } = await import('./fedizen.server');
-  const t = await tokenFor(context.userId);
-  if (!t) return { connected: false, conversations: [] };
-  const r = await fedizenGet(t.access_token, '/api/v1/conversations?limit=30');
-  const error = r.status === 401 ? 'expired' : r.status !== 200 ? 'unavailable' : undefined;
-  return { connected: true, conversations: fromConversations(r.data as never), error };
-});
+    assertFedizenSessionIntent(data.expectedAtlasUserId, context.userId);
+    const { tokenFor, fedizenGet } = await import('./fedizen.server');
+    const t = await tokenFor(context.userId);
+    if (!t) return { connected: false, conversations: [] };
+    const { authorizedOwnerReadBatch } = await import('./durable-owner-grant.server');
+    const batch = await authorizedOwnerReadBatch(context.userId, t.access_token, async (): Promise<FedizenMessages> => {
+      const r = await fedizenGet(t.access_token, '/api/v1/conversations?limit=30').catch(() => null);
+      const error = r?.status === 401 ? 'expired' as const : r?.status !== 200 ? 'unavailable' as const : undefined;
+      return { connected: true, conversations: r?.status === 200 ? fromConversations(r.data as never) : [],
+        ...(error ? { error } : {}) };
+    });
+    return batch.authorized ? batch.value : { connected: true, conversations: [], error: 'unavailable' };
+  });
 
 export type FedizenHome = {
   connected: boolean;
@@ -340,6 +346,7 @@ export const setHomeMarker = createServerFn({ method: 'POST' }).middleware([requ
   });
 
 /** An older page of Home (max_id cursor from the previous page's Link header), loaded before the reader reaches it. */
+
 export const getFedizenHomePage = createServerFn({ method: 'GET' }).middleware([requireSupabaseAuth])
   .inputValidator(d => z.object({ expectedAtlasUserId: z.string().uuid(), max: z.string().min(1).max(512) }).parse(d))
   .handler(async ({ data, context }): Promise<{ posts: FedizenPost[]; next?: string; error?: Problem }> => {
@@ -349,16 +356,24 @@ export const getFedizenHomePage = createServerFn({ method: 'GET' }).middleware([
     if (!PAGE_CURSOR.test(cursor)) return { posts: [], error: 'unavailable' };
     const t = await tokenFor(context.userId);
     if (!t) return { posts: [], error: 'not-connected' };
-    const r = await fedizenGet(t.access_token, `/api/v1/timelines/home?limit=20&max_id=${cursor}`).catch(() => null);
-    if (!r || r.status !== 200) return { posts: [], error: r ? problem(r.status) : 'unavailable' };
-    // A page the reader hasn't reached yet: link previews' creators within a short budget, so it never waits long.
-    return { posts: await withArticleAuthors(fromStatuses(r.data as never), 800, t.access_token), ...(r.next ? { next: r.next } : {}) };
+    const { authorizedOwnerReadBatch } = await import('./durable-owner-grant.server');
+    const batch = await authorizedOwnerReadBatch(context.userId, t.access_token, async () => {
+      // New provider authorization is required for every older Home page,
+      // not a retained server microcache from before a block or delete.
+      const r = await fedizenGet(t.access_token,
+        `/api/v1/timelines/home?limit=20&max_id=${cursor}`, { freshProvider: true }).catch(() => null);
+      if (!r || r.status !== 200) return { posts: [], error: r ? problem(r.status) : 'unavailable' as const };
+      return { posts: await withArticleAuthors(fromStatuses(r.data as never), 800, t.access_token),
+        ...(r.next ? { next: r.next } : {}) };
+    });
+    return batch.authorized ? batch.value : { posts: [], error: 'unavailable' };
   });
 
 /**
  * The newest page of Home only (no notifications), for the background check for new posts. The browser works out
  * which are new against what it shows, so this needs no cursor and can't miss posts if Fedizen's cursors change.
  */
+
 export const getFedizenHomeLatest = createServerFn({ method: 'GET' }).middleware([requireSupabaseAuth])
   .inputValidator(d => z.object({ expectedAtlasUserId: z.string().uuid() }).parse(d))
   .handler(async ({ data, context }): Promise<{ posts: FedizenPost[]; notices?: FedizenNotice[]; next?: string; error?: Problem }> => {
@@ -366,22 +381,25 @@ export const getFedizenHomeLatest = createServerFn({ method: 'GET' }).middleware
     const { tokenFor, fedizenGet } = await import('./fedizen.server');
     const t = await tokenFor(context.userId);
     if (!t) return { posts: [], error: 'not-connected' };
-    const [r, n] = await Promise.all([
-      fedizenGet(t.access_token, '/api/v1/timelines/home?limit=20', { freshProvider: true }).catch(() => null),
-      fedizenGet(t.access_token, '/api/v1/notifications?limit=20').catch(() => null),
-    ]);
-    // A definitive denial (401 or 403) on EITHER concurrently requested
-    // endpoint dominates a transient failure on the other. Never emit a
-    // partial Home response when notifications independently deny the grant.
-    const combinedError = fedizenReadError(r?.status ?? 0, n?.status ?? 0);
-    if (combinedError === 'expired' || combinedError === 'needs-permission')
-      return { posts: [], error: combinedError };
-    if (!r || r.status !== 200) return { posts: [], error: r ? problem(r.status) : 'unavailable' };
-    const [posts, notices] = await Promise.all([
-      withArticleAuthors(fromStatuses(r.data as never), 1200, t.access_token),
-      n?.status === 200 ? withActorAvatars(fromNotifications(n.data as never), 800) : Promise.resolve(null),
-    ]);
-    return { posts, ...(r.next ? { next: r.next } : {}), ...(notices ? { notices } : {}) };
+    const { authorizedOwnerReadBatch } = await import('./durable-owner-grant.server');
+    const batch = await authorizedOwnerReadBatch(context.userId, t.access_token, async () => {
+      const [r, n] = await Promise.all([
+        fedizenGet(t.access_token, '/api/v1/timelines/home?limit=20', { freshProvider: true }).catch(() => null),
+        fedizenGet(t.access_token, '/api/v1/notifications?limit=20').catch(() => null),
+      ]);
+      // A definitive denial on either simultaneous endpoint dominates the
+      // other endpoint's 200, with no partial private response.
+      const combinedError = fedizenReadError(r?.status ?? 0, n?.status ?? 0);
+      if (combinedError === 'expired' || combinedError === 'needs-permission')
+        return { posts: [], error: combinedError };
+      if (!r || r.status !== 200) return { posts: [], error: r ? problem(r.status) : 'unavailable' as const };
+      const [posts, notices] = await Promise.all([
+        withArticleAuthors(fromStatuses(r.data as never), 1200, t.access_token),
+        n?.status === 200 ? withActorAvatars(fromNotifications(n.data as never), 800) : Promise.resolve(null),
+      ]);
+      return { posts, ...(r.next ? { next: r.next } : {}), ...(notices ? { notices } : {}) };
+    });
+    return batch.authorized ? batch.value : { posts: [], error: 'unavailable' };
   });
 
 /** Feed enrichment lives in feed-enrich.server.ts (shared with native Bonfire Home); loaded on the server only. */
@@ -426,15 +444,22 @@ async function connection(userId: string, write = false): Promise<{ error: 'not-
 }
 
 /** Your Fedizen bookmarks, newest first. Each post keeps the audience its author gave it. */
+
 export const getFedizenSaved = createServerFn({ method: 'GET' }).middleware([requireSupabaseAuth])
   .inputValidator(d => me.parse(d))
   .handler(async ({ data, context }): Promise<{ posts: FedizenPost[]; error?: Problem }> => {
     assertFedizenSessionIntent(data.expectedAtlasUserId, context.userId);
     const c = await connection(context.userId);
     if ('error' in c) return { posts: [], error: c.error };
-    const { fedizenGet } = await import('./fedizen.server');
-    const r = await fedizenGet(c.token, '/api/v1/bookmarks?limit=40');
-    return r.status === 200 ? { posts: await withArticleAuthors(fromStatuses(r.data as never).map(p => ({ ...p, bookmarked: true })), 2000, c.token) } : { posts: [], error: problem(r.status) };
+    const { authorizedOwnerReadBatch } = await import('./durable-owner-grant.server');
+    const batch = await authorizedOwnerReadBatch(context.userId, c.token, async () => {
+      const { fedizenGet } = await import('./fedizen.server');
+      const r = await fedizenGet(c.token, '/api/v1/bookmarks?limit=40', { freshProvider: true }).catch(() => null);
+      return r?.status === 200
+        ? { posts: await withArticleAuthors(fromStatuses(r.data as never).map(p => ({ ...p, bookmarked: true })), 2000, c.token) }
+        : { posts: [], error: r ? problem(r.status) : 'unavailable' as const };
+    });
+    return batch.authorized ? batch.value : { posts: [], error: 'unavailable' };
   });
 
 /** Bookmark or unbookmark a Fedizen post. */
@@ -941,18 +966,22 @@ export const getFedizenLocal = createServerFn({ method: 'GET' }).middleware([req
   });
 
 /** A circle's feed: posts from the people in it (Bonfire serves circles as Mastodon lists). */
+
 export const getCircleFeed = createServerFn({ method: 'GET' }).middleware([requireSupabaseAuth])
   .inputValidator(d => me.extend({ id: ulid, max: cursorInput.optional() }).parse(d))
   .handler(async ({ data, context }): Promise<{ posts: FedizenPost[]; next?: string; error?: Problem | 'not-found' }> => {
     assertFedizenSessionIntent(data.expectedAtlasUserId, context.userId);
     const c = await connection(context.userId);
     if ('error' in c) return { posts: [], error: c.error };
-    const r = await timelinePage(c.token, `/api/v1/timelines/list/${data.id}?limit=20`, data.max);
-    if (r.status === 404) return { posts: [], error: 'not-found' };
-    if (r.status !== 200) return { posts: [], error: r.status ? problem(r.status) : 'unavailable' };
-    return { posts: r.posts, ...(r.next ? { next: r.next } : {}) };
+    const { authorizedOwnerReadBatch } = await import('./durable-owner-grant.server');
+    const batch = await authorizedOwnerReadBatch(context.userId, c.token, async () => {
+      const r = await timelinePage(c.token, `/api/v1/timelines/list/${data.id}?limit=20`, data.max, true);
+      if (r.status === 404) return { posts: [], error: 'not-found' as const };
+      if (r.status !== 200) return { posts: [], error: r.status ? problem(r.status) : 'unavailable' as const };
+      return { posts: r.posts, ...(r.next ? { next: r.next } : {}) };
+    });
+    return batch.authorized ? batch.value : { posts: [], error: 'unavailable' };
   });
-
 
 /** What Fedizen takes in a post: its upload size limits (capped by what Atlas relays) and length. */
 export const getFedizenComposeLimits = createServerFn({ method: 'GET' }).middleware([requireSupabaseAuth])
