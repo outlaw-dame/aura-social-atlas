@@ -66,6 +66,10 @@ export function useForYou(enabled: boolean) {
     queryFn: () => { if (!id) throw new Error('Atlas user is not signed in.'); return read({ data: { expectedAtlasUserId: id } }); },
     enabled: !!id && enabled && device.ready,
     staleTime: q => (q.state.data?.error ? 0 : DEVICE_FEED_FRESH_MS),
+    // A restored first page cannot fetch its older cursor while marked kept. Revalidate at expiry
+    // even if the reader stays on this tab without focusing/remounting it.
+    refetchInterval: q => q.state.data?.kept
+      ? Math.max(1_000, q.state.dataUpdatedAt + DEVICE_FEED_FRESH_MS - Date.now()) : false,
   });
   useKeep(id, 'foryou', device.ownerHandle, q.data, q.dataUpdatedAt);
   return q;
@@ -266,6 +270,8 @@ export function useLocalFeed() {
     queryKey: ['fedizen-local', id],
     queryFn: () => read({ data: { expectedAtlasUserId: id! } }),
     enabled: !!id && device.ready, staleTime: q => (q.state.data?.error ? 0 : DEVICE_FEED_FRESH_MS),
+    refetchInterval: q => q.state.data?.kept
+      ? Math.max(1_000, q.state.dataUpdatedAt + DEVICE_FEED_FRESH_MS - Date.now()) : false,
   });
   useKeep(id, 'local', device.ownerHandle, q.data, q.dataUpdatedAt);
   const older = useOlderPages(['fedizen-local', id], q.data?.posts ?? EMPTY, q.data?.next, (max: string) => read({ data: { expectedAtlasUserId: id!, max } }), !!id && !!q.data && !q.data.error && !(q.data as { kept?: true }).kept);
