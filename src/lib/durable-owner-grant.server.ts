@@ -144,3 +144,20 @@ export async function authorizedOwnerReadBatch<T>(
     authority.confirm))) return { authorized: false };
   return { authorized: true, value };
 }
+
+/**
+ * Negative provider authorizations have no private content. Classify only
+ * fixed 401/403 reasons, never pass the original result through a failed
+ * SQL postflight. A successful 200, 429, timeout, or client-derived error
+ * cannot be upgraded into a definitive denial.
+ */
+export function bodylessProviderDenial(value: unknown): 'expired' | 'needs-permission' | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  const record = value as Record<string, unknown>;
+  if (record.error !== 'expired' && record.error !== 'needs-permission') return null;
+  for (const property of ['posts', 'notices', 'conversations', 'groups']) {
+    const items = record[property];
+    if (Array.isArray(items) && items.length > 0) return null;
+  }
+  return record.error;
+}
