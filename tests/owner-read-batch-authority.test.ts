@@ -34,9 +34,9 @@ describe('bounded owner-scoped private batch publication', () => {
 
   test('provider 401/403 remain bodyless authoritative denials even after a failed SQL witness', async () => {
     for (const reason of ['expired', 'needs-permission'] as const) {
-      const token = 'provider-denial-' + reason + ALICE;
+      const token = 'provider-denial-' + reason + A;
       let confirmations = 0;
-      const result = await authorizedOwnerReadBatch(ALICE, token,
+      const result = await authorizedOwnerReadBatch(A, token,
         async () => ({ posts: [], error: reason }), {
           capture: captured,
           confirm: async () => { confirmations++; return false; },
@@ -53,7 +53,7 @@ describe('bounded owner-scoped private batch publication', () => {
 
   test('failed preflight means no provider egress and no fabricated 401', async () => {
     let requests = 0;
-    const outcome = await authorizedOwnerReadBatch(ALICE, 'owner-unverified-' + ALICE,
+    const outcome = await authorizedOwnerReadBatch(A, 'owner-unverified-' + A,
       async () => { requests++; return { posts: [], error: 'expired' as const }; },
       { capture: async () => null, denialOf: bodylessProviderDenial });
     expect(outcome).toEqual({ authorized: false });
