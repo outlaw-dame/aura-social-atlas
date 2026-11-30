@@ -219,6 +219,7 @@ jobs:
           }
           trap cleanup EXIT
           bun build src/lib/device-feed-cache.ts src/lib/device-cache-signals.ts \
+            src/lib/server-authoritative-local-sync.ts \
             --target=browser --outdir="$fixture" --minify
           cp tests/browser/device-cache-*.html "$fixture/"
           python3 -m http.server 4123 --bind 127.0.0.1 --directory "$fixture" >/dev/null 2>&1 &

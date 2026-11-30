@@ -14,7 +14,7 @@ import { discardKeptFeed } from '@/lib/kept-feeds';
 // the hook independent of framework transport's generated callback overloads.
 type VerifiedStatus = {
   connected: boolean; handle: string | null; cacheGeneration: string | null;
-  canWrite?: boolean; nativeReadEnabled?: boolean;
+  canWrite?: boolean; nativeReadEnabled?: boolean; conditionalLocalEnabled?: boolean;
 };
 
 type Done = { uid: string; epoch: number; status: VerifiedStatus | null; restored: boolean; fenceVersion: number | null };
@@ -104,7 +104,7 @@ export function useDeviceFeedReady(uid: string | undefined, feed: DeviceFeed): {
       // Cancel all owner queries, not just the active feed. The authenticated
       // server read remains available, but nothing previously cached can show.
       const mine = { predicate: (q: { queryKey: readonly unknown[] }) => q.queryKey.includes(uid) &&
-        q.queryKey[0] !== 'fedizen-status' };
+        q.queryKey[0] !== 'fedizen-device-cache-status' };
       await qc.cancelQueries(mine);
       qc.removeQueries(mine);
       if (active && epoch === deviceCacheEpoch(uid)) setDone({ uid, epoch, status: null, restored: false, fenceVersion: null });

@@ -7,6 +7,7 @@ import {
   readDeviceFeed, readIndexedPost, writeDeviceFeed,
 } from './device-feed-cache.js';
 import { broadcastDeviceCacheClear } from './device-cache-signals.js';
+import { localPageDigest, mayReuseFreshLocal } from './server-authoritative-local-sync.js';
 
 const uid = '123e4567-e89b-42d3-a456-426614174000';
 const other = '123e4567-e89b-42d3-a456-426614174001';
@@ -140,6 +141,27 @@ async function run() {
     'storage event fallback works without BroadcastChannel');
   check(cacheAgeValid(Date.now() - 1000, Date.now(), 6 * 60 * 60_000),
     'browser timestamp check rejects no valid recent answer');
+
+  // Browser WebCrypto uses the same canonical provider bytes as the
+  // server's fresh verification, with the 'kept' marker excluded.
+  const publicPage = { posts: [post('browser-public')], next: 'cursor-1' };
+  const digest = await limit(localPageDigest(publicPage));
+  check(typeof digest === 'string' && /^[a-f0-9]{64}$/.test(digest),
+    'real browser crypto produced canonical SHA-256 digest');
+  check((await limit(localPageDigest({ ...publicPage, kept: true }))) === digest,
+    'browser-only kept marker is ignored during canonical hashing');
+  check(await limit(mayReuseFreshLocal({
+    page: publicPage, claimedDigest: digest, claimedGeneration: grant,
+    generationBefore: grant, generationAfter: grant,
+    grantBoundBefore: true, grantBoundAfter: true, fullProviderAnswer: true,
+  })) === true, 'browser and server pure verifiers agree on a fresh complete page');
+  check(await limit(mayReuseFreshLocal({
+    page: publicPage, claimedDigest: digest, claimedGeneration: grant,
+    generationBefore: grant, generationAfter: renewed,
+    grantBoundBefore: true, grantBoundAfter: true, fullProviderAnswer: true,
+  })) === false, 'a changed DB grant rejects an identical public page');
+  check(await limit(localPageDigest({ posts: [{ ...post('private'), visibility: 'private' }] })) === null,
+    'browser hash rejects private content even if the server would fetch it');
 
   child.remove();
   onlyStorage.remove();
