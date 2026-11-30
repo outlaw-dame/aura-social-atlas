@@ -1259,7 +1259,16 @@ export const getFedizenThread = createServerFn({ method: 'GET' }).middleware([re
     const empty = { post: null, ancestors: [], descendants: [] };
     const c = await connection(context.userId);
     if ('error' in c) return { ...empty, error: c.error };
-    const { fedizenGet, fedizenRoomIn } = await import('./fedizen.server');
+    const [{ fedizenGet, fedizenRoomIn }, epoch] = await Promise.all([
+      import('./fedizen.server'), import('./fedizen-rate-limit'),
+    ]);
+    // A reply can be enriched after its own authenticated status GET. If a
+    // same-process grant retirement/mutation happens during that enrichment,
+    // the successful earlier GET is no longer a current content witness.
+    const account = await epoch.accountKey(c.token);
+    const startedAtEpoch = epoch.accountReadEpoch(account);
+    const mayPublish = () => epoch.isUsableAccountGrant(account) &&
+      epoch.isCurrentReadEpoch(account, startedAtEpoch);
     // Opening a conversation is what the reader is waiting on: it may use the whole of Atlas's minute with Fedizen
     // and wait for room (fedizen-instance-budget.ts). Checking an open one for new replies is ordinary work.
     const opts = data.refresh ? {} : { foreground: true };
@@ -1291,6 +1300,7 @@ export const getFedizenThread = createServerFn({ method: 'GET' }).middleware([re
       // An independently fresh root post can remain visible, but stale
       // cached ancestors/replies MUST NOT accompany it.
       const [fresh] = await withArticleAuthorsAndFaces([post], 1500);
+      if (!mayPublish()) return { ...empty, error: 'unavailable' as const };
       return { ...empty, post: fresh ?? post, error: 'unavailable' as const,
         ...(slow(ctx) ? { slow: true as const } : {}), ...(retryInMs ? { retryInMs } : {}) };
     }
@@ -1301,6 +1311,7 @@ export const getFedizenThread = createServerFn({ method: 'GET' }).middleware([re
     const { CONTEXT_REPLY_LIMIT } = await import('./thread-limits');
     const capped = raw.descendants.length >= CONTEXT_REPLY_LIMIT;
     const whole = { post: all[0]!, ancestors: all.slice(1, 1 + n), descendants: all.slice(1 + n), ...(capped ? { capped: true as const } : {}) };
+    if (!mayPublish()) return { ...empty, error: 'unavailable' as const };
     return whole;
   });
 
