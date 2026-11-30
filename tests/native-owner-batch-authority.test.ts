@@ -103,6 +103,19 @@ describe('native Bonfire owner-grant authorization, server-only', () => {
     // Fedizen had returned a harmless transient GraphQL 503.
   });
 
+
+  test('new native post previews are synchronously scoped to exact owner and cache epoch', () => {
+    const reader = readFileSync('src/components/social/useNativeNewPosts.ts', 'utf8');
+    expect(reader).toContain('useSyncExternalStore(subscribeEpoch, readEpoch, () => 0)');
+    expect(reader).toContain('pending.ownerId === id && pending.epoch === ownerEpoch');
+    expect(reader).toContain('const visible = useShownPosts(currentPending.posts)');
+    expect(reader).toContain('state.current = { shown, pending: currentPending }');
+    expect(reader).toContain('const same = w.ownerId === id && w.epoch === requestEpoch');
+    expect(reader).toContain('deviceCacheEpoch(id) !== requestEpoch');
+    expect(reader).toContain('activeOwner.current !== id || deviceCacheEpoch(id) !== epoch');
+    expect(reader).toContain('gap: currentPending.gap');
+  });
+
   test('all four native endpoint families gate the entire identity + feed + REST read', () => {
     const fn = readFileSync('src/lib/bonfire-private.functions.ts', 'utf8');
     const server = readFileSync('src/lib/bonfire-native-owner-authority.server.ts', 'utf8');
