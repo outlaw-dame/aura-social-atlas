@@ -321,6 +321,33 @@ export async function connectionFor(
 }
 
 /**
+ * Fresh, owner-scoped database read for persisted browser cache identity.
+ * Deliberately bypasses tokenFor's 15-second process-local grant cache:
+ * another Railway replica can replace the same Fedizen handle meanwhile.
+ * The opaque UUID is a *cache partition version*, never a bearer, grant
+ * capability, proof of remote visibility or permission to read a post.
+ *
+ * When migration is unavailable, throw: the client uses normal authenticated
+ * reads but will not restore any persisted personal-feed snapshot.
+ */
+export async function deviceCacheConnection(userId: string): Promise<{
+  connected: boolean; handle: string | null; scope: string; generation: string | null;
+}> {
+  const db = await admin();
+  const { data, error } = await db.from('fedizen_connections')
+    .select('account_handle, scope, cache_generation').eq('user_id', userId).maybeSingle();
+  if (error) throw new Error('Fedizen device-cache grant authority is unavailable.');
+  if (!data) return { connected: false, handle: null, scope: '', generation: null };
+  const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+  if (typeof data.account_handle !== 'string' || !data.account_handle ||
+      typeof data.cache_generation !== 'string' || !uuid.test(data.cache_generation)) {
+    throw new Error('Fedizen device-cache grant authority is incomplete.');
+  }
+  return { connected: true, handle: data.account_handle,
+    scope: data.scope, generation: data.cache_generation };
+}
+
+/**
  * The person's Fedizen connection, kept for CONNECTION_MS: every server function needs it, and a page asks for
  * several at once (Home, For You, notifications, circles…), each of which used to read it from Supabase again. Only
  * in this server's memory, never shared between people, and forgotten at once when the person connects or
