@@ -97,9 +97,10 @@ describe('native Bonfire owner-grant authorization, server-only', () => {
       readGrant: async () => { throw Error('DB unavailable'); },
       authorizedBatch: async () => { throw Error('unexpected dispatch'); },
     };
-    await expect(nativeAuthorizedOwnerBatch(ALICE, async () => ({ posts: [] }), deps))
-      .rejects.toThrow('DB unavailable');
-    // Caller catches provider/storage errors and returns unavailable with no bodies.
+    expect(await nativeAuthorizedOwnerBatch(ALICE, async () => ({ posts: [{ id: 'secret' }] }), deps))
+      .toEqual({ kind: 'authorization-unverified' });
+    // The native UI must evict cached owner bodies, not preserve them as if
+    // Fedizen had returned a harmless transient GraphQL 503.
   });
 
   test('all four native endpoint families gate the entire identity + feed + REST read', () => {
