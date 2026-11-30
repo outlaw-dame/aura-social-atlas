@@ -125,7 +125,7 @@ describe('provider-authoritative Home first-page reconciliation', () => {
     expect(home).toContain('captureOwnerGrantWitness(context.userId, t.access_token)');
     expect(home).toContain('isCurrentOwnerGrantWitness(grantWitness)');
     expect(home.indexOf('captureOwnerGrantWitness(')).toBeLessThan(home.indexOf('Promise.all([fedizenGet('));
-    expect(home.indexOf('isCurrentOwnerGrantWitness(')).toBeLessThan(home.lastIndexOf('return {\\n    connected: true'));
+    expect(home.indexOf('isCurrentOwnerGrantWitness(')).toBeLessThan(home.lastIndexOf('  return {'));
   });
 
   test('native Home retains a provider-fresh REST authorization check and handles native grant denial', () => {
