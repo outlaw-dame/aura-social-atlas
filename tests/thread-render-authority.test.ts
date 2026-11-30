@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import { QueryClient, QueryObserver } from '@tanstack/react-query';
-import { mayRenderThreadBody, type ThreadBodyWitness } from '../src/lib/thread-render-authority';
+import { mayRenderThreadBody, selectThreadFrame, type ThreadBodyWitness } from '../src/lib/thread-render-authority';
 
 const first = { post: { id: 'p', paragraphs: ['previous owner-only body'] }, descendants: [] };
 const view: ThreadBodyWitness<typeof first> = {
@@ -45,5 +45,57 @@ describe('synchronous thread render authorization', () => {
       unsubscribe();
       qc.clear();
     }
+  });
+});
+
+describe('successful provider refresh preserves mounted conversation', () => {
+  const post = (id: string, content: string) => ({
+    id, statusId: id, author: 'Fixture', handle: '@fixture',
+    url: 'https://example.org/@fixture/' + id, paragraphs: [content],
+  });
+  const initial = {
+    post: post('root', 'first'), ancestors: [],
+    descendants: [post('r1', 'deleted externally'), post('r2', 'prior edit')],
+  };
+  const refreshed = {
+    post: post('root', 'fresh'), ancestors: [],
+    descendants: [post('r2', 'edited body'), post('r3', 'arrived')],
+  };
+  const frame = {
+    id: 'root', ownerId: 'owner', epoch: 1, readerId: 'reader',
+    source: initial, data: initial, arrived: new Map<string, number>(),
+  };
+  const state = {
+    ownerId: 'owner', statusId: 'root', epoch: 1, readerId: 'reader',
+    data: refreshed, isError: false, deleted: new Set<string>(),
+  };
+
+  test('new successful data reconciles synchronously instead of unmounting', () => {
+    const result = selectThreadFrame(frame, state);
+    expect(result).not.toBeNull();
+    expect(result?.source).toBe(refreshed);
+    expect(result?.readerId).toBe('reader');
+    expect(result?.data.post.paragraphs).toEqual(['fresh']);
+    expect(result?.data.descendants.map(p => p.statusId)).toEqual(['r1', 'r2', 'r3']);
+    expect(result?.data.descendants[0].tombstone).toBe(true);
+    expect(result?.data.descendants[0].paragraphs).toEqual([]);
+    expect(result?.data.descendants[1].paragraphs).toEqual(['edited body']);
+    expect(result?.data.descendants[2].paragraphs).toEqual(['arrived']);
+  });
+  test('failed fetch, changed viewer, or removed root still withholds content', () => {
+    expect(selectThreadFrame(frame, { ...state, isError: true, data: initial })).toBeNull();
+    expect(selectThreadFrame(frame, { ...state, ownerId: 'other' })).toBeNull();
+    expect(selectThreadFrame(frame, { ...state, epoch: 2 })).toBeNull();
+    expect(selectThreadFrame(frame, { ...state, data: { ...refreshed, post: null } })).toBeNull();
+  });
+  test('partial provider context displays only the new root', () => {
+    const partial = {
+      post: post('root', 'new root'), ancestors: [],
+      descendants: [], error: 'unavailable',
+    };
+    const result = selectThreadFrame(frame, { ...state, data: partial });
+    expect(result?.data.post.paragraphs).toEqual(['new root']);
+    expect(result?.data.descendants).toEqual([]);
+    expect(result?.arrived.size).toBe(0);
   });
 });
