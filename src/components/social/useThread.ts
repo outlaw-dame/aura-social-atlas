@@ -83,6 +83,10 @@ export function useThread(statusId: string | null, _seed?: FedizenPost) {
 
   // What the reader is looking at, reconciled with each read of Fedizen.
   type View = { id: string; ownerId: string; epoch: number; readerId: string;
+    // Exact provider result which authorized this rendered conversation.
+    // Query updates land BEFORE useEffect can reconcile state: never show
+    // previous replies against a newer provider response during that interval.
+    source: NonNullable<typeof q.data>;
     data: ThreadData; arrived: ReadonlyMap<string, number> };
   const [view, setView] = useState<View | null>(null);
   useEffect(() => { failures.current = 0; opened.current = false; retryIn.current = undefined; },
@@ -99,14 +103,14 @@ export function useThread(statusId: string | null, _seed?: FedizenPost) {
           v.readerId !== readerId || live.error) {
         // A partial context response permits only its fresh root status, not
         // replies retained from a previous full provider read.
-        return { id: statusId, ownerId: id, epoch: cacheEpoch, readerId, data, arrived: new Map() };
+        return { id: statusId, ownerId: id, epoch: cacheEpoch, readerId, source: live, data, arrived: new Map() };
       }
       const r = reconcile(v.data, data, { deleted, complete: true });
-      if (!r.added.length) return { ...v, data: r.shown };
+      if (!r.added.length) return { ...v, source: live, data: r.shown };
       const arrived = new Map(v.arrived);
       const at = Date.now();
       r.added.forEach(p => arrived.set(key(p), at));
-      return { ...v, data: r.shown, arrived };
+      return { ...v, source: live, data: r.shown, arrived };
     });
   }, [q.data, id, statusId, cacheEpoch, readerId]); // eslint-disable-line react-hooks/exhaustive-deps
   // A post deleted while open becomes its placeholder at once.
@@ -138,7 +142,7 @@ export function useThread(statusId: string | null, _seed?: FedizenPost) {
 
   const current = view && view.id === statusId && view.ownerId === id &&
     view.epoch === cacheEpoch && view.readerId === readerId &&
-    !!q.data?.post ? view : null;
+    view.source === q.data && !!q.data?.post ? view : null;
   // No tapped-post seed, cross-feed cache search or retained thread can
   // authorize a status before the current Fedizen reader has answered.
   const focus = current?.data.post;
