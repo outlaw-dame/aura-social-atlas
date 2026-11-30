@@ -171,7 +171,12 @@ export const getFedizenHome = createServerFn({ method: 'GET' }).middleware([requ
   const { tokenFor, fedizenGet } = await import('./fedizen.server');
   const t = await tokenFor(context.userId);
   if (!t) return { connected: false, accountHandle: null, nativeReadEnabled: false, posts: [], notices: [] };
-  const { captureOwnerGrantWitness, isCurrentOwnerGrantWitness } = await import('./durable-owner-grant.server');
+  const { captureOwnerGrantWitness, mayPublishAfterDurableGrantCheck } = await import('./durable-owner-grant.server');
+  const epoch = await import('./fedizen-rate-limit');
+  const homeAccount = await epoch.accountKey(t.access_token);
+  const homeReadEpoch = epoch.accountReadEpoch(homeAccount);
+  const localHomeCurrent = () => epoch.isUsableAccountGrant(homeAccount) &&
+    epoch.isCurrentReadEpoch(homeAccount, homeReadEpoch);
   const grantWitness = await captureOwnerGrantWitness(context.userId, t.access_token);
   // A different Railway worker could have disconnected a grant that this
   // process still holds in tokenFor's 15-second cache. Fail closed.
@@ -193,7 +198,9 @@ export const getFedizenHome = createServerFn({ method: 'GET' }).middleware([requ
     withArticleAuthors(fromStatuses(home.data as never), 2000, t.access_token),
     withActorAvatars(fromNotifications(notes.data as never)),
   ]);
-  if (!(await isCurrentOwnerGrantWitness(grantWitness))) return {
+  // SQL consent still valid is insufficient: the same-process block/delete
+  // epoch may have advanced during the awaited database witness.
+  if (!(await mayPublishAfterDurableGrantCheck(localHomeCurrent, grantWitness))) return {
     connected: true, accountHandle: t.account_handle, nativeReadEnabled: false,
     posts: [], notices: [], error: 'unavailable',
   };
