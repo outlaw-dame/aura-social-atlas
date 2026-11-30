@@ -11,6 +11,8 @@ import { broadcastDeviceCacheClear } from './device-cache-signals.js';
 const uid = '123e4567-e89b-42d3-a456-426614174000';
 const other = '123e4567-e89b-42d3-a456-426614174001';
 const handle = 'reader@fedizen.net';
+const grant = 'f74cc6d6-37d1-4468-8b27-6bde6ce93962';
+const renewed = '95f9cb4d-6441-4787-b7a4-87103216e048';
 const post = id => ({ id, statusId: id, paragraphs: ['safe browser fixture'] });
 const page = id => ({ posts: [post(id)] });
 const output = document.getElementById('result');
@@ -67,21 +69,27 @@ async function run() {
 
   const fence = await limit(readDeviceCacheFence(uid));
   check(fence === 0, 'v1→v2 upgrade created an empty durable fence');
-  const legacy = await limit(readDeviceFeed(uid, 'local', handle));
-  check(legacy?.data.posts[0].id === 'legacy-post' && legacy.data.kept === true,
-    'v1 data survived schema upgrade without replacing its account');
-  check(legacy?.savedAt < Date.now(), 'original age was preserved');
-  check((await limit(readDeviceFeed(uid, 'local', 'wrong@fedizen.net'))) === null,
+  const legacy = await limit(readDeviceFeed(uid, 'local', handle, grant));
+  check(legacy === null,
+    'v1 data missing a verified OAuth grant generation must never be hydrated');
+  check(await limit(readDeviceCacheFence(uid)) === 0,
+    'schema migration cannot invent authorization for legacy records');
+  check((await limit(readDeviceFeed(uid, 'local', 'wrong@fedizen.net', grant))) === null,
     'different connected Fedizen handle could not hydrate');
 
   const originalEpoch = deviceCacheEpoch(uid);
-  check(await limit(writeDeviceFeed(uid, 'local', handle, page('latest-post'),
+  check(await limit(writeDeviceFeed(uid, 'local', handle, grant, page('latest-post'),
     Date.now(), originalEpoch, fence)) === true, 'first valid write');
-  const indexed = await limit(readIndexedPost(uid, 'latest-post', handle));
+  const renewedSnapshot = await limit(readDeviceFeed(uid, 'local', handle, renewed));
+  check(renewedSnapshot === null,
+    'same-handle renewed OAuth grant cannot restore previous grant content');
+  const indexed = await limit(readIndexedPost(uid, 'latest-post', handle, grant));
   check(indexed?.id === 'latest-post', 'post entity lookup is indexed by owner');
+  check(await limit(readIndexedPost(uid, 'latest-post', handle, renewed)) === null,
+    'same-handle renewed OAuth grant cannot reuse an old indexed post');
   const otherFence = await limit(readDeviceCacheFence(other));
   check(otherFence === 0, 'other owner initial generation');
-  check(await limit(writeDeviceFeed(other, 'local', handle, page('other-owner'),
+  check(await limit(writeDeviceFeed(other, 'local', handle, grant, page('other-owner'),
     Date.now(), deviceCacheEpoch(other), otherFence)) === true, 'other owner saved');
 
   // Same-origin iframe has a separate JS realm and thus a distinct in-memory
@@ -101,15 +109,15 @@ async function run() {
   await limit(clearDeviceFeedCache(uid));
   const revokedFence = await limit(readDeviceCacheFence(uid));
   check(revokedFence > fence, 'revocation rotated the durable fence');
-  check(await limit(readDeviceFeed(uid, 'local', handle)) === null, 'revoked feed removed');
-  check(await limit(readIndexedPost(uid, 'latest-post', handle)) === null, 'revoked post removed');
+  check(await limit(readDeviceFeed(uid, 'local', handle, grant)) === null, 'revoked feed removed');
+  check(await limit(readIndexedPost(uid, 'latest-post', handle, grant)) === null, 'revoked post removed');
 
   // Simulate the suspended tab missing BroadcastChannel AND localStorage,
   // then changing its stale query timestamp after this tab revoked access.
-  check(await limit(child.contentWindow.cacheChild.lateWrite(uid, handle,
+  check(await limit(child.contentWindow.cacheChild.lateWrite(uid, handle, grant,
     witness.epoch, witness.fence)) === false, 'suspended writer cannot resurrect old grant');
-  check(await limit(readDeviceFeed(uid, 'local', handle)) === null, 'late write produced no feed');
-  check((await limit(readDeviceFeed(other, 'local', handle)))?.data.posts[0].id === 'other-owner',
+  check(await limit(readDeviceFeed(uid, 'local', handle, grant)) === null, 'late write produced no feed');
+  check((await limit(readDeviceFeed(other, 'local', handle, grant)))?.data.posts[0].id === 'other-owner',
     'one owner revocation does not delete another owner');
 
   broadcastDeviceCacheClear(uid);
