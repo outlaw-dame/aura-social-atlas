@@ -84,6 +84,14 @@ export class FedizenInstanceBudget {
     return Math.max(1, this.sent[this.sent.length - cap]! + this.limits.windowMs - now);
   }
 
+  /** How long until this class could send (0: now), without taking anything: for telling a caller when to try again. */
+  roomIn(cls: BudgetClass, now = Date.now()): number {
+    if (now < this.blockedUntil) return this.blockedUntil - now;
+    this.prune(now);
+    const cap = this.cap(cls);
+    return this.sent.length < cap ? 0 : Math.max(1, this.sent[this.sent.length - cap]! + this.limits.windowMs - now);
+  }
+
   /** A request that is sent whatever the count says (a write: the reader's own action). Reads make room for it. */
   spend(now = Date.now()): void {
     this.prune(now);

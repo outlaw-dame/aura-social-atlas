@@ -43,18 +43,24 @@ export function useThread(statusId: string | null, seed?: FedizenPost) {
   const id = user?.id;
   // Reads in a row that didn't come back whole (Fedizen slow or refusing), for the retry pace.
   const failures = useRef(0);
+  // Until this conversation has been read whole once, a read is what the reader is waiting on (the server lets it use
+  // more of Atlas's minute with Fedizen); after that, reads only check for what's new. Trying again by hand is waiting too.
+  const opened = useRef(false);
+  const retryIn = useRef<number | undefined>(undefined);
   const q = useQuery({
     queryKey: ['fedizen-thread', id, statusId],
     queryFn: async () => {
       try {
-        const r = await read({ data: { expectedAtlasUserId: id!, statusId: statusId! } });
+        const r = await read({ data: { expectedAtlasUserId: id!, statusId: statusId!, ...(opened.current ? { refresh: true } : {}) } });
         failures.current = r.error && r.error !== 'not-found' ? failures.current + 1 : 0;
+        retryIn.current = r.retryInMs;
+        if (!r.error) opened.current = true;
         return r;
       } catch (e) { failures.current += 1; throw e; }
     },
     enabled: !!id && !!statusId,
     staleTime: 30_000,
-    refetchInterval: () => nextReadIn(failures.current),
+    refetchInterval: () => nextReadIn(failures.current, retryIn.current),
   });
   const [sort, setSortState] = useState<ReplySort>(savedSort);
   const setSort = (s: ReplySort) => { setSortState(s); try { localStorage.setItem(SORT_KEY, s); } catch { /* per-device convenience only */ } };
@@ -65,7 +71,7 @@ export function useThread(statusId: string | null, seed?: FedizenPost) {
   // What the reader is looking at, reconciled with each read of Fedizen.
   type View = { id: string; data: ThreadData; arrived: ReadonlyMap<string, number> };
   const [view, setView] = useState<View | null>(null);
-  useEffect(() => { failures.current = 0; }, [statusId]);
+  useEffect(() => { failures.current = 0; opened.current = false; retryIn.current = undefined; }, [statusId]);
   useEffect(() => {
     const live = q.data;
     if (!statusId || !live?.post) return;
@@ -134,7 +140,9 @@ export function useThread(statusId: string | null, seed?: FedizenPost) {
   const thread = useMemo(() => (focus ? buildThread(focus, current?.data.ancestors ?? [], [...(current?.data.descendants ?? []), ...originExtra], { sort, isMe }) : null), [focus, current?.data, originExtra, sort, isMe]);
   return {
     thread, loading: q.isLoading, refreshing: q.isFetching && !q.isLoading,
-    error: q.isError ? 'unavailable' as const : q.data?.error, refetch: () => void q.refetch(), sort, setSort, signedIn: !!user,
+    error: q.isError ? 'unavailable' as const : q.data?.error, refetch: () => { opened.current = false; void q.refetch(); }, sort, setSort, signedIn: !!user,
+    /** What's shown is the copy Atlas kept from a few minutes ago (Fedizen couldn't answer now): how old, in ms. */
+    staleMs: q.data?.stale?.ageMs,
     /** The last read failed because Fedizen didn't answer in time (or couldn't be reached), not because it refused.
      *  Only Atlas's server can tell: a request that failed on the way to Atlas itself isn't called slow. */
     slow: !q.isError && !!q.data?.slow,
