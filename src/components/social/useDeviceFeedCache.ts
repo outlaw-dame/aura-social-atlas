@@ -60,7 +60,6 @@ export function useDeviceFeedReady(uid: string | undefined, feed: DeviceFeed): {
     // replacement. The database migration uses only handle-bound records.
     if (feed === 'home') clearHomeCache(uid);
     else discardKeptFeed(uid, feed);
-    const key = [feed === 'home' ? 'fedizen-home' : feed === 'foryou' ? 'fedizen-foryou' : 'fedizen-local', uid];
     // Even with the SAME owner and consent, a previous in-memory TanStack
     // page is not a current moderation or deletion witness. Remove it before
     // declaring this new reader ready, regardless of its staleTime (Home was
