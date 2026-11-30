@@ -8,6 +8,7 @@ import {
 } from '@/lib/device-feed-cache';
 import { clearHomeCache } from '@/lib/home-timeline';
 import { discardKeptFeed } from '@/lib/kept-feeds';
+import { discardUnverifiedFirstPage } from '@/lib/device-cache-policy';
 
 /** Authenticated Atlas server status, never a browser-provided identity. */
 // The server function is a GET with no arguments. A local structural type keeps
@@ -64,9 +65,7 @@ export function useDeviceFeedReady(uid: string | undefined, feed: DeviceFeed): {
     // page is not a current moderation or deletion witness. Remove it before
     // declaring this new reader ready, regardless of its staleTime (Home was
     // Infinity). This also fences a first-page request from the old mount.
-    const evicted = qc.cancelQueries({ queryKey: key, exact: true }).then(() => {
-      qc.removeQueries({ queryKey: key, exact: true });
-    });
+    const evicted = discardUnverifiedFirstPage(qc, uid, feed);
     void qc.fetchQuery({
       queryKey: ['fedizen-device-cache-status', uid],
       queryFn: () => statusRef.current(),
