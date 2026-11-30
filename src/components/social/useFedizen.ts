@@ -120,7 +120,8 @@ export function useFedizen() {
   });
   // Cards that weren't read in time on the first load (GraphQL-only, Share only): their details are read right after,
   // with a longer allowance, and replace them in place.
-  const merged = mergeNativeBonfirePages(safeHome ?? { connected: false, accountHandle: null, posts: [], notices: [] }, nativeQuery.data?.pages);
+  const merged = mergeNativeBonfirePages(safeHome ?? { connected: false, accountHandle: null, posts: [], notices: [] },
+    safeHome?.connected ? nativeQuery.data?.pages : undefined);
   // Details already read stay applied while the next set is fetched, and aren't asked for again.
   const [readDetails, setReadDetails] = useState<Record<string, import('@/lib/fedizen-feed').FedizenPost>>({});
   const toRead = nativeCardsToRead(merged).filter(ref => !readDetails[ref]);
@@ -200,21 +201,13 @@ export function useFedizen() {
       setActionError(null);
       try {
         await drop({ data: { expectedAtlasUserId: id } });
-        // Cancel old user-bound reads before dropping their private responses;
-        // an in-flight GET must not repopulate the cache after disconnect.
-        // For You and pinned circles hold the same account's private posts; their views fall back to "Connect
-        // Fedizen" when they read again.
-        const personal = [['fedizen-foryou', id], ['fedizen-circle-feed', id], ['fedizen-tag-feed', id], ['fedizen-followed-tags', id]] as const;
-        await Promise.all([
-          qc.cancelQueries({ queryKey: key, exact: true }),
-          qc.cancelQueries({ queryKey: ['fedizen-viewer', id], exact: true }),
-          qc.cancelQueries({ queryKey: nativeKey, exact: true }),
-          ...personal.map(k => qc.cancelQueries({ queryKey: k })),
-        ]);
-        // A stale verified avatar/handle must not survive disconnect.
-        qc.setQueryData(['fedizen-viewer', id], { connected: false, viewer: null });
-        qc.removeQueries({ queryKey: nativeKey, exact: true });
-        for (const k of personal) qc.removeQueries({ queryKey: k });
+        // A Fedizen disconnect invalidates ALL owner-bound queries, not just
+        // Home/For You. This includes Local, messages, notification groups,
+        // profiles, block/mute lists, account actions and native GraphQL pages.
+        // Never leave a stale private response accessible under the same Atlas uid.
+        const mine = { predicate: (q: { queryKey: readonly unknown[] }) => q.queryKey.includes(id) };
+        await qc.cancelQueries(mine);
+        qc.removeQueries(mine);
         const disconnected: FedizenHome = {
           connected: false, accountHandle: null, posts: [], notices: [],
         };
