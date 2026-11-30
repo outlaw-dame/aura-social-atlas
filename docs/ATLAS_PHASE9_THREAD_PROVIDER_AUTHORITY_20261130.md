@@ -192,3 +192,16 @@ when the error message names one of those optional fields and indicates a
 missing-column/schema-cache problem**. An unrelated SQL/privilege/schema
 failure remains fatal and does not cause an unsafe retry or a hidden grant
 mutation. Pure tests cover both PostgREST and PostgreSQL shapes.
+
+## Reviewer P2: stalled optional IndexedDB and sign-out progress
+
+A browser IndexedDB `open()` can hang without firing success/error/blocked,
+and a transaction may never deliver completion. New bounded 4-second
+deadlines reject the optional storage operation in either case; any late
+opened connection is closed, and a late upgrade or transaction is aborted
+when possible. The synchronous in-memory authorization epoch is still
+rotated before storage work begins, so failed storage never authorizes old
+bodies. Device-cache readers already treat optional storage failure as
+an empty candidate. Sign-out may finish without disk persistence when the
+browser breaks storage; every future hydrated page still needs fresh
+server-grant verification and provider-side confirmation.
