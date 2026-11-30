@@ -166,7 +166,7 @@ export const getFedizenHome = createServerFn({ method: 'GET' }).middleware([requ
   const { tokenFor, fedizenGet } = await import('./fedizen.server');
   const t = await tokenFor(context.userId);
   if (!t) return { connected: false, accountHandle: null, nativeReadEnabled: false, posts: [], notices: [] };
-  const [home, notes] = await Promise.all([fedizenGet(t.access_token, '/api/v1/timelines/home?limit=20'), fedizenGet(t.access_token, '/api/v1/notifications?limit=20')]);
+  const [home, notes] = await Promise.all([fedizenGet(t.access_token, '/api/v1/timelines/home?limit=20', { freshProvider: true }), fedizenGet(t.access_token, '/api/v1/notifications?limit=20')]);
   const error = fedizenReadError(home.status, notes.status);
   // Do not serve an old Home on upstream failure: the OAuth grant can stay
   // unchanged while the user blocks an account directly in Fedizen or a post
@@ -337,7 +337,7 @@ export const getFedizenHomeLatest = createServerFn({ method: 'GET' }).middleware
     const t = await tokenFor(context.userId);
     if (!t) return { posts: [], error: 'not-connected' };
     const [r, n] = await Promise.all([
-      fedizenGet(t.access_token, '/api/v1/timelines/home?limit=20').catch(() => null),
+      fedizenGet(t.access_token, '/api/v1/timelines/home?limit=20', { freshProvider: true }).catch(() => null),
       fedizenGet(t.access_token, '/api/v1/notifications?limit=20').catch(() => null),
     ]);
     if (!r || r.status !== 200) return { posts: [], error: r ? problem(r.status) : 'unavailable' };
