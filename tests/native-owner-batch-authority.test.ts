@@ -1,0 +1,131 @@
+import { describe, expect, test } from 'bun:test';
+import { readFileSync } from 'node:fs';
+import {
+  nativeAuthorizedOwnerBatch, type NativeOwnerBatchDependencies,
+} from '../src/lib/bonfire-native-owner-authority.server';
+
+const ALICE = '8e971c1d-885c-473a-a44b-fced9ef342f2';
+const BOB = 'cb37c0a7-8af4-40f3-a9d4-247db0b66872';
+
+describe('native Bonfire owner-grant authorization, server-only', () => {
+  test('no owner or missing connection never reaches GraphQL', async () => {
+    let reads = 0, graph = 0;
+    const deps: NativeOwnerBatchDependencies = {
+      readGrant: async () => { reads++; return null; },
+      authorizedBatch: async (_owner, _bearer, run) => {
+        graph++; return { authorized: true, value: await run() };
+      },
+    };
+    const run = async () => { graph++; return { posts: [{ id: 'private' }] }; };
+    expect(await nativeAuthorizedOwnerBatch('', run, deps)).toEqual({ kind: 'unavailable' });
+    expect(reads).toBe(0);
+    expect(await nativeAuthorizedOwnerBatch(ALICE, run, deps)).toEqual({ kind: 'disconnected' });
+    expect({ reads, graph }).toEqual({ reads: 1, graph: 0 });
+  });
+
+  test('owner is derived from the caller and a different bearer never reaches Me', async () => {
+    const tokens = new Map([[ALICE, 'alice-token'], [BOB, 'bob-token']]);
+    let nativeMe = 0;
+    const deps: NativeOwnerBatchDependencies = {
+      readGrant: async owner => ({ access_token: tokens.get(owner) ?? '' }),
+      authorizedBatch: async (owner, token, run) => {
+        if (tokens.get(owner) !== token || owner !== ALICE) return { authorized: false };
+        return { authorized: true, value: await run() };
+      },
+    };
+    const alice = await nativeAuthorizedOwnerBatch(ALICE, async () => {
+      nativeMe++; return { viewer: 'alice' };
+    }, deps);
+    const bob = await nativeAuthorizedOwnerBatch(BOB, async () => {
+      nativeMe++; return { viewer: 'bob' };
+    }, deps);
+    expect(alice).toEqual({ kind: 'ok', value: { viewer: 'alice' } });
+    expect(bob).toEqual({ kind: 'unavailable' });
+    expect(nativeMe).toBe(1);
+  });
+
+  test('20 REST status hydration reads and one GraphQL feed use ONE batch witness', async () => {
+    let preflight = 0, postflight = 0, graph = 0, rest = 0;
+    const deps: NativeOwnerBatchDependencies = {
+      readGrant: async () => ({ access_token: 'alice-token' }),
+      authorizedBatch: async (_owner, _token, run) => {
+        preflight++;
+        const value = await run();
+        postflight++;
+        return { authorized: true, value };
+      },
+    };
+    const result = await nativeAuthorizedOwnerBatch(ALICE, async () => {
+      graph++;
+      const posts = await Promise.all(Array.from({ length: 20 }, async (_, i) => {
+        rest++; return { id: String(i) };
+      }));
+      return { posts };
+    }, deps);
+    expect(result.kind).toBe('ok');
+    expect({ preflight, postflight, graph, rest }).toEqual({
+      preflight: 1, postflight: 1, graph: 1, rest: 20,
+    });
+  });
+
+  test('revocation while REST hydration is pending withholds the whole native snapshot', async () => {
+    let hydrated!: () => void;
+    const wait = new Promise<void>(resolve => { hydrated = resolve; });
+    let entered!: () => void;
+    const began = new Promise<void>(resolve => { entered = resolve; });
+    let active = true;
+    const deps: NativeOwnerBatchDependencies = {
+      readGrant: async () => ({ access_token: 'alice-token' }),
+      authorizedBatch: async (_owner, _bearer, run) => {
+        const value = await run();
+        return active ? { authorized: true, value } : { authorized: false };
+      },
+    };
+    const pending = nativeAuthorizedOwnerBatch(ALICE, async () => {
+      entered();
+      await wait;
+      return { posts: [{ id: 'old-private' }], notices: [{ id: 'private-notice' }] };
+    }, deps);
+    await began;
+    active = false;
+    hydrated();
+    expect(await pending).toEqual({ kind: 'unavailable' });
+  });
+
+  test('database outage does not authorize a stale native body', async () => {
+    const deps: NativeOwnerBatchDependencies = {
+      readGrant: async () => { throw Error('DB unavailable'); },
+      authorizedBatch: async () => { throw Error('unexpected dispatch'); },
+    };
+    await expect(nativeAuthorizedOwnerBatch(ALICE, async () => ({ posts: [] }), deps))
+      .rejects.toThrow('DB unavailable');
+    // Caller catches provider/storage errors and returns unavailable with no bodies.
+  });
+
+  test('all four native endpoint families gate the entire identity + feed + REST read', () => {
+    const fn = readFileSync('src/lib/bonfire-private.functions.ts', 'utf8');
+    const server = readFileSync('src/lib/bonfire-native-owner-authority.server.ts', 'utf8');
+    expect(fn).toContain("await import('./bonfire-native-owner-authority.server')");
+    expect(server).toContain('authorizedOwnerReadBatch(ownerId, grant.access_token, read)');
+    expect(server).toContain("if (!grant?.access_token) return { kind: 'disconnected' }");
+    for (const [endpoint, next] of [
+      ['getNativeBonfireSnapshot', 'getNativeBonfireHomeContinuation'],
+      ['getNativeBonfireHomeContinuation', 'getNativeHomeDetails'],
+      ['getNativeHomeDetails', 'getNativeBonfireHomeLatest'],
+      ['getNativeBonfireHomeLatest', 'END_OF_FILE'],
+    ]) {
+      const start = fn.indexOf('export const ' + endpoint + ' = ');
+      expect(start).toBeGreaterThan(-1);
+      const end = next === 'END_OF_FILE' ? fn.length : fn.indexOf('export const ' + next + ' = ', start);
+      const body = fn.slice(start, end);
+      expect(body).toContain('assertFedizenSessionIntent(data.expectedAtlasUserId, context.userId)');
+      expect(body).toContain("nativeBonfireReadEnabled(process.env['ATLAS_BONFIRE_NATIVE_GRAPHQL_READS'])");
+      expect(body).toContain('nativeAuthorizedOwnerBatch(context.userId,');
+      expect(body).toContain('verifiedNativeBonfireConnection(data.expectedAtlasUserId, context.userId)');
+      expect(body.indexOf('nativeAuthorizedOwnerBatch(context.userId,')).toBeLessThan(
+        body.indexOf('verifiedNativeBonfireConnection(data.expectedAtlasUserId, context.userId)'));
+      expect(body).toContain("batch.kind === 'ok' ? batch.value");
+      expect(body).toContain("'disconnected' : 'unavailable'");
+    }
+  });
+});
