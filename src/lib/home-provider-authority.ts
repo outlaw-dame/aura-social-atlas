@@ -42,3 +42,19 @@ export function refreshedHomeHead<P extends { id: string }>(
   const byId = new Map(provider.map(p => [p.id, p]));
   return current.map(old => byId.get(old.id) ?? old);
 }
+
+/**
+ * A definitive provider denial invalidates all of the owner's local feed
+ * representations, even when a concurrent cosmetic query update replaced the
+ * first-page object. Query object equality protects successful CONTENT merges,
+ * never authorization DENIALS: otherwise an unrelated re-render could preserve
+ * revoked cards. A changed owner or cache epoch, however, makes the denial
+ * belong to a different authorization generation and must not revoke it.
+ */
+export function homeDenialRequiresRevocation(
+  error: unknown, requestedOwner: string, activeOwner: string | undefined,
+  dispatchedEpoch: number, currentEpoch: number,
+): boolean {
+  return (error === 'expired' || error === 'not-connected' || error === 'needs-permission') &&
+    requestedOwner === activeOwner && dispatchedEpoch === currentEpoch;
+}
