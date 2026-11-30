@@ -6,7 +6,7 @@ import { BREAKER, mayAskFedizen, noteFedizenAnswered, noteFedizenTimeout, noteFe
 import { noteFedizenFetch as noteFetch } from './fedizen-request-stages.server';
 import { FEDIZEN_USER_AGENT, transportDetail, type FedizenTransportFailure } from './fedizen-http';
 import { FEDIZEN, FEDIZEN_API_SCOPE } from './fedizen-feed';
-import { accountKey, accountReadEpoch, isCurrentReadEpoch, isUsableAccountGrant, retireAccountGrant, validateAccountGrant, cachedStatus, forgetAccountReads, holdForLimit, keepStatus, noteRateLimited, waitLeft } from './fedizen-rate-limit';
+import { accountKey, accountReadEpoch, accountGrantEpoch, isCurrentReadEpoch, isCurrentGrantEpoch, isUsableAccountGrant, retireAccountGrant, validateAccountGrant, activateAccountGrantAfterConnect, grantSha256, cachedStatus, forgetAccountReads, holdForLimit, keepStatus, noteRateLimited, waitLeft } from './fedizen-rate-limit';
 import { forgetModeration } from './moderation-cache.server';
 import { z } from 'zod';
 
@@ -284,21 +284,30 @@ export async function finishConnect(userId: string, code: string, state: string)
   const { grant } = exchange;
   const handle = await verifyFedizenReadGrant(grant.access_token);
   if (!handle) return { ok: false as const, error: 'Fedizen could not verify the connected account. Connect again.' };
-  // Even when the 15-second connection cache was evicted, a GET started
-  // earlier may still be using the old grant. Capture its identity before
-  // the upsert replaces the durable row. A failed read must not allow an
-  // untracked connection swap.
-  const previousGrant = await connectionFor(db, userId);
-  const row = { user_id: userId, access_token: grant.access_token, scope: grant.scope, account_handle: handle };
-  // Remember the issuing app so Disconnect can revoke with it (migration 0005); without the column, save as before.
-  let { error: saveError } = await db.from('fedizen_connections').upsert({ ...row, client_id: app.client_id });
-  if (saveError?.code === '42703') ({ error: saveError } = await db.from('fedizen_connections').upsert(row));
-  await forgetConnection(userId);
-  // The cache may no longer know an older grant; fence the durable previous
-  // grant as well before acknowledging the connection change.
-  if (previousGrant?.access_token) retireAccountGrant(await accountKey(previousGrant.access_token));
-  if (saveError) throw new Error('Could not save Fedizen connection.');
-  return { ok: true as const };
+  // Lock this owner's grant before any storage lookup or upsert. Previous
+  // handlers may hold an old bearer even after their 15-second cache entry
+  // expired. They must not dispatch while we replace the connection.
+  const endChange = beginConnectionChange(userId, true);
+  try {
+    await forgetConnection(userId);
+    const previousGrant = await connectionFor(db, userId);
+    if (previousGrant?.access_token) retireAccountGrant(await accountKey(previousGrant.access_token));
+    const row = { user_id: userId, access_token: grant.access_token, scope: grant.scope, account_handle: handle };
+    // Remember the issuing app so Disconnect can revoke with it (migration 0005); without the column, save as before.
+    let { error: saveError } = await db.from('fedizen_connections').upsert({ ...row, client_id: app.client_id });
+    if (saveError?.code === '42703') ({ error: saveError } = await db.from('fedizen_connections').upsert(row));
+    await forgetConnection(userId);
+    if (saveError) throw new Error('Could not save Fedizen connection.');
+    // A previously retired hash can be reactivated ONLY by this completed
+    // owner-consented OAuth exchange and durable DB upsert.
+    const nextKey = await accountKey(grant.access_token);
+    activateAccountGrantAfterConnect(nextKey);
+    // Capacity was reserved before the DB upsert; no valid grant is evicted.
+    if (!rememberOwnerGrant(userId, nextKey)) throw new Error('Fedizen connection capacity exceeded.');
+    return { ok: true as const };
+  } finally {
+    endChange();
+  }
 }
 
 export async function connectionFor(
@@ -322,21 +331,73 @@ const CONNECTION_MS = 15_000;
 type ConnectionValue = Awaited<ReturnType<typeof connectionFor>>;
 type ConnectionEntry = { until: number; value: Promise<ConnectionValue>; resolved?: ConnectionValue };
 const connections = new Map<string, ConnectionEntry>();
+/**
+ * Connection changes are serialized per owner in this process, not across
+ * owners. Preserve the last observed bearer hash beyond the 15-second
+ * Supabase cache TTL: a late-start handler can still hold the old token.
+ * Never evict an existing ACTIVE owner merely to admit another user. When
+ * capacity is reached, reject new owner admission (fail closed) until the
+ * process is rescaled with a distributed authority/lease implementation.
+ */
+const changingConnections = new Set<string>();
+const ownerGrantKeys = new Map<string, string>();
+const OWNER_GRANT_LIMIT = 5_000;
+export function hasOwnerGrantCapacity(keys: ReadonlyMap<string, string>, userId: string, limit = OWNER_GRANT_LIMIT): boolean {
+  return keys.has(userId) || keys.size < limit;
+}
+/** Server-only owner-grant ledger; exported for deterministic race tests. */
+export function rememberOwnerGrant(userId: string, key: string): boolean {
+  if (!hasOwnerGrantCapacity(ownerGrantKeys, userId)) return false;
+  const old = ownerGrantKeys.get(userId);
+  if (old && old !== key) retireAccountGrant(old);
+  ownerGrantKeys.delete(userId);
+  ownerGrantKeys.set(userId, key);
+  return true;
+}
+/** Server-only local transaction fence; never called with browser-owned identity. */
+export function beginConnectionChange(userId: string, reserveNewOwner = false): () => void {
+  if (changingConnections.has(userId)) throw new Error('Fedizen connection change already in progress.');
+  if (reserveNewOwner && !hasOwnerGrantCapacity(ownerGrantKeys, userId)) {
+    throw new Error('Fedizen connection capacity exceeded.');
+  }
+  changingConnections.add(userId);
+  // Reserve a slot through OAuth's DB upsert; a concurrent owner may not
+  // exhaust capacity after consent but before the grant is tracked.
+  if (reserveNewOwner && !ownerGrantKeys.has(userId)) ownerGrantKeys.set(userId, '');
+  const knownKey = ownerGrantKeys.get(userId);
+  if (knownKey) retireAccountGrant(knownKey);
+  connections.delete(userId);
+  forgetModeration(userId);
+  return () => {
+    if (ownerGrantKeys.get(userId) === '') ownerGrantKeys.delete(userId);
+    connections.delete(userId);
+    changingConnections.delete(userId);
+  };
+}
 export async function tokenFor(userId: string) {
+  if (changingConnections.has(userId)) return null;
+  // Capacity is not the same as "disconnected"; surface a server error rather
+  // than misreporting a valid grant as absent. Existing owners stay admitted.
+  if (!hasOwnerGrantCapacity(ownerGrantKeys, userId)) {
+    throw new Error('Fedizen owner grant admission capacity exceeded.');
+  }
   const hit = connections.get(userId);
-  if (hit && hit.until > Date.now()) return hit.value;
+  if (hit && hit.until > Date.now()) {
+    const cached = await hit.value;
+    return !changingConnections.has(userId) && connections.get(userId) === hit ? cached : null;
+  }
   // A Supabase lookup may complete after disconnect/reconnect has evicted
   // this entry. Returning that late grant would let new requests use a
   // revoked connection even if the cache had already been invalidated.
   const entry: ConnectionEntry = { until: Date.now() + CONNECTION_MS, value: Promise.resolve(null) };
   const value = admin().then(db => connectionFor(db, userId)).then(async conn => {
-    if (connections.get(userId) !== entry) return null;
+    if (changingConnections.has(userId) || connections.get(userId) !== entry) return null;
     if (conn?.access_token) {
       const key = await accountKey(conn.access_token);
-      // A disconnected account must not resurrect a previously retired
-      // grant through a stale Supabase result that completed after eviction.
-      if (connections.get(userId) !== entry) return null;
-      validateAccountGrant(key);
+      // A stale DB response, even when its row still exists because deletion
+      // failed, cannot unretire a bearer without a fresh OAuth reconnect.
+      if (changingConnections.has(userId) || connections.get(userId) !== entry) return null;
+      if (!validateAccountGrant(key) || !rememberOwnerGrant(userId, key)) return null;
     }
     entry.resolved = conn;
     return conn;
@@ -422,22 +483,43 @@ async function issuingApps(db: Awaited<ReturnType<typeof admin>>, userId: string
  * The local copy goes even if Fedizen can't be reached; the person can still revoke Atlas in Fedizen's settings.
  */
 export async function disconnect(userId: string): Promise<{ revoked: boolean }> {
-  const db = await admin();
-  // Never erase an owner's grant while losing its identity: if the current
-  // database connection read fails, an uncached in-flight GET could otherwise
-  // escape the previous token's epoch invalidation. A transient DB failure
-  // must be retried before reporting a successful disconnect.
-  const conn = await connectionFor(db, userId);
-  let revoked = false;
-  if (conn?.access_token) revoked = await revokeFedizenToken(conn.access_token, await issuingApps(db, userId));
-  await forgetConnection(userId);
-  const { error } = await db.from('fedizen_connections').delete().eq('user_id', userId);
-  await forgetConnection(userId); // and again, in case a read landed in between
-  // Some valid old reads may have outlived a TTL-evicted connection cache.
-  // The durable pre-delete grant provides the final old-owner epoch fence.
-  if (conn?.access_token) retireAccountGrant(await accountKey(conn.access_token));
-  if (error) throw new Error('Could not disconnect Fedizen account.');
-  return { revoked };
+  // Fence known owner grants synchronously, BEFORE a potentially slow
+  // Supabase read or Fedizen's best-effort /oauth/revoke. Never let a second
+  // owner mutation run concurrently in this process.
+  const endChange = beginConnectionChange(userId);
+  try {
+    await forgetConnection(userId);
+    const db = await admin();
+    // A DB failure cannot be mistaken for a confirmed disconnect.
+    const conn = await connectionFor(db, userId);
+    if (conn?.access_token) retireAccountGrant(await accountKey(conn.access_token));
+    let revoked = false;
+    if (conn?.access_token) revoked = await revokeFedizenToken(conn.access_token, await issuingApps(db, userId));
+    // One atomic SQL operation compares the existing row to a SHA-256
+    // fingerprint and deletes only the exact old grant. Never place a raw
+    // OAuth bearer in a PostgREST URL filter, logs or a client-visible field.
+    // Missing migration/error must fail closed, not fall back to an unsafe
+    // unconditional owner delete.
+    if (conn?.access_token) {
+      const { data, error } = await db.rpc('atlas_disconnect_fedizen_grant', {
+        p_user_id: userId,
+        p_grant_sha256: await grantSha256(conn.access_token),
+      });
+      if (error) throw new Error('Could not disconnect Fedizen account.');
+      if (data !== true) throw new Error('Fedizen connection changed during disconnect.');
+    }
+    await forgetConnection(userId);
+    if (conn?.access_token) retireAccountGrant(await accountKey(conn.access_token));
+    return { revoked };
+  } finally {
+    // Keep the retirement tombstone (separate bounded table), but release
+    // this owner's active-ledger slot: disconnect and any failed deletion
+    // must not permanently consume admission capacity.
+    ownerGrantKeys.delete(userId);
+    // Never restore an old locally retired hash on a transient DB failure.
+    // Only a newly authorized OAuth connection may activate it again.
+    endChange();
+  }
 }
 
 /** Server-side schema projection for each private endpoint Atlas reads.
@@ -1079,11 +1161,14 @@ export async function fedizenSend(token: string, method: 'POST' | 'PUT' | 'DELET
   if (payload && !payload.success) throw new Error('Unsupported Fedizen write body.');
   const account = await accountKey(token);
   if (!isUsableAccountGrant(account)) return { status: 401, data: null };
-  if (!(await holdForLimit(account))) return { status: 429, data: null };
-  if (!isUsableAccountGrant(account)) return { status: 401, data: null };
+  const grantEpoch = accountGrantEpoch(account);
+  if (!(await holdForLimit(account))) {
+    return { status: !isUsableAccountGrant(account) || !isCurrentGrantEpoch(account, grantEpoch) ? 401 : 429, data: null };
+  }
+  if (!isUsableAccountGrant(account) || !isCurrentGrantEpoch(account, grantEpoch)) return { status: 401, data: null };
   // Whatever this account changes, its earlier reads may no longer be true (its own like, boost or reply).
   forgetAccountReads(account);
-  fedizenInstanceBudget.spend(); // a write is never refused here, but reads make room for it
+  fedizenInstanceBudget.spend(); // Count an admitted owner mutation before dispatch, never retry it
   let response: Response;
   try {
     response = await fetch(`${FEDIZEN}${path}`, {
@@ -1095,19 +1180,29 @@ export async function fedizenSend(token: string, method: 'POST' | 'PUT' | 'DELET
       cache: 'no-store',
     });
   } catch (e) {
+    if (!isUsableAccountGrant(account) || !isCurrentGrantEpoch(account, grantEpoch)) return { status: 401, data: null };
     console.error('Fedizen write unreachable', { why: transportDetail(e) });
     return { status: 503, data: null };
   }
   forgetAccountReads(account); // and again once the write is done, in case a read landed in between
+  // The upstream mutation may have committed, but its owner disconnected
+  // while the response was pending. Discard the entire reply before parsing.
+  if (!isUsableAccountGrant(account) || !isCurrentGrantEpoch(account, grantEpoch)) {
+    await response.body?.cancel().catch(() => {});
+    return { status: 401, data: null };
+  }
   if (!response.ok) {
     await response.body?.cancel().catch(() => {});
+    if (!isUsableAccountGrant(account) || !isCurrentGrantEpoch(account, grantEpoch)) return { status: 401, data: null };
     if (response.status === 429) fedizenInstanceBudget.noteLimited(noteRateLimited(account, response.headers.get('retry-after')));
     return { status: response.status, data: null };
   }
   try {
     const parsed = writeReply.safeParse(await readBoundedFedizenJson(response, 65536));
+    if (!isUsableAccountGrant(account) || !isCurrentGrantEpoch(account, grantEpoch)) return { status: 401, data: null };
     return { status: response.status, data: parsed.success ? parsed.data : null };
   } catch {
+    if (!isUsableAccountGrant(account) || !isCurrentGrantEpoch(account, grantEpoch)) return { status: 401, data: null };
     // A 2xx with an empty or unreadable body (DELETE answers {}): the write happened, so report success without state.
     return { status: response.status, data: null };
   }
@@ -1133,8 +1228,13 @@ export async function fedizenUpload(token: string, file: Blob, name: string, des
   form.set('file', file, name.replace(/[^\w.-]+/g, '_').slice(0, 100) || 'upload');
   if (description.trim()) form.set('description', description.trim());
   const account = await accountKey(token);
-  if (!(await holdForLimit(account))) return { status: 429 };
-  fedizenInstanceBudget.spend();
+  if (!isUsableAccountGrant(account)) return { status: 401 };
+  const grantEpoch = accountGrantEpoch(account);
+  if (!(await holdForLimit(account))) {
+    return { status: !isUsableAccountGrant(account) || !isCurrentGrantEpoch(account, grantEpoch) ? 401 : 429 };
+  }
+  if (!isUsableAccountGrant(account) || !isCurrentGrantEpoch(account, grantEpoch)) return { status: 401 };
+  fedizenInstanceBudget.spend(); // Count the accepted media upload before outbound dispatch
   let response: Response;
   try {
     response = await fetch(`${FEDIZEN}/api/v2/media`, {
@@ -1147,19 +1247,25 @@ export async function fedizenUpload(token: string, file: Blob, name: string, des
       cache: 'no-store',
     });
   } catch {
-    return { status: 503 };
+    return { status: (isUsableAccountGrant(account) && isCurrentGrantEpoch(account, grantEpoch)) ? 503 : 401 };
+  }
+  if (!isUsableAccountGrant(account) || !isCurrentGrantEpoch(account, grantEpoch)) {
+    await response.body?.cancel().catch(() => {});
+    return { status: 401 };
   }
   if (!response.ok) {
     await response.body?.cancel().catch(() => {});
+    if (!isUsableAccountGrant(account) || !isCurrentGrantEpoch(account, grantEpoch)) return { status: 401 };
     if (response.status === 429) fedizenInstanceBudget.noteLimited(noteRateLimited(account, response.headers.get('retry-after')));
     return { status: response.status };
   }
   try {
     const m = uploadedSchema.safeParse(await readBoundedFedizenJson(response, 65536));
+    if (!isUsableAccountGrant(account) || !isCurrentGrantEpoch(account, grantEpoch)) return { status: 401 };
     if (!m.success) return { status: 502 };
     const preview = m.data.preview_url && /^https:\/\//.test(m.data.preview_url) ? m.data.preview_url : undefined;
     return { status: response.status, id: m.data.id, ...(preview ? { preview } : {}) };
   } catch {
-    return { status: 502 };
+    return { status: (isUsableAccountGrant(account) && isCurrentGrantEpoch(account, grantEpoch)) ? 502 : 401 };
   }
 }
