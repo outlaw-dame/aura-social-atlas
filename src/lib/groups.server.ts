@@ -198,9 +198,20 @@ const known = new Map<string, Map<string, { member: boolean; at: number }>>();
 const BATCH = 40;
 
 /**
- * The groups this person has joined. Bonfire's groups index has no member filter, so this walks the whole directory
- * and asks relationships about 40 groups at a time (four requests at once). `complete` is false when part of the
- * directory or of the membership checks couldn't be read; null when none of it could.
+ * Whether this Fedizen's following list holds the groups people joined. Bonfire's Mastodon `accounts/:id/following`
+ * lists every followed object (Follows.list_followed without a type), and members follow their groups, so it should;
+ * Atlas doesn't take that on trust. `true` once a person's list held a group of the directory; `false` for good once
+ * a walk found a joined group missing from a person's complete list. While it is `true`, a complete list is the answer
+ * (groups not in it aren't joined) and no relationships are read; otherwise the list only adds what it holds.
+ */
+let listHoldsGroups: boolean | null = null;
+
+/**
+ * The groups this person has joined. Bonfire's groups index has no member filter, so this reads the person's following
+ * list (shared with Voices to know, kept 10 min) and keeps the directory's groups in it; where that list is known to
+ * hold groups (listHoldsGroups) and was read whole, that is the answer. Otherwise it walks the directory and asks
+ * relationships about 40 groups at a time (four requests at once). `complete` is false when part of the directory or
+ * of the membership checks couldn't be read; null when none of it could.
  */
 export async function joinedGroups(userId: string): Promise<{ groups: Group[]; complete: boolean } | null> {
   const hit = joinedCache.get(userId);
@@ -222,6 +233,16 @@ async function walkMemberships(userId: string): Promise<{ groups: Group[]; compl
     known.set(userId, mine);
   }
   const started = Date.now();
+  // The following list first: a group in it is joined (a member follows it; membershipFrom).
+  const list = await followingOf(userId);
+  const listed = new Set(list?.ids ?? []);
+  const inList = dir.groups.filter(g => listed.has(g.id));
+  for (const g of inList) mine.set(g.id, { member: true, at: started });
+  if (inList.length && listHoldsGroups === null) listHoldsGroups = true;
+  if (list?.complete && listHoldsGroups === true) {
+    for (const g of dir.groups) if (!listed.has(g.id)) mine.set(g.id, { member: false, at: started });
+    return keep(userId, { groups: inList, complete: dir.complete });
+  }
   // Oldest check first (never checked: 0), directory order otherwise.
   const order = dir.groups.map((g, i) => ({ g, i, at: mine!.get(g.id)?.at ?? 0 })).sort((a, b) => a.at - b.at || a.i - b.i).map(x => x.g);
   const batches: Group[][] = [];
@@ -235,6 +256,8 @@ async function walkMemberships(userId: string): Promise<{ groups: Group[]; compl
       for (const g of batches[i + k]!) mine!.set(g.id, { member: m.memberships[g.id] === 'member', at: started });
     });
   }
+  // A joined group missing from a complete following list: this Fedizen's list doesn't hold groups.
+  if (list?.complete && dir.groups.some(g => mine!.get(g.id)?.member && mine!.get(g.id)!.at === started && !listed.has(g.id))) listHoldsGroups = false;
   // Groups no longer in the directory are forgotten.
   const inDir = new Set(dir.groups.map(g => g.id));
   for (const id of mine.keys()) if (!inDir.has(id)) mine.delete(id);
@@ -246,12 +269,26 @@ async function walkMemberships(userId: string): Promise<{ groups: Group[]; compl
     // Complete only when this walk checked everything: a group checked only earlier may have changed since.
     complete: dir.complete && !failed,
   };
+  return keep(userId, value);
+}
+
+function keep(userId: string, value: { groups: Group[]; complete: boolean }) {
   if (joinedCache.size >= JOINED_MAX && !joinedCache.has(userId)) joinedCache.delete(joinedCache.keys().next().value as string);
   joinedCache.set(userId, { at: Date.now(), ttl: value.complete ? JOINED_TTL : PARTIAL_TTL, value });
   return value;
 }
+
+/** The person's following list (ids), or null without a connection or handle; never throws. */
+async function followingOf(userId: string): Promise<{ ids: string[]; complete: boolean } | null> {
+  try {
+    const t = await (membershipNet.token ?? (await fz()).tokenFor)(userId);
+    if (!t?.account_handle) return null;
+    const read = membershipNet.following ?? (await import('./fedibuzz-follows.server')).following;
+    return await read(userId, t.access_token, t.account_handle);
+  } catch { return null; }
+}
 /** Forget cached memberships (after joining or leaving a group, and in tests). */
-export function forgetJoinedGroups(userId?: string) { if (userId) { joinedCache.delete(userId); walking.delete(userId); known.delete(userId); } else { joinedCache.clear(); walking.clear(); known.clear(); directory = null; } }
+export function forgetJoinedGroups(userId?: string) { if (userId) { joinedCache.delete(userId); walking.delete(userId); known.delete(userId); } else { joinedCache.clear(); walking.clear(); known.clear(); directory = null; listHoldsGroups = null; } }
 
 /** The latest posts across every group Fedizen knows (Bonfire's "All known groups" feed). */
 export async function latestInGroups(): Promise<GroupPost[] | null> {
@@ -261,8 +298,11 @@ export async function latestInGroups(): Promise<GroupPost[] | null> {
 
 /* ── Membership through the person's Fedizen connection ─────────────────────────────────────────── */
 
-type Conn = { access_token: string; scope?: string | null } | null;
-export const membershipNet: { token?: (userId: string) => Promise<Conn>; send?: typeof import('./fedizen.server').fedizenSend; get?: typeof import('./fedizen.server').fedizenGet } = {};
+type Conn = { access_token: string; scope?: string | null; account_handle?: string | null } | null;
+export const membershipNet: {
+  token?: (userId: string) => Promise<Conn>; send?: typeof import('./fedizen.server').fedizenSend; get?: typeof import('./fedizen.server').fedizenGet;
+  following?: (userId: string, token: string, handle: string) => Promise<{ ids: string[]; complete: boolean }>;
+} = {};
 const fz = () => import('./fedizen.server');
 
 /** Your membership of each group, from Fedizen's relationships (members follow their groups). */
@@ -287,6 +327,8 @@ export async function setMembership(userId: string, id: string, action: GroupAct
     : `/api/v1-bonfire/groups/${encodeURIComponent(id)}/${on ? 'join' : 'leave'}`;
   const r = await (membershipNet.send ?? (await fz()).fedizenSend)(t.access_token, 'POST', path);
   forgetJoinedGroups(userId);
+  // The following list holds the group now (or no longer).
+  void import('./fedibuzz-follows.server').then(m => m.forgetRelayFollows(userId)).catch(() => {});
   if (r.status < 200 || r.status >= 300) return { ok: false, reason: problemFromStatus(r.status) };
   return { ok: true, membership: membershipFrom(r.data) };
 }

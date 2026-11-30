@@ -13,8 +13,11 @@ const PAGES = 25; // 25 × 80 accounts: far past what a person follows by hand
 const TTL = 10 * 60_000;
 
 export type RelayFollows = { relays: Relayed[]; complete: boolean };
-/** Everyone the person follows on Fedizen, as full lowercase handles (`ann@mastodon.social`, `bea@fedizen.net`). */
-export type Following = { accts: string[]; complete: boolean };
+/**
+ * Everyone the person follows on Fedizen, as full lowercase handles (`ann@mastodon.social`, `bea@fedizen.net`), and
+ * their Fedizen ids (groups the person joined among them: members follow their groups; groups.server.ts).
+ */
+export type Following = { accts: string[]; ids: string[]; complete: boolean };
 const cache = new Map<string, { at: number; account: string; value: Following }>();
 
 /** Forget what was read for this person (after following or unfollowing someone, or a relay). */
@@ -45,23 +48,26 @@ export async function following(userId: string, token: string, handle: string | 
   // Fedizen account to the same Atlas user must never reuse the old account's
   // follow exclusions (even within the ten-minute cache TTL).
   const account = fullAcct(handle);
-  if (!account) { cache.delete(userId); return { accts: [], complete: false }; }
+  if (!account) { cache.delete(userId); return { accts: [], ids: [], complete: false }; }
   const hit = cache.get(userId);
   if (hit && hit.account === account && Date.now() - hit.at < TTL) return hit.value;
   const id = await myId(token, handle!);
-  if (!id) return { accts: [], complete: false };
-  const accts: string[] = [];
+  if (!id) return { accts: [], ids: [], complete: false };
+  const accts: string[] = [], ids: string[] = [];
   let next: string | undefined, complete = false;
   for (let page = 0; page < PAGES; page++) {
     const cursor = next ? encodeURIComponent(next) : undefined;
     if (cursor && !PAGE_CURSOR.test(cursor)) break;
     const r = await fedizenGet(token, `/api/v1/accounts/${id}/following?limit=80${cursor ? `&max_id=${cursor}` : ''}`).catch(() => null);
     if (!r || r.status !== 200) break;
-    for (const a of r.data as { acct?: string }[]) { const f = fullAcct(a.acct); if (f) accts.push(f); }
+    for (const a of r.data as { acct?: string; id?: unknown }[]) {
+      const f = fullAcct(a.acct); if (f) accts.push(f);
+      if (typeof a.id === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(a.id)) ids.push(a.id);
+    }
     if (!r.next || !r.data.length) { complete = true; break; }
     next = r.next;
   }
-  const value = { accts, complete };
+  const value = { accts, ids, complete };
   cache.set(userId, { at: Date.now(), account, value });
   if (cache.size > 2000) cache.delete(cache.keys().next().value!);
   return value;

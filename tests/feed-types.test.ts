@@ -292,3 +292,64 @@ describe("Popular in your groups chips", () => {
     expect((out as Record<string, unknown>).groupId).toBeUndefined();
   });
 });
+
+// Fedizen's limit is 60 requests a minute for all of Atlas: walking ~400 groups' relationships took 10+ of them per
+// person. Members follow their groups, so the following list (read anyway for Voices to know) answers it.
+describe("Joined groups from the following list", () => {
+  const threeGroups = () => { net.fetch = (async () => new Response(JSON.stringify({ data: { categories: { pageInfo: { hasNextPage: false }, edges: ["g1", "g2", "g3"].map(id => ({ id, name: id, type: "group" })) } } }))) as unknown as typeof fetch; };
+  let relationshipReads = 0;
+  const relationships = (joined: string[]) => {
+    membershipNet.get = (async (_t: string, path: string) => { relationshipReads++; return { status: 200, data: [...path.matchAll(/id%5B%5D=(\w+)/g)].map(m => ({ id: m[1], following: joined.includes(m[1]!) })) }; }) as never;
+  };
+  const lists: Record<string, { ids: string[]; complete: boolean }> = {};
+  afterEach(() => { membershipNet.following = undefined; forgetJoinedGroups(); });
+
+  test("once a list holds a group, a complete list is the answer and no relationships are read", async () => {
+    threeGroups(); forgetJoinedGroups(); relationshipReads = 0;
+    membershipNet.token = async () => ({ access_token: "t", scope: "read", account_handle: "@me@fedizen.net" });
+    membershipNet.following = async userId => lists[userId]!;
+    relationships(["g2"]);
+    lists.u = { ids: ["g2", "person1"], complete: true };
+    expect(await joinedGroups("u")).toEqual({ groups: [expect.objectContaining({ id: "g2" })], complete: true });
+    // Someone in no groups is answered the same way.
+    lists.v = { ids: ["person9"], complete: true };
+    expect(await joinedGroups("v")).toEqual({ groups: [], complete: true });
+    expect(relationshipReads).toBe(0);
+  });
+
+  test("an incomplete list adds what it holds; relationships check the rest", async () => {
+    threeGroups(); forgetJoinedGroups(); relationshipReads = 0;
+    membershipNet.token = async () => ({ access_token: "t", scope: "read", account_handle: "@me@fedizen.net" });
+    membershipNet.following = async () => ({ ids: ["g3"], complete: false });
+    relationships(["g1", "g3"]);
+    const r = await joinedGroups("u");
+    expect(r?.groups.map(g => g.id)).toEqual(["g1", "g3"]);
+    expect(r?.complete).toBe(true);
+    expect(relationshipReads).toBe(1);
+  });
+
+  test("a joined group missing from a complete list: lists aren't trusted for the rest of the run", async () => {
+    threeGroups(); forgetJoinedGroups(); relationshipReads = 0;
+    membershipNet.token = async () => ({ access_token: "t", scope: "read", account_handle: "@me@fedizen.net" });
+    membershipNet.following = async userId => lists[userId]!;
+    // Nothing in u's list proves anything; the walk finds g1 joined but not listed.
+    lists.u = { ids: [], complete: true };
+    relationships(["g1"]);
+    expect((await joinedGroups("u"))?.groups.map(g => g.id)).toEqual(["g1"]);
+    // v's list holds g2, but lists are known not to hold every group: v is walked too.
+    lists.v = { ids: ["g2"], complete: true };
+    const before = relationshipReads;
+    relationships(["g2", "g3"]);
+    expect((await joinedGroups("v"))?.groups.map(g => g.id)).toEqual(["g2", "g3"]);
+    expect(relationshipReads).toBeGreaterThan(before);
+  });
+
+  test("without a handle (or a list) the walk works as before", async () => {
+    threeGroups(); forgetJoinedGroups(); relationshipReads = 0;
+    membershipNet.token = async () => ({ access_token: "t", scope: "read" });
+    membershipNet.following = async () => { throw new Error("not asked"); };
+    relationships(["g1"]);
+    expect((await joinedGroups("u"))?.groups.map(g => g.id)).toEqual(["g1"]);
+    expect(relationshipReads).toBe(1);
+  });
+});
