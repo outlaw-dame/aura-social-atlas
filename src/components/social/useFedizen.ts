@@ -44,7 +44,7 @@ export function useFedizen() {
   // Keep it for next time: only a connected, error-free Home, and only under this Atlas account.
   useEffect(() => {
     if (!id || !q.data) return;
-    if (!q.data.connected) { clearHomeCache(id); clearKeptFeeds(id); void clearDeviceFeedCache(id); void clearDeviceFeedCache(id); return; }
+    if (!q.data.connected) { clearHomeCache(id); clearKeptFeeds(id); void clearDeviceFeedCache(id); return; }
     if (q.data.error || q.data.savedAt) return;
     const t = setTimeout(() => writeHomeCache(id, q.data), 800);
     return () => clearTimeout(t);
@@ -195,7 +195,7 @@ export function useFedizen() {
           connected: false, accountHandle: null, posts: [], notices: [],
         };
         qc.setQueryData(key, disconnected);
-        clearHomeCache(id); clearKeptFeeds(id);
+        clearHomeCache(id); clearKeptFeeds(id); void clearDeviceFeedCache(id);
       } catch {
         setActionError({ userId: id, message: 'Could not disconnect Fedizen. Please try again.' });
       } finally {
