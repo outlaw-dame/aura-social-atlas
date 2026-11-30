@@ -302,6 +302,7 @@ export type Database = {
         Row: {
           access_token: string
           account_handle: string | null
+          cache_generation: string
           client_id: string | null
           created_at: string
           scope: string
