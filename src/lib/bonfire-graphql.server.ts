@@ -1,6 +1,7 @@
 import { FEDIZEN_USER_AGENT, transportDetail } from './fedizen-http';
 import { accountKey, accountGrantEpoch, forgetAccountReads, isCurrentGrantEpoch, isUsableAccountGrant, noteRateLimited, waitLeft } from './fedizen-rate-limit';
 import { fedizenGraphqlBudget } from './fedizen-instance-budget';
+import { claimSharedFedizenBudget, shareFedizenCooldown } from './shared-fedizen-budget.server';
 /**
  * Server-only Bonfire GraphQL transport.
  *
@@ -169,17 +170,31 @@ export async function requestBonfireGraphQL<T>(request: BonfireGraphQLRequest<T>
       if (waitLeft(account) > 0) throw new BonfireGraphQLError('http', 429);
       // Fedizen's GraphQL has its own 60 requests a minute for all of Atlas (fedizen-instance-budget.ts): a query
       // with no room left is refused here; a write is the reader's own action, counted and always sent.
-      if (operation === 'mutation') fedizenGraphqlBudget.spend();
-      else {
+      if (operation === 'mutation') {
+        const shared = await claimSharedFedizenBudget('graphql', 'priority');
+        if (shared !== 'admitted') throw new BonfireGraphQLError('http', shared === 'full' ? 429 : 503);
+        if (!grantCurrent()) throw new BonfireGraphQLError('http', 401);
+        fedizenGraphqlBudget.spend();
+      } else {
         const room = await fedizenGraphqlBudget.reserve('ordinary');
         if (!room) throw new BonfireGraphQLError('http', 429);
-        // The wait for room can outlast a disconnect, a new consent, a cancellation or a 429 someone else met:
-        // then nothing is sent, and the place in the minute is given back, since no request used it.
+        // A local slot is provisional until both the per-process fairness
+        // admission and the atomic cross-replica DB admission succeed.
         const stop = signal?.aborted ? new BonfireGraphQLError('cancelled')
           : !grantCurrent() ? new BonfireGraphQLError('http', 401)
           : waitLeft(account) > 0 || fedizenGraphqlBudget.isCoolingDown() ? new BonfireGraphQLError('http', 429)
           : null;
         if (stop) { room.cancel(); throw stop; }
+        const shared = await claimSharedFedizenBudget('graphql', 'ordinary');
+        if (shared !== 'admitted') {
+          room.cancel();
+          throw new BonfireGraphQLError('http', shared === 'full' ? 429 : 503);
+        }
+        const after = signal?.aborted ? new BonfireGraphQLError('cancelled')
+          : !grantCurrent() ? new BonfireGraphQLError('http', 401)
+          : waitLeft(account) > 0 || fedizenGraphqlBudget.isCoolingDown() ? new BonfireGraphQLError('http', 429)
+          : null;
+        if (after) { room.cancel(); throw after; }
         room.commit();
       }
       const pause = () => waitImpl(Math.random() * Math.min(1000, 200 * 2 ** attempt), signal);
@@ -224,6 +239,7 @@ export async function requestBonfireGraphQL<T>(request: BonfireGraphQLRequest<T>
           await response.body?.cancel().catch(() => {});
           const ms = noteRateLimited(account, response.headers.get('retry-after'));
           fedizenGraphqlBudget.noteLimited(ms);
+          await shareFedizenCooldown('graphql', ms);
           console.warn('Fedizen rate limited', { route: 'graphql', operation, waitSeconds: Math.round(ms / 1000) });
           throw new BonfireGraphQLError('http', 429);
         }
