@@ -119,6 +119,19 @@ describe('provider-authoritative Home first-page reconciliation', () => {
     expect(hook).toContain('if (waiting.posts.some(p => latestIds.has(p.id)))');
   });
 
+  test('native Home retains a provider-fresh REST authorization check and handles native grant denial', () => {
+    const home = code('src/components/social/useFedizen.ts');
+    const native = code('src/components/social/useNativeNewPosts.ts');
+    const desktop = code('src/components/social/FedizenFeed.tsx');
+    expect(home).toContain("document.addEventListener('visibilitychange', checkOnReturn)");
+    expect(home).toContain('void q.refetch()');
+    expect(home).toContain("if (status === 'disconnected')");
+    expect(home).toContain('void revokeOwnerDeviceFeeds(qc, id)');
+    expect(native).toContain('onAuthorityFailure(r.status)');
+    expect(native).toContain('deviceCacheEpoch(id) !== requestEpoch');
+    expect(desktop).toContain('f.onNativeAuthorityFailure');
+  });
+
   test('status reads are never retained as a provider visibility witness', () => {
     const transport = code('src/lib/fedizen.server.ts');
     const rate = code('src/lib/fedizen-rate-limit.ts');
