@@ -119,6 +119,16 @@ describe('provider-authoritative Home first-page reconciliation', () => {
     expect(hook).toContain('if (waiting.posts.some(p => latestIds.has(p.id)))');
   });
 
+  test('status reads are never retained as a provider visibility witness', () => {
+    const transport = code('src/lib/fedizen.server.ts');
+    const rate = code('src/lib/fedizen-rate-limit.ts');
+    expect(transport).toContain('const requiresProviderRead = isStatus || !!opts.freshProvider');
+    expect(transport).toContain('requiresProviderRead ? 0 : reuseFor(path)');
+    expect(transport).not.toContain('cachedStatus(account, path)');
+    expect(transport).not.toContain('keepStatus(account, path');
+    expect(rate).not.toContain('export function cachedStatus');
+  });
+
   test('polling uses the existing live request; fresh provider without extra moderation poll', () => {
     const api = code('src/lib/fedizen.functions.ts');
     const head = api.slice(api.indexOf('export const getFedizenHomeLatest'), api.indexOf('/** Feed enrichment lives'));
