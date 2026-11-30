@@ -77,3 +77,20 @@ Railway workers before enabling the existing native flag.
   budget, explicit 429 cooldown, bounded retries only for idempotent
   queries, no retries for ambiguous mutations, no private response
   caching as an authorization witness, and the existing REST fallback.
+
+## Codex-derived client replay hardening
+
+A native REST+GraphQL authority check that fails due to Atlas's missing
+owner-grant row, mismatched consent generation, or PostgreSQL outage must
+NOT be conflated with an ordinary GraphQL 503. The native batch helper
+returns `authorization-unverified` with no bodies in this case. On initial
+Home load, cursor continuation, delayed status hydration and native
+new-post polling, the client then fences owner device caches and disables
+the old native snapshot for that consent generation. The native Home
+presentation selector also **synchronously renders zero REST/native posts
+and notices** when this status arrives, rather than waiting for an effect.
+
+An ordinary upstream GraphQL `unavailable` remains a temporary provider
+failure and preserves the existing REST fallback; it does not assert OAuth
+expiry or force a reconnect. No new provider query was added to diagnose
+the failure. Source and pure presentation tests cover the distinction.
