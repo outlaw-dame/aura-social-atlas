@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, mock, test } from 'bun:test';
-import { STATUS_BATCH_MAX, _resetPublicStatuses, publicAmong, readStatusBatch, statusBatchDocument, statusFromBatchNode } from '../src/lib/bonfire-status-batch.server';
+import { readFileSync } from 'node:fs';
+import { STATUS_BATCH_MAX, readStatusBatch, statusBatchDocument, statusFromBatchNode } from '../src/lib/bonfire-status-batch.server';
 import { BonfireGraphQLError, requestBonfireGraphQL } from '../src/lib/bonfire-graphql.server';
 import { FEDIZEN_INSTANCE_BUDGET, fedizenGraphqlBudget, fedizenInstanceBudget } from '../src/lib/fedizen-instance-budget';
 import { resetRateLimitState } from '../src/lib/fedizen-rate-limit';
@@ -32,7 +33,7 @@ const graphql = (answer: (vars: Record<string, string>) => unknown, guest: (vars
 /** What a helper's result passes on as request seams. */
 const seams = (g: { fetchImpl: typeof fetch }) => ({ fetchImpl: g.fetchImpl });
 
-beforeEach(() => { resetRateLimitState(); _resetPublicStatuses(); });
+beforeEach(() => resetRateLimitState());
 
 describe('the document', () => {
   test('one alias per post, ids only as variables, and me in the same request', () => {
@@ -61,9 +62,8 @@ describe('a page of posts in one request', () => {
     // The ids are nowhere in the document itself.
     expect(g.asked[0]!.query).not.toContain('01POST');
     expect(found?.size).toBe(12);
-    // One for the posts, one signed out for which of them anyone can read; none of the Mastodon API's.
-    expect(g.guests).toHaveLength(1);
-    expect(fedizenGraphqlBudget.snapshot().inWindow).toBe(2);
+    expect(g.guests).toHaveLength(0);
+    expect(fedizenGraphqlBudget.snapshot().inWindow).toBe(1);
     expect(fedizenInstanceBudget.snapshot().inWindow).toBe(0);
   });
 
@@ -91,26 +91,17 @@ describe('a page of posts in one request', () => {
     expect(s.url).toBe('https://mastodon.social/users/cy/statuses/1');
   });
 
-  test('the audience: a post a guest can read is marked unlisted (so cloud translation may be offered); any other has none', async () => {
-    const all = (vars: Record<string, string>) => ({ data: { me: me(), ...Object.fromEntries(Object.keys(vars).map(k => [`s${k.slice(2)}`, node(vars[k]!)])) } });
-    const g = graphql(all, () => ({ data: { s0: { id: '01OPEN', objectId: '01OPEN' }, s1: null }, errors: [notFound('s1')] }));
-    const found = (await readStatusBatch('token-a', 'ann', ['01OPEN', '01CLOSED'], seams(g)))!;
-    expect(found.get('01OPEN')!.visibility).toBe('unlisted');
-    expect(found.get('01CLOSED')!.visibility).toBeUndefined();
-    // Public knowledge is kept: the next reader's page doesn't ask again, and gets the same answer.
-    const again = (await readStatusBatch('token-b', 'ben', ['01OPEN', '01CLOSED'], seams({ fetchImpl: graphql(vars => ({ data: { me: me('ben'), ...Object.fromEntries(Object.keys(vars).map(k => [`s${k.slice(2)}`, node(vars[k]!)])) } })).fetchImpl })))!;
-    expect(again.get('01OPEN')!.visibility).toBe('unlisted');
-    expect(g.guests).toHaveLength(1);
-  });
-
-  test('when that check fails, no post claims an audience, and the posts are still read', async () => {
-    const g = graphql(vars => ({ data: { me: me(), s0: node(vars.id0!) } }), () => ({ errors: [{ message: 'boom' }] }));
-    const found = (await readStatusBatch('token-a', 'ann', ['01A'], seams(g)))!;
-    expect(found.get('01A')).toMatchObject({ statusId: '01A' });
-    expect(found.get('01A')!.visibility).toBeUndefined();
-    // A guest's answer naming another post proves nothing about the one asked for.
-    _resetPublicStatuses();
-    expect([...(await publicAmong(['01A'], seams(graphql(() => ({}), () => ({ data: { s0: { id: '01OTHER', objectId: '01OTHER' } } })))))]).toEqual([]);
+  test('no batched post claims an audience, so none can leave the device, and nothing is asked signed out', async () => {
+    const { canLeaveDevice } = await import('../src/lib/translation/plan');
+    // A guest could read 01A (now or earlier): that is no proof of who may see it now, and is never asked.
+    const g = graphql(vars => ({ data: { me: me(), s0: node(vars.id0!) } }), () => ({ data: { s0: { id: '01A', objectId: '01A' } } }));
+    for (let i = 0; i < 2; i++) {
+      const p = (await readStatusBatch('token-a', 'ann', ['01A'], seams(g)))!.get('01A')!;
+      expect(p.visibility).toBeUndefined();
+      expect(canLeaveDevice(p)).toBe(false);
+    }
+    expect(g.guests).toHaveLength(0);
+    expect(readFileSync('src/lib/bonfire-status-batch.server.ts', 'utf8')).not.toMatch(/visibility:\s*'/);
   });
 
   test('a post Fedizen won\'t show this reader is simply absent; the others are kept', async () => {
@@ -160,6 +151,19 @@ describe('the GraphQL transport', () => {
     await expect(requestBonfireGraphQL({ ...ok, ...g })).rejects.toMatchObject({ kind: 'graphql' });
     expect(await requestBonfireGraphQL({ ...ok, ...g, tolerateNotFound: true })).toEqual({ s0: null });
     await expect(requestBonfireGraphQL({ ...ok, ...g, operation: 'mutation', tolerateNotFound: true })).rejects.toMatchObject({ kind: 'graphql' });
+  });
+
+  test('a grant retired while a query waits for room is never sent', async () => {
+    const { accountKey, retireAccountGrant } = await import('../src/lib/fedizen-rate-limit');
+    const g = graphql(() => ({ data: { ok: true } }));
+    // Room opens in a moment: fill the minute with requests about to leave it.
+    const realNow = Date.now;
+    for (let i = 0; i < FEDIZEN_INSTANCE_BUDGET.perWindow; i++) fedizenGraphqlBudget.spend(realNow() - FEDIZEN_INSTANCE_BUDGET.windowMs + 150);
+    const pending = requestBonfireGraphQL({ ...ok, ...g, accessToken: 'token-retiring' }).catch(e => e);
+    await new Promise(r => setTimeout(r, 20));
+    retireAccountGrant(await accountKey('token-retiring'));
+    expect(await pending).toMatchObject({ kind: 'http', status: 401 });
+    expect(g.asked).toHaveLength(0);
   });
 
   test('GraphQL has its own minute: spent, a query is refused here without being sent; a write still goes', async () => {

@@ -165,6 +165,9 @@ export async function requestBonfireGraphQL<T>(request: BonfireGraphQLRequest<T>
       // with no room left is refused here; a write is the reader's own action, counted and always sent.
       if (operation === 'mutation') fedizenGraphqlBudget.spend();
       else if (!(await fedizenGraphqlBudget.admit('ordinary'))) throw new BonfireGraphQLError('http', 429);
+      // The wait for room can outlast a disconnect or a new Retry-After: nothing is sent for a grant retired meanwhile.
+      if (accessToken && !isUsableAccountGrant(account)) throw new BonfireGraphQLError('http', 401);
+      if (waitLeft(account) > 0) throw new BonfireGraphQLError('http', 429);
       const pause = () => waitImpl(Math.random() * Math.min(1000, 200 * 2 ** attempt), signal);
       let response: Response;
       try {
