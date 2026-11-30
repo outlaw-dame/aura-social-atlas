@@ -101,6 +101,39 @@ describe("after a 429, Atlas waits instead of asking again", () => {
   });
 });
 
+describe("strict block and mute reads wait out a short limit; other reads don't", () => {
+  test("a hold of a second: ordinary reads are refused at once, the strict moderation read goes through after it", async () => {
+    let calls = 0;
+    globalThis.fetch = mock(async () => { calls += 1; return new Response("[]"); }) as typeof fetch;
+    noteRateLimited(await accountKey("token-a"), "1");
+    expect((await fedizenGet("token-a", "/api/v1/timelines/home?limit=20")).status).toBe(429);
+    expect(calls).toBe(0);
+    const started = Date.now();
+    const strict = await fedizenGet("token-a", "/api/v1/blocks?limit=80", { requireCompleteModeration: true });
+    expect(strict.status).toBe(200);
+    expect(Date.now() - started).toBeGreaterThanOrEqual(900);
+    expect(calls).toBe(1);
+  });
+
+  test("a longer hold refuses the strict read at once too (it fails closed)", async () => {
+    let calls = 0;
+    globalThis.fetch = mock(async () => { calls += 1; return new Response("[]"); }) as typeof fetch;
+    noteRateLimited(await accountKey("token-a"), "20");
+    const started = Date.now();
+    expect((await fedizenGet("token-a", "/api/v1/mutes?limit=80", { requireCompleteModeration: true })).status).toBe(429);
+    expect(Date.now() - started).toBeLessThan(200);
+    expect(calls).toBe(0);
+  });
+
+  test("the same list read without the strict flag doesn't wait", async () => {
+    globalThis.fetch = mock(async () => new Response("[]")) as typeof fetch;
+    noteRateLimited(await accountKey("token-a"), "1");
+    const started = Date.now();
+    expect((await fedizenGet("token-a", "/api/v1/blocks?limit=80")).status).toBe(429);
+    expect(Date.now() - started).toBeLessThan(200);
+  });
+});
+
 describe("posts read moments ago are reused, but never hide the reader's own change", () => {
   test("a second read of the same post within 30 s doesn't call Fedizen", async () => {
     let calls = 0;

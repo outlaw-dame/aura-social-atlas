@@ -4,6 +4,7 @@ import {
   type NativeBonfirePage,
 } from "../src/lib/bonfire-private.server";
 import type { FedizenPost } from "../src/lib/fedizen-feed";
+import { FEDIZEN_READ_BUDGET, FedizenReadBudget, PER_ACCOUNT_READS } from "../src/lib/fedizen-read-budget";
 
 const pageInfo = { endCursor: "c1", startCursor: "c0", hasNextPage: true, hasPreviousPage: false };
 
@@ -159,7 +160,23 @@ describe("native Home shows the same cards as the REST feed", () => {
       running -= 1;
       return restPost(id);
     });
-    expect(peak).toBe(8);
+    // As many as one account may read at once (fedizen-read-budget): more would only queue behind its own cap.
+    expect(peak).toBe(PER_ACCOUNT_READS);
+  });
+
+  test("through the read budget, a Fedizen slower than the queue wait refuses none of a page's reads", async () => {
+    // The shipped limits, with the waits shortened so the test runs fast: reads take longer than a queued read may wait.
+    const budget = new FedizenReadBudget({ ...FEDIZEN_READ_BUDGET, ordinaryWaitMs: 20 });
+    const nodes = Array.from({ length: 12 }, (_, i) => post(`act-${i}`, `01P${i}`));
+    let refused = 0;
+    const posts = await hydrateNativeBonfireHome(page(nodes), (id) => budget.schedule(
+      "one-account", "ordinary",
+      async () => { await new Promise((r) => setTimeout(r, 40)); return restPost(id); },
+      () => { refused += 1; return undefined; },
+      () => true,
+    ), 5_000);
+    expect(refused).toBe(0);
+    expect(posts.every((p) => p.statusId !== undefined)).toBe(true);
   });
 
   test("a post GraphQL repeats on the page is shown and read once", async () => {

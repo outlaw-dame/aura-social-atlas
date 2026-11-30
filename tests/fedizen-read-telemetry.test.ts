@@ -67,7 +67,7 @@ describe('process-local privacy-preserving Fedizen upstream telemetry', () => {
     expect(metrics.flush()).toBeNull();
     metrics.record('/api/v1/mutes', 200, 50, 10_200);
     expect(metrics.flush(10_300)?.localRefusals).toEqual({
-      cooldown: 0, capacity: 0, stale: 0,
+      cooldown: 0, capacity: 0, stale: 0, budget: 0,
     });
   });
 

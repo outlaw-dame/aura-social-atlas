@@ -40,7 +40,8 @@ export type FedizenRouteMetric = {
   meanMs: number; maxMs: number; p50UpperMs: number | null;
   p95UpperMs: number | null; p99UpperMs: number | null;
 };
-export type LocalReadRefusal = 'cooldown' | 'capacity' | 'stale';
+/** `budget`: no room left in Atlas's share of Fedizen's per-minute limit (fedizen-instance-budget.ts). */
+export type LocalReadRefusal = 'cooldown' | 'capacity' | 'stale' | 'budget';
 export type FedizenReadReport = {
   windowMs: number; requests: number; rateLimited: number;
   errors: number; routes: FedizenRouteMetric[];
@@ -64,7 +65,7 @@ export class FedizenReadMetrics {
   private timer: ReturnType<typeof setTimeout> | null = null;
   private readonly counters = new Map<string, Counter>();
   private localRefusals: Record<LocalReadRefusal, number> = {
-    cooldown: 0, capacity: 0, stale: 0,
+    cooldown: 0, capacity: 0, stale: 0, budget: 0,
   };
   constructor(
     private readonly emit: (report: FedizenReadReport) => void = report =>
@@ -139,7 +140,7 @@ export class FedizenReadMetrics {
       localRefusals: { ...this.localRefusals },
     };
     this.counters.clear();
-    this.localRefusals = { cooldown: 0, capacity: 0, stale: 0 };
+    this.localRefusals = { cooldown: 0, capacity: 0, stale: 0, budget: 0 };
     this.start = null;
     // Telemetry must never change whether an authorized application read succeeds.
     try { this.emit(report); } catch { /* logging is best-effort */ }
