@@ -79,6 +79,10 @@ export async function registerFedizenOAuthApp(
   redirectUri: string,
   fetcher: typeof fetch = fetch,
 ): Promise<{ client_id: string; client_secret: string }> {
+  // Registration hits /api/v1/apps and shares Fedizen's REST egress limit,
+  // even though it has no owner bearer yet. Never bypass verified mode.
+  const budget = await claimSharedFedizenBudget('rest', 'priority');
+  if (budget !== 'admitted') throw new FedizenConnectError('registration-http', budget === 'full' ? 429 : 503);
   let response: Response;
   try {
     response = await fetcher(`${FEDIZEN}/api/v1/apps`, {
@@ -96,6 +100,12 @@ export async function registerFedizenOAuthApp(
     throw new FedizenConnectError('registration-network', undefined, transportDetail(e));
   }
   if (!response.ok) {
+    if (response.status === 429) {
+      const { retryAfterMs } = await import('./fedizen-rate-limit');
+      const ms = retryAfterMs(response.headers.get('retry-after'));
+      fedizenInstanceBudget.noteLimited(ms);
+      await shareFedizenCooldown('rest', ms);
+    }
     await response.body?.cancel().catch(() => {});
     throw new FedizenConnectError('registration-http', response.status);
   }
