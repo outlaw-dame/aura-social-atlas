@@ -1,10 +1,10 @@
 import { afterEach, beforeEach, describe, expect, mock, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import {
-  accountKey, isUsableAccountGrant, retireAccountGrant,
-  validateAccountGrant, resetRateLimitState,
+  accountKey, grantSha256, isUsableAccountGrant, retireAccountGrant,
+  validateAccountGrant, activateAccountGrantAfterConnect, resetRateLimitState,
 } from '../src/lib/fedizen-rate-limit';
-import { fedizenGet, fedizenSend } from '../src/lib/fedizen.server';
+import { beginConnectionChange, hasOwnerGrantCapacity, rememberOwnerGrant, tokenFor, fedizenGet, fedizenSend, fedizenUpload } from '../src/lib/fedizen.server';
 import { BonfireGraphQLError, requestBonfireGraphQL } from '../src/lib/bonfire-graphql.server';
 
 const originalFetch = globalThis.fetch;
@@ -18,6 +18,15 @@ const post = {
 };
 
 describe('old grant retirement after Fedizen disconnect', () => {
+  test('full grant fingerprint is deterministic and cannot act as the raw OAuth bearer', async () => {
+    const token = 'opaque-one-time-owner-grant';
+    const digest = await grantSha256(token);
+    expect(digest).toMatch(/^[0-9a-f]{64}$/);
+    expect(digest).not.toContain(token);
+    expect((await accountKey(token))).toBe(digest.slice(0, 32));
+    expect(await grantSha256(token + '-different')).not.toBe(digest);
+  });
+
   test('a late-start REST GET and write using the retired token do not reach the upstream', async () => {
     let networkCalls = 0;
     globalThis.fetch = mock(async () => {
@@ -31,6 +40,59 @@ describe('old grant retirement after Fedizen disconnect', () => {
     expect((await fedizenGet(oldToken, '/api/v1/statuses/01GRANT')).status).toBe(401);
     expect((await fedizenSend(oldToken, 'POST', '/api/v1/statuses/01GRANT/favourite')).status).toBe(401);
     expect(networkCalls).toBe(0);
+  });
+
+  test('a late-start retired media upload never dispatches the bearer or returns an id', async () => {
+    const token = 'upload-retired-owner-token';
+    let networkCalls = 0;
+    globalThis.fetch = mock(async () => {
+      networkCalls++;
+      return new Response(JSON.stringify({ id: '01GRANT' }), { status: 200 });
+    }) as typeof fetch;
+    retireAccountGrant(await accountKey(token));
+    const out = await fedizenUpload(token, new Blob(['a'], { type: 'image/png' }), 'a.png', '', 1024);
+    expect(out).toEqual({ status: 401 });
+    expect(networkCalls).toBe(0);
+  });
+
+  test('an in-flight REST write cannot publish an owner reply after disconnect', async () => {
+    const token = 'running-write-owner-token';
+    let started!: () => void, release!: () => void;
+    const began = new Promise<void>(r => { started = r; });
+    const gate = new Promise<void>(r => { release = r; });
+    let calls = 0;
+    globalThis.fetch = mock(async () => {
+      calls++;
+      started();
+      await gate;
+      return new Response(JSON.stringify({ id: '01GRANT', favourited: true }), { status: 200 });
+    }) as typeof fetch;
+    const pending = fedizenSend(token, 'POST', '/api/v1/statuses/01GRANT/favourite');
+    await began;
+    retireAccountGrant(await accountKey(token));
+    release();
+    expect(await pending).toEqual({ status: 401, data: null });
+    expect(calls).toBe(1); // a mutation is never retried after an ambiguous commit
+  });
+
+  test('an in-flight media upload cannot return an attachment id after disconnect', async () => {
+    const token = 'running-media-owner-token';
+    let started!: () => void, release!: () => void;
+    const began = new Promise<void>(r => { started = r; });
+    const gate = new Promise<void>(r => { release = r; });
+    let calls = 0;
+    globalThis.fetch = mock(async () => {
+      calls++;
+      started();
+      await gate;
+      return new Response(JSON.stringify({ id: '01GRANT', preview_url: 'https://media.example/item' }), { status: 200 });
+    }) as typeof fetch;
+    const pending = fedizenUpload(token, new Blob(['a'], { type: 'image/png' }), 'a.png', 'alt', 1024);
+    await began;
+    retireAccountGrant(await accountKey(token));
+    release();
+    expect(await pending).toEqual({ status: 401 });
+    expect(calls).toBe(1);
   });
 
   test('a previously captured token remains refused after a different grant is validated', async () => {
@@ -51,10 +113,74 @@ describe('old grant retirement after Fedizen disconnect', () => {
     const tokenHash = await accountKey('reconnected-owner');
     retireAccountGrant(tokenHash);
     expect(isUsableAccountGrant(tokenHash)).toBe(false);
-    validateAccountGrant(tokenHash);
+    expect(validateAccountGrant(tokenHash)).toBe(false);
+    expect(isUsableAccountGrant(tokenHash)).toBe(false);
+    activateAccountGrantAfterConnect(tokenHash);
     expect(isUsableAccountGrant(tokenHash)).toBe(true);
     retireAccountGrant(tokenHash);
     expect(isUsableAccountGrant(tokenHash)).toBe(false);
+  });
+
+  test('owner transition fences late GET and writes BEFORE waiting for Fedizen revocation', async () => {
+    const alice = 'late-owner-alpha', bob = 'unrelated-owner-bravo';
+    const oldToken = 'owner-a-old-token', otherToken = 'owner-b-current-token', newToken = 'owner-a-new-consent-token';
+    const oldKey = await accountKey(oldToken);
+    const otherKey = await accountKey(otherToken);
+    rememberOwnerGrant(alice, oldKey);
+    rememberOwnerGrant(bob, otherKey);
+    let requests = 0;
+    globalThis.fetch = mock(async () => {
+      requests++;
+      return new Response(JSON.stringify(post), { status: 200 });
+    }) as typeof fetch;
+
+    const end = beginConnectionChange(alice);
+    try {
+      // This is the pre-revocation/pre-durable-delete interval. A handler
+      // captured oldToken before the transition and begins its first GET now.
+      expect(await tokenFor(alice)).toBeNull();
+      expect(() => beginConnectionChange(alice)).toThrow('already in progress');
+      expect((await fedizenGet(oldToken, '/api/v1/statuses/01GRANT')).status).toBe(401);
+      expect((await fedizenSend(oldToken, 'POST', '/api/v1/statuses/01GRANT/favourite')).status).toBe(401);
+      // Refusing A cannot stall or misattribute an unrelated owner B.
+      expect((await fedizenGet(otherToken, '/api/v1/statuses/01GRANT')).status).toBe(200);
+      expect(requests).toBe(1);
+      expect(validateAccountGrant(oldKey)).toBe(false);
+    } finally {
+      end();
+    }
+    // A stale DB lookup still sees the old row after a simulated failed
+    // revocation/deletion. It may NOT undo the local disconnect.
+    expect(validateAccountGrant(oldKey)).toBe(false);
+    expect((await fedizenGet(oldToken, '/api/v1/statuses/01GRANT')).status).toBe(401);
+    // The user explicitly authorizes a new grant, successfully persisted.
+    activateAccountGrantAfterConnect(await accountKey(newToken));
+    expect((await fedizenGet(newToken, '/api/v1/statuses/01GRANT')).status).toBe(200);
+    expect((await fedizenGet(oldToken, '/api/v1/statuses/01GRANT')).status).toBe(401);
+    expect(requests).toBe(2);
+  });
+
+  test('a previously retired known token stays blocked after transition and connection cache expiry', async () => {
+    const userId = 'ttl-owner-unique', hash = await accountKey('ttl-old-owner-bearer');
+    rememberOwnerGrant(userId, hash);
+    const end = beginConnectionChange(userId);
+    end();
+    expect(isUsableAccountGrant(hash)).toBe(false);
+    // A fresh DB hit (including one after the ordinary 15s cache TTL)
+    // cannot convert a retirement into a valid owner grant.
+    expect(validateAccountGrant(hash)).toBe(false);
+    expect(isUsableAccountGrant(hash)).toBe(false);
+  });
+
+  test('a full ledger rejects only the next owner, never evicting an active owner', () => {
+    const active = new Map<string, string>([
+      ['alice', 'alice-live-hash'], ['bob', 'bob-live-hash'],
+    ]);
+    expect(hasOwnerGrantCapacity(active, 'alice', 2)).toBe(true);
+    expect(hasOwnerGrantCapacity(active, 'bob', 2)).toBe(true);
+    expect(hasOwnerGrantCapacity(active, 'charlie', 2)).toBe(false);
+    expect(active.get('alice')).toBe('alice-live-hash');
+    expect(active.get('bob')).toBe('bob-live-hash');
   });
 
   test('GraphQL reads and mutations also refuse old grants before transport dispatch', async () => {
@@ -74,6 +200,75 @@ describe('old grant retirement after Fedizen disconnect', () => {
     }
     expect(calls).toBe(0);
     expect(new BonfireGraphQLError('http', 401).status).toBe(401);
+  });
+
+  test('an in-flight GraphQL query cannot become authorized again after a same-bearer reconnect', async () => {
+    const token = 'reissued-grant-graphql';
+    let started!: () => void, release!: () => void;
+    const began = new Promise<void>(r => { started = r; });
+    const gate = new Promise<void>(r => { release = r; });
+    let calls = 0;
+    const pending = requestBonfireGraphQL({
+      document: '{ me { id } }', operation: 'query', accessToken: token,
+      validate: data => data,
+      fetchImpl: mock(async () => {
+        calls++;
+        started();
+        await gate;
+        return new Response(JSON.stringify({ data: { me: { id: 'old-private' } } }));
+      }) as typeof fetch,
+    });
+    await began;
+    const key = await accountKey(token);
+    retireAccountGrant(key);
+    activateAccountGrantAfterConnect(key); // a *new* consent with same bearer
+    release();
+    await expect(pending).rejects.toMatchObject({ kind: 'http', status: 401 });
+    expect(calls).toBe(1);
+  });
+
+  test('an in-flight REST write cannot publish a result after same-bearer reconnect', async () => {
+    const token = 'reissued-grant-rest';
+    let started!: () => void, release!: () => void;
+    const began = new Promise<void>(r => { started = r; });
+    const gate = new Promise<void>(r => { release = r; });
+    let calls = 0;
+    globalThis.fetch = mock(async () => {
+      calls++;
+      started();
+      await gate;
+      return new Response(JSON.stringify({ id: '01GRANT', favourited: true }), { status: 200 });
+    }) as typeof fetch;
+    const pending = fedizenSend(token, 'POST', '/api/v1/statuses/01GRANT/favourite');
+    await began;
+    const key = await accountKey(token);
+    retireAccountGrant(key);
+    activateAccountGrantAfterConnect(key);
+    release();
+    expect(await pending).toEqual({ status: 401, data: null });
+    expect(calls).toBe(1);
+  });
+
+  test('an in-flight media upload cannot publish an id after same-bearer reconnect', async () => {
+    const token = 'reissued-grant-media';
+    let started!: () => void, release!: () => void;
+    const began = new Promise<void>(r => { started = r; });
+    const gate = new Promise<void>(r => { release = r; });
+    let calls = 0;
+    globalThis.fetch = mock(async () => {
+      calls++;
+      started();
+      await gate;
+      return new Response(JSON.stringify({ id: '01GRANT' }), { status: 200 });
+    }) as typeof fetch;
+    const pending = fedizenUpload(token, new Blob(['x'], { type: 'image/png' }), 'x.png', '', 1024);
+    await began;
+    const key = await accountKey(token);
+    retireAccountGrant(key);
+    activateAccountGrantAfterConnect(key);
+    release();
+    expect(await pending).toEqual({ status: 401 });
+    expect(calls).toBe(1);
   });
 
   test('a GraphQL query already in flight cannot hand owner data back after disconnect', async () => {
@@ -99,23 +294,38 @@ describe('old grant retirement after Fedizen disconnect', () => {
     expect(requests).toBe(1); // never retries a revoked grant
   });
 
-  test('when tombstones overflow, unknown grants fail closed until DB-validated', () => {
+  test('when tombstones overflow, unknown grants fail closed until fresh OAuth activation', () => {
     retireAccountGrant('old-grant');
     for (let n = 0; n < 5_100; n++) retireAccountGrant('retired-' + n);
     // 'old-grant' was evicted from the bounded tombstone table, but cannot
     // regain access merely because its retirement record was discarded.
     expect(isUsableAccountGrant('old-grant')).toBe(false);
     expect(isUsableAccountGrant('new-but-unverified')).toBe(false);
-    validateAccountGrant('new-but-unverified');
+    expect(validateAccountGrant('new-but-unverified')).toBe(false);
+    expect(isUsableAccountGrant('new-but-unverified')).toBe(false);
+    activateAccountGrantAfterConnect('new-but-unverified');
     expect(isUsableAccountGrant('new-but-unverified')).toBe(true);
   });
 
   test('owner connection and GraphQL paths wire retirement to final authorized state', () => {
     const server = readFileSync('src/lib/fedizen.server.ts', 'utf8');
     const graphql = readFileSync('src/lib/bonfire-graphql.server.ts', 'utf8');
-    expect(server).toContain('validateAccountGrant(key)');
-    expect(server.match(/retireAccountGrant\(await accountKey\(/g)?.length).toBe(3);
+    expect(server).toContain('if (!validateAccountGrant(key) || !rememberOwnerGrant(userId, key)) return null;');
+    expect(server).toContain('activateAccountGrantAfterConnect(nextKey);');
+    expect(server).toContain('const endChange = beginConnectionChange(userId);');
+    expect(server).toContain("await db.rpc('atlas_disconnect_fedizen_grant',");
+    expect(server).toContain('p_grant_sha256: await grantSha256(conn.access_token)');
+    expect(server).not.toContain(".eq('access_token', conn.access_token)");
+    const migration = readFileSync('supabase/migrations/20261129233000_fedizen_grant_atomic_disconnect.sql', 'utf8');
+    expect(migration).toContain('SECURITY INVOKER');
+    expect(migration).toContain('REVOKE ALL ON FUNCTION');
+    expect(migration).toContain('TO service_role;');
+    expect(migration).toContain('pg_catalog.sha256');
+    expect(migration).not.toMatch(/^\s*SECURITY DEFINER\b/m);
+    expect(server).toContain('if (previousGrant?.access_token) retireAccountGrant(await accountKey(previousGrant.access_token));');
+    expect(server).toContain('if (conn?.access_token) retireAccountGrant(await accountKey(conn.access_token));');
     expect(server).toContain('isUsableAccountGrant(account)');
+    expect(graphql).toContain('isCurrentGrantEpoch(account, grantEpoch)');
     expect(graphql).toContain('isUsableAccountGrant(account)');
   });
 });
