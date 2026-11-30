@@ -205,3 +205,22 @@ bodies. Device-cache readers already treat optional storage failure as
 an empty candidate. Sign-out may finish without disk persistence when the
 browser breaks storage; every future hydrated page still needs fresh
 server-grant verification and provider-side confirmation.
+
+## Reviewer P2: complete shared Fedizen admission coverage
+
+Previously public group GraphQL directory, topics and feed queries called
+`fetch` directly, bypassing the local GraphQL allowance, shared PostgreSQL
+RPC and distributed provider 429 cooldown. They now use a single bounded
+one-attempt query dispatch with local reservation plus atomic distributed
+claim and current cooldown check **before** sending to Fedizen. Responses
+are JSON-size limited (1 MiB), redirects prohibited, no user tokens, error
+bodies or group names in logs. Directory/topic enumeration consumes the
+background class, preserving room for interactive Home. An upstream 429
+extends the independently coordinated GraphQL cooldown.
+
+Credential verification also bypassed the shared REST pool because a freshly
+issued OAuth bearer is not yet registered in the active-account ledger.
+It now claims a priority local and shared REST slot before requesting
+`verify_credentials`; 429 propagates into the shared REST cooldown, without
+retrying OAuth exchange or writing a grant on failure. No OAuth bearer
+is sent to the budget database.
