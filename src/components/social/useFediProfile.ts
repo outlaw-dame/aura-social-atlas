@@ -7,6 +7,7 @@ import { mergeProfilePosts } from '@/lib/profile-posts';
 import { getFedizenStatus } from '@/lib/fedizen.functions';
 import { fullAcct } from '@/lib/fedizen-feed';
 import { voiceExclusionKey } from '@/lib/voices';
+import { revokeOwnerDeviceFeeds } from '@/lib/device-cache-policy';
 import { OPEN_FEDI_PROFILE_EVENT, type FediProfileTarget } from '@/lib/fedi-profile';
 import { useAtlasAuth } from './AuthState';
 
@@ -82,7 +83,11 @@ export function useFediFollow(acct: string | undefined, actor: string | undefine
           ? existing.includes(normalized) ? existing : [...existing, normalized]
           : existing.filter(x => x !== normalized);
       });
-      void qc.invalidateQueries({ queryKey: ['fedizen-home'] });
+      // A follow/unfollow changes the owner's authorized Home source graph.
+      // Invalidating only the first page preserves older/native pages and
+      // could resurface an unfollowed author's cards. Fence the exact owner,
+      // including a response which completed after another account signed in.
+      void revokeOwnerDeviceFeeds(qc, ownerId);
       void qc.invalidateQueries({ queryKey: ['fedizen-followed-handles', ownerId] });
     },
   });
