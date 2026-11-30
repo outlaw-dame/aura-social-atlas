@@ -124,6 +124,17 @@ describe('provider-authoritative Home first-page reconciliation', () => {
     expect(latest).toContain("if (n?.status === 401) return { posts: [], error: 'expired' }");
   });
 
+  test('Home focus and explicit Retry cannot bypass older/native content invalidation', () => {
+    const home = code('src/components/social/useFedizen.ts');
+    const timeline = code('src/components/social/useHomeTimeline.ts');
+    const passive = code('src/components/social/useFeeds.ts');
+    expect(home).toContain('refetchOnWindowFocus: false');
+    expect(home).toContain('void revokeOwnerDeviceFeeds(qc, id)');
+    expect(timeline).toContain("document.addEventListener('visibilitychange', visible)");
+    expect(timeline).toContain('homeHeadHasMissingEntries(');
+    expect(passive).toContain("queryKey: ['fedizen-home', uid], enabled: false");
+  });
+
   test('post removals revoke all owner feed families, including native Home and older cursor pages', () => {
     const hook = code('src/components/social/useHomeTimeline.ts');
     expect(hook).toContain('homeHeadHasMissingEntries([...waiting.posts, ...cached.posts], r.posts)');
