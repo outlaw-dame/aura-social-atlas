@@ -1,5 +1,5 @@
 import { discardKeptFeed, type KeptFeed } from '@/lib/kept-feeds';
-import { DEVICE_FEED_FRESH_MS, readDeviceFeed, writeDeviceFeed } from '@/lib/device-feed-cache';
+import { DEVICE_FEED_FRESH_MS, deviceCacheEpoch, readDeviceFeed, writeDeviceFeed } from '@/lib/device-feed-cache';
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { useQueries, useQuery, useQueryClient, type InfiniteData } from '@tanstack/react-query';
 import { useServerFn } from '@tanstack/react-start';
@@ -81,8 +81,9 @@ function useKeep(id: string | undefined, feed: KeptFeed, ownerHandle: string | n
   useEffect(() => {
     if (!id || !ownerHandle || !data || data.error || data.kept || !data.posts?.length || !updatedAt) return;
     const complete = { ...data, posts: data.posts };
+    const generation = deviceCacheEpoch(id);
     const t = setTimeout(() => {
-      void writeDeviceFeed(id, feed, ownerHandle, complete, updatedAt);
+      void writeDeviceFeed(id, feed, ownerHandle, complete, updatedAt, generation);
     }, 800);
     return () => clearTimeout(t);
   }, [id, feed, ownerHandle, data, updatedAt]);
