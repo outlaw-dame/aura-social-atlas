@@ -63,6 +63,15 @@ describe('Atlas native Bonfire presentation gate', () => {
     expect(selectBonfireHome({ ...rest, nativeReadEnabled: false }, native).source).toBe('rest');
   });
 
+  test('stale native pages must never survive failed REST grant or provider reads', () => {
+    for (const error of ['expired', 'needs-permission', 'unavailable'] as const) {
+      const failed = { ...rest, error, posts: [] };
+      expect(selectBonfireHome(failed, native).source).toBe('rest');
+      expect(selectBonfireHome(failed, native).posts).toEqual([]);
+      expect(mergeNativeBonfirePages(failed, [native])).toBeUndefined();
+    }
+  });
+
   test('native entry does not override REST if linked handle is missing', () => {
     expect(selectBonfireHome(rest, { ...native, restAccountHandle: null }).source).toBe('rest');
     expect(selectBonfireHome({ ...rest, accountHandle: null }, native).source).toBe('rest');
@@ -76,6 +85,8 @@ describe('Native GraphQL rollout avoids unnecessary authenticated requests', () 
     expect(shouldRequestNativeBonfireHome(false, { ...rest, nativeReadEnabled: true })).toBe(false);
     expect(shouldRequestNativeBonfireHome(true, { ...rest, connected: false, nativeReadEnabled: true })).toBe(false);
     expect(shouldRequestNativeBonfireHome(true, { ...rest, nativeReadEnabled: true, error: 'expired' })).toBe(false);
+    expect(shouldRequestNativeBonfireHome(true, { ...rest, nativeReadEnabled: true, error: 'needs-permission' })).toBe(false);
+    expect(shouldRequestNativeBonfireHome(true, { ...rest, nativeReadEnabled: true, error: 'unavailable' })).toBe(false);
     expect(shouldRequestNativeBonfireHome(true, { ...rest, nativeReadEnabled: false })).toBe(false);
   });
 
