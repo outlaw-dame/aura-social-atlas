@@ -12,6 +12,24 @@ import type { QueryClient } from '@tanstack/react-query';
 import { clearDeviceFeedCache } from './device-feed-cache';
 import { broadcastDeviceCacheClear } from './device-cache-signals';
 
+/**
+ * A new Home/For You/Local reader must not inherit an in-memory page from
+ * another mount, even if Fedizen's OAuth grant is unchanged. Those pages may
+ * predate an external provider block, mute, deletion or audience revision.
+ * The status lookup and on-disk grant generation are NOT content witnesses.
+ *
+ * Cancel and REMOVE the exact first-page query before its reader is marked
+ * ready. Keep all other owner queries and other accounts untouched.
+ */
+export async function discardUnverifiedFirstPage(
+  qc: QueryClient, uid: string, feed: 'home' | 'foryou' | 'local',
+): Promise<void> {
+  if (!uid) return;
+  const key = [feed === 'home' ? 'fedizen-home' : feed === 'foryou' ? 'fedizen-foryou' : 'fedizen-local', uid];
+  await qc.cancelQueries({ queryKey: key, exact: true });
+  qc.removeQueries({ queryKey: key, exact: true });
+}
+
 const FEED_KEYS = new Set([
   'fedizen-home', 'fedizen-foryou', 'fedizen-local', 'fedizen-circle-feed',
   'fedizen-tag-feed', 'bonfire-native-home', 'bonfire-native-details',
