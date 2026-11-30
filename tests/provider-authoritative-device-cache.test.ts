@@ -122,7 +122,10 @@ describe('provider-authoritative, provisional device cache', () => {
     expect(hook).not.toContain('savedHome(');
     expect(hook).toContain('staleTime: 30_000');
     expect(hook).toContain('refetchOnWindowFocus: false');
-    expect(hook).toContain('[id, device.grantGeneration, device.fenceVersion]');
-    expect(hook).toContain('setReadDetails({})');
+    expect(hook).toContain('id, device.grantGeneration, device.fenceVersion, id ? deviceCacheEpoch(id) : null');
+    expect(hook).toContain('const readDetails = scopedNativeDetails(detailState, detailScope)');
+    expect(hook).toContain("['bonfire-native-details', id, detailScope, toRead.join(',')]");
+    expect(hook).toContain('if (!result || result.scope !== detailScope');
+    expect(hook).not.toContain('setReadDetails({})');
   });
 });
