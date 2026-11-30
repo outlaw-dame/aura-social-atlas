@@ -16,9 +16,6 @@ type VerifiedStatus = {
 };
 
 type Done = { uid: string; epoch: number; status: VerifiedStatus | null; restored: boolean };
-/** Last server-verified Fedizen identity seen in this tab. Handles are not authorizations. */
-const lastHandle = new Map<string, string | null>();
-
 /**
  * One small authenticated, server-side grant-state check before any persisted
  * private feed is hydrated. Concurrent feed mounts coalesce the status request
@@ -58,7 +55,8 @@ export function useDeviceFeedReady(uid: string | undefined, feed: DeviceFeed): {
       const status = identity as VerifiedStatus;
       const handle = status.connected && typeof status.handle === 'string' && status.handle
         ? status.handle : null;
-      if (lastHandle.has(uid) && lastHandle.get(uid) !== handle) {
+      const previousOwner = qc.getQueryData<string | null>(['fedizen-cache-owner', uid]);
+      if (previousOwner !== undefined && previousOwner !== handle) {
         // A different Fedizen account can be connected to the SAME Atlas uid.
         // First cancel every stale account-bound response; never let an old
         // in-flight query settle after the new identity was verified.
@@ -67,8 +65,10 @@ export function useDeviceFeedReady(uid: string | undefined, feed: DeviceFeed): {
         await qc.cancelQueries(mine);
         qc.removeQueries(mine);
       }
-      lastHandle.set(uid, handle);
       if (!active || epoch !== deviceCacheEpoch(uid)) return;
+      // The last verified handle is account-scoped React Query state; no
+      // unbounded process-level map can retain it after sign-out.
+      qc.setQueryData(['fedizen-cache-owner', uid], handle);
       const snapshot = handle ? await readDeviceFeed<{ posts: unknown[]; error?: unknown }>(
         uid, feed, handle) : null;
       if (!active || epoch !== deviceCacheEpoch(uid)) return;
@@ -89,10 +89,12 @@ export function useDeviceFeedReady(uid: string | undefined, feed: DeviceFeed): {
     }).catch(async () => {
       if (!active || epoch !== deviceCacheEpoch(uid)) return;
       // A failed status lookup cannot authorize ANY old in-memory snapshot.
-      // Drop it before enabling the ordinary server-owned query: it will
-      // perform the authoritative grant lookup itself, without this cache.
-      await qc.cancelQueries({ queryKey: key, exact: true });
-      qc.removeQueries({ queryKey: key, exact: true });
+      // Cancel all owner queries, not just the active feed. The authenticated
+      // server read remains available, but nothing previously cached can show.
+      const mine = { predicate: (q: { queryKey: readonly unknown[] }) => q.queryKey.includes(uid) &&
+        q.queryKey[0] !== 'fedizen-status' };
+      await qc.cancelQueries(mine);
+      qc.removeQueries(mine);
       if (active && epoch === deviceCacheEpoch(uid)) setDone({ uid, epoch, status: null, restored: false });
     });
     return () => { active = false; };
