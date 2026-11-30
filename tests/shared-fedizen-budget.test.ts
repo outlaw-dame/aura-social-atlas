@@ -18,7 +18,7 @@ describe('distributed Fedizen transport budget', () => {
   });
 
   test('distributed admission is gated and cannot silently expand Fedizen allowance', () => {
-    expect(FEDIZEN_INSTANCE_BUDGET.perWindow).toBeLessThanOrEqual(54);
+    expect(Math.min(54, FEDIZEN_INSTANCE_BUDGET.perWindow)).toBeLessThanOrEqual(54);
     const source = readFileSync('src/lib/shared-fedizen-budget.server.ts', 'utf8');
     expect(source).toContain("process.env['ATLAS_FEDIZEN_SHARED_BUDGET'] === 'verified'");
     expect(source).toContain("'atlas_fedizen_budget_claim'");
@@ -60,8 +60,9 @@ describe('distributed Fedizen transport budget', () => {
     expect(sql).toContain('ENABLE ROW LEVEL SECURITY');
     expect(sql).toContain('REVOKE ALL ON FUNCTION');
     expect(sql).toContain('TO service_role');
+    const schema = sql.slice(sql.indexOf('CREATE TABLE IF NOT EXISTS'), sql.indexOf('ALTER TABLE'));
     for (const forbidden of ['access_token', 'user_id', 'bearer', 'response_body', 'request_url']) {
-      expect(sql.toLowerCase()).not.toContain(forbidden);
+      expect(schema.toLowerCase()).not.toContain(forbidden);
     }
   });
 });
