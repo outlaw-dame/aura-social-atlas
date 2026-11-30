@@ -1072,7 +1072,7 @@ async function sendRead(token: string, path: string, account: string, read: (typ
   if (!isUsableAccountGrant(account)) return { status: 401, data: [], failure: 'refused' };
 
   // Captured at actual dispatch. A late result after a like/block/GraphQL
-  // mutation must never recreate the 30-second per-owner status cache.
+  // mutation must never cross the owner read-epoch boundary.
   const dispatchEpoch = accountReadEpoch(account);
   const started = Date.now();
   noteFetch();
@@ -1151,7 +1151,7 @@ async function sendRead(token: string, path: string, account: string, read: (typ
   return { status: 200, data: read.single ? [parsed.data] : parsed.data as unknown[], ...pageCursors(response.headers.get('link')) };
 }
 
-/** One post (GET /api/v1/statuses/:id): the read kept briefly per account. */
+/** One post (GET /api/v1/statuses/:id): fresh per call, in-flight joined only. */
 const STATUS_PATH = new RegExp(`^/api/v1/statuses/${ID}$`);
 
 /**
