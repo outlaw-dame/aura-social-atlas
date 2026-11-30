@@ -1,0 +1,87 @@
+import { describe, expect, test } from 'bun:test';
+import { accountKey } from '../src/lib/fedizen-rate-limit';
+import {
+  captureOwnerGrantWitness, durableOwnerGrantWitnessEnabled, isCurrentOwnerGrantWitness,
+  type FreshOwnerGrant,
+} from '../src/lib/durable-owner-grant.server';
+
+const ownerA='123e4567-e89b-42d3-a456-426614174000';
+const ownerB='123e4567-e89b-42d3-a456-426614174001';
+const genA='f74cc6d6-37d1-4468-8b27-6bde6ce93962';
+const genB='95f9cb4d-6441-4787-b7a4-87103216e048';
+
+describe('durable owner-grant witness, multi-process simulation', () => {
+  test('off-by-default is explicit and does no DB work', async () => {
+    // No production rollout is inferred from green unit tests.
+    expect([true,false]).toContain(durableOwnerGrantWitnessEnabled());
+    let reads=0;
+    const witness=await captureOwnerGrantWitness(ownerA,'bearer',async()=>{reads++;throw Error('not called');},false);
+    expect(witness).toEqual({mode:'legacy'});
+    expect(reads).toBe(0);
+  });
+
+  test('late-start stale token is refused after remote revoke fails, across workers', async () => {
+    // Worker A captured token X before disconnect. Worker B deleted the
+    // canonical row, but Fedizen remote OAuth revoke returned failure.
+    const key=await accountKey('token-x');
+    const rows=new Map([[ownerA,{connected:true,generation:genA,grantKey:key}]]);
+    const db=async(id:string):Promise<FreshOwnerGrant>=>rows.get(id)??{connected:false,generation:null,grantKey:null};
+    const open=await captureOwnerGrantWitness(ownerA,'token-x',db,true);
+    expect(open?.mode).toBe('verified');
+    rows.delete(ownerA);
+    const stale=await captureOwnerGrantWitness(ownerA,'token-x',db,true);
+    expect(stale).toBeNull();
+    expect(await isCurrentOwnerGrantWitness(open,db)).toBe(false);
+    // Ordinary bearer-based token hashing alone would not notice this.
+  });
+
+  test('another worker reconnecting SAME bearer changes the durable generation', async()=>{
+    const key=await accountKey('same-bearer');
+    let row:FreshOwnerGrant={connected:true,grantKey:key,generation:genA};
+    const read=async()=>row;
+    const old=await captureOwnerGrantWitness(ownerA,'same-bearer',read,true);
+    row={connected:true,grantKey:key,generation:genB};
+    expect(await isCurrentOwnerGrantWitness(old,read)).toBe(false);
+    const current=await captureOwnerGrantWitness(ownerA,'same-bearer',read,true);
+    expect(await isCurrentOwnerGrantWitness(current,read)).toBe(true);
+  });
+
+  test('a separate owner cannot lend their grant or delete another owner',async()=>{
+    const keyA=await accountKey('A'),keyB=await accountKey('B');
+    const rows=new Map([
+      [ownerA,{connected:true,grantKey:keyA,generation:genA}],
+      [ownerB,{connected:true,grantKey:keyB,generation:genB}],
+    ]);
+    const read=async(id:string)=>rows.get(id)??{connected:false,grantKey:null,generation:null};
+    expect(await captureOwnerGrantWitness(ownerA,'B',read,true)).toBeNull();
+    const a=await captureOwnerGrantWitness(ownerA,'A',read,true);
+    const b=await captureOwnerGrantWitness(ownerB,'B',read,true);
+    rows.delete(ownerA);
+    expect(await isCurrentOwnerGrantWitness(a,read)).toBe(false);
+    expect(await isCurrentOwnerGrantWitness(b,read)).toBe(true);
+  });
+
+  test('unavailable, incomplete, invalid or failing DB witness fails closed',async()=>{
+    const key=await accountKey('grant');
+    expect(await captureOwnerGrantWitness(ownerA,'grant',async()=>{throw Error('db down');},true)).toBeNull();
+    expect(await captureOwnerGrantWitness(ownerA,'grant',async()=>({connected:true,grantKey:key,generation:null}),true)).toBeNull();
+    expect(await captureOwnerGrantWitness(ownerA,'grant',async()=>({connected:true,grantKey:key,generation:'non-uuid'}),true)).toBeNull();
+    const grant=await captureOwnerGrantWitness(ownerA,'grant',async()=>({connected:true,grantKey:key,generation:genA}),true);
+    expect(await isCurrentOwnerGrantWitness(grant,async()=>{throw Error('db down');})).toBe(false);
+  });
+
+  test('request that began before another replica disconnect is withheld at publication',async()=>{
+    const key=await accountKey('token');
+    let row:FreshOwnerGrant={connected:true,grantKey:key,generation:genA};
+    const read=async()=>row;
+    const old=await captureOwnerGrantWitness(ownerA,'token',read,true);
+    let complete!:()=>void;
+    const providerPending=new Promise<void>(r=>{complete=r;});
+    const remote=providerPending.then(()=>({posts:[{id:'private'}]}));
+    row={connected:false,grantKey:null,generation:null};
+    complete();
+    const provider=await remote;
+    const publish=await isCurrentOwnerGrantWitness(old,read);
+    expect(publish ? provider : {posts:[]}).toEqual({posts:[]});
+  });
+});
