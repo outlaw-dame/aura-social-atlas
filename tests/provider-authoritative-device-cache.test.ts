@@ -86,11 +86,11 @@ describe('provider-authoritative, provisional device cache', () => {
     expect(feeds).toContain('isLoading: !!id && !q.isError');
   });
 
-  test('Local conditional authorization must really reach the provider, not reuse a process microcache hit', () => {
+  test('Local pages must always use a provider-fresh read before a conditional cache decision', () => {
     const server = text('src/lib/fedizen.functions.ts');
     const local = server.slice(server.indexOf('export const getFedizenLocal = '),
       server.indexOf('export const getCircleFeed = '));
-    expect(local).toContain("timelinePage(c.token, '/api/v1/timelines/local?limit=20', data.max, mayCheck)");
+    expect(local).toContain("timelinePage(c.token, '/api/v1/timelines/local?limit=20', data.max, true)");
     expect(server).toContain('freshProvider ? { freshProvider: true } : {}');
     const fetch = text('src/lib/fedizen.server.ts');
     expect(fetch).toContain("const requiresProviderRead = isStatus || !!opts.freshProvider");

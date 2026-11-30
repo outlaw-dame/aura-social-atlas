@@ -70,7 +70,7 @@ describe('server-authoritative Local conditional protocol', () => {
     expect(matchAt).toBeGreaterThan(fetchAt);
     expect(route).toContain('const last = await deviceCacheConnection(context.userId)');
     expect(route).toContain("if (r.status !== 200) return");
-    expect(route).toContain('return { posts: [], unchanged: true };');
+    expect(route).toContain('return { posts: [], unchanged: true as const };');
   });
 
   test('browser never reuses the old page after an in-flight moderation/revocation invalidation', () => {
