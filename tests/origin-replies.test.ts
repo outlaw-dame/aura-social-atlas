@@ -50,7 +50,12 @@ describe("replies from the post's own server", () => {
     expect(row).toMatch(/Not on Fedizen yet · <a href=\{p\.url\}/);
     expect(row).toMatch(/if \(hero \|\| p\.notOnFedizen\) return;/);
     // Read on the server through safeFetch only.
-    expect(readFileSync('src/lib/origin-replies.functions.ts', 'utf8')).toMatch(/safeFetch\(`https:\/\/\$\{host\}\/api\/v1\/statuses\/\$\{id\}\/context`, 'application\/json'\)/);
+    const server = readFileSync('src/lib/origin-replies.functions.ts', 'utf8');
+    expect(server).toMatch(/safeFetch\(`https:\/\/\$\{host\}\/api\/v1\/statuses\/\$\{id\}\/context`, 'application\/json'\)/);
+    expect(server).toContain('new OriginInflight<OriginReply[]>(24)');
+    expect(server).toContain('originInflight.run(');
+    expect(server).not.toContain('const KEEP_MS');
+    expect(server).not.toContain('kept.set(');
   });
 
   test("that server's own people get its name, not Fedizen's (authors and mentions)", () => {
