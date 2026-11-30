@@ -3,6 +3,7 @@ import { useServerFn } from '@tanstack/react-start';
 import { useEffect, useRef, useState } from 'react';
 import { clearKeptFeeds } from '@/lib/kept-feeds';
 import { clearHomeCache, readHomeCache, savedHome, writeHomeCache } from '@/lib/home-timeline';
+import { clearDeviceFeedCache } from '@/lib/device-feed-cache';
 import { useAtlasAuth } from './AuthState';
 import { disconnectFedizen, getFedizenHome, getFedizenMessages, getFedizenStatus, startFedizenConnect, type FedizenHome } from '@/lib/fedizen.functions';
 import { getNativeBonfireSnapshot, getNativeBonfireHomeContinuation, getNativeHomeDetails } from '@/lib/bonfire-private.functions';
@@ -43,7 +44,7 @@ export function useFedizen() {
   // Keep it for next time: only a connected, error-free Home, and only under this Atlas account.
   useEffect(() => {
     if (!id || !q.data) return;
-    if (!q.data.connected) { clearHomeCache(id); clearKeptFeeds(id); return; }
+    if (!q.data.connected) { clearHomeCache(id); clearKeptFeeds(id); void clearDeviceFeedCache(id); void clearDeviceFeedCache(id); return; }
     if (q.data.error || q.data.savedAt) return;
     const t = setTimeout(() => writeHomeCache(id, q.data), 800);
     return () => clearTimeout(t);
