@@ -232,8 +232,24 @@ jobs:
             sleep 0.2
           done
           test "$ready" -eq 1
-          bun scripts/verify-device-cache-chromium.mjs "$browser" \
-            http://127.0.0.1:4123/device-cache-matrix.html
+          # Retry ONLY intermittent local Chromium CDP startup failures.
+          # A failing cache assertion is deterministic and must fail immediately.
+          # Three attempts max; bounded 1s, 2s backoff between launches.
+          "$browser" --version
+          for attempt in 1 2 3; do
+            set +e
+            result="$(bun scripts/verify-device-cache-chromium.mjs "$browser" \
+              http://127.0.0.1:4123/device-cache-matrix.html 2>&1)"
+            code="$?"
+            set -e
+            printf '%s\\n' "$result"
+            if [ "$code" -eq 0 ]; then break; fi
+            if ! grep -q 'Chromium CDP did not become reachable' <<< "$result"; then
+              exit "$code"
+            fi
+            if [ "$attempt" -eq 3 ]; then exit "$code"; fi
+            sleep "$attempt"
+          done
       - name: Build Atlas client
         run: bun run build
       - name: Device Lab sample data still matches the app's server functions
