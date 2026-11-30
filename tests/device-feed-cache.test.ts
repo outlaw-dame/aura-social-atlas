@@ -2,11 +2,12 @@ import { describe, expect, test } from 'bun:test';
 import {
   cacheAgeValid, cacheableFeedSnapshot, clearDeviceFeedCache, deviceCacheEpoch, matchesDurableFence, passesDurableFence,
   DEVICE_FEED_MAX_AGE_MS, DEVICE_FEED_FRESH_MS, DEVICE_POST_LIMIT,
-  readDeviceFeed, readIndexedPost, writeDeviceFeed,
+  readDeviceFeed, readIndexedPost, writeDeviceFeed, validGrantGeneration,
 } from '../src/lib/device-feed-cache';
 
 describe('indexed device feed admission', () => {
   const now = 1_800_000_000_000;
+  const grant = 'f74cc6d6-37d1-4468-8b27-6bde6ce93962';
   test('finite, nonfuture server timestamps; freshness and retention are separate', () => {
     expect(DEVICE_FEED_FRESH_MS).toBe(60_000);
     expect(DEVICE_POST_LIMIT).toBeLessThanOrEqual(200);
@@ -55,6 +56,17 @@ describe('indexed device feed admission', () => {
     expect(passesDurableFence(1_000, Infinity)).toBe(false);
   });
 
+  test('renewed OAuth generation is not the same cache partition even under the same handle', () => {
+    expect(validGrantGeneration(grant)).toBe(true);
+    expect(validGrantGeneration('00000000-0000-0000-0000-000000000000')).toBe(false);
+    expect(validGrantGeneration('')).toBe(false);
+    expect(validGrantGeneration(undefined)).toBe(false);
+    expect(validGrantGeneration('cache-user-handle')).toBe(false);
+    const renewed = '95f9cb4d-6441-4787-b7a4-87103216e048';
+    expect(validGrantGeneration(renewed)).toBe(true);
+    expect(renewed).not.toBe(grant);
+  });
+
   test('new timestamps cannot resurrect a pre-disconnect cache witness', () => {
     // A second tab has cleared the owner. Even a stale tab's recently edited
     // query data has the old generation and MUST fail admission.
@@ -79,11 +91,11 @@ describe('indexed device feed admission', () => {
 
   test('no usable owner identity can read or write a snapshot', async () => {
     const page = { posts: [{ id: 'p', paragraphs: ['test'] }] };
-    expect(await readDeviceFeed('uid', 'local', '')).toBeNull();
-    expect(await readIndexedPost('uid', 'p', '')).toBeNull();
-    expect(await writeDeviceFeed('uid', 'local', '', page)).toBe(false);
-    expect(await writeDeviceFeed('', 'local', '@reader@fedizen.net', page)).toBe(false);
-    expect(await writeDeviceFeed('uid', 'local', '@reader@fedizen.net', page, Date.now() + 10_000)).toBe(false);
+    expect(await readDeviceFeed('uid', 'local', '', grant)).toBeNull();
+    expect(await readIndexedPost('uid', 'p', '', grant)).toBeNull();
+    expect(await writeDeviceFeed('uid', 'local', '', grant, page)).toBe(false);
+    expect(await writeDeviceFeed('', 'local', '@reader@fedizen.net', grant, page)).toBe(false);
+    expect(await writeDeviceFeed('uid', 'local', '@reader@fedizen.net', grant, page, Date.now() + 10_000)).toBe(false);
   });
 
   test('a delayed write scheduled before disconnect is fenced even if it starts later', async () => {
@@ -92,16 +104,16 @@ describe('indexed device feed admission', () => {
     await clearDeviceFeedCache(uid);
     expect(deviceCacheEpoch(uid)).toBe(before + 1);
     const snapshot = { posts: [{ id: 'p', paragraphs: ['old content'] }] };
-    expect(await writeDeviceFeed(uid, 'local', '@reader@fedizen.net', snapshot, Date.now(), before)).toBe(false);
+    expect(await writeDeviceFeed(uid, 'local', '@reader@fedizen.net', grant, snapshot, Date.now(), before)).toBe(false);
   });
 
   test('storage-disabled browser returns a miss without blocking sign-out', async () => {
     // In Bun the IndexedDB browser API is absent. Other test environments may supply
     // a real/fake database; do not mutate a shared global or another file's fixture.
     if (typeof indexedDB !== 'undefined') return;
-    expect(await readDeviceFeed('uid', 'foryou', '@reader@fedizen.net')).toBeNull();
-    expect(await readIndexedPost('uid', 'p', '@reader@fedizen.net')).toBeNull();
-    expect(await writeDeviceFeed('uid', 'local', '@reader@fedizen.net', { posts: [{ id: 'p', paragraphs: ['x'] }] })).toBe(false);
+    expect(await readDeviceFeed('uid', 'foryou', '@reader@fedizen.net', grant)).toBeNull();
+    expect(await readIndexedPost('uid', 'p', '@reader@fedizen.net', grant)).toBeNull();
+    expect(await writeDeviceFeed('uid', 'local', '@reader@fedizen.net', grant, { posts: [{ id: 'p', paragraphs: ['x'] }] })).toBe(false);
     await expect(clearDeviceFeedCache('uid')).resolves.toBeUndefined();
   });
 });
