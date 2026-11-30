@@ -50,3 +50,16 @@ prevents long directory walks from consuming the ordinary Home allowance
 under the verified distributed limiter. Pages already fetched concurrently
 still coalesce at the caller; incomplete budgeted walks remain incomplete
 rather than silently treated as complete.
+
+## Leaf Codex re-review: new reply folding marker (P2)
+
+The follow-up review at commit `60ad330b1b` found that successful
+render-time thread reconciliation still returned an old `arrived` map
+until the effect ran. The thread's fold-once rule can then decide to
+collapse an entirely new branch before it is marked new. The synchronous
+`selectThreadFrame` now computes BOTH the reconciled visible replies
+and their new-arrival markers from the same provider result, with the
+query's successful `dataUpdatedAt` rather than impure render-time
+`Date.now()`. Existing markers persist, and incomplete provider context
+does not resurrect old markers or replies. Regression checks verify a
+new reply has a marker in the first authorized render frame.
