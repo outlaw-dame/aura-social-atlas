@@ -137,7 +137,8 @@ describe('provider-authoritative Home first-page reconciliation', () => {
     const hub = code('src/lib/live-hub.server.ts');
     expect(hub).toContain("fedizenGet(t.access_token, '/api/v1/timelines/home?limit=20', { freshProvider: true })");
     const transport = code('src/lib/fedizen.server.ts');
-    expect(transport).toContain("opts.freshProvider ? 0 : reuseFor(path)");
+    expect(transport).toContain("const requiresProviderRead = isStatus || !!opts.freshProvider");
+    expect(transport).toContain('requiresProviderRead ? 0 : reuseFor(path)');
   });
 
   test('pending preview and its author faces are never shared across Atlas owner or moderation epoch', () => {
@@ -154,7 +155,7 @@ describe('provider-authoritative Home first-page reconciliation', () => {
     const server = code('src/lib/fedizen.functions.ts');
     const home = server.slice(server.indexOf('export const getFedizenHome = '),
       server.indexOf('export const getGroupedNotifications = '));
-    expect(home).toContain("if (error === 'expired') return {");
+    expect(home).toContain("if (error === 'expired' || error === 'needs-permission') return {");
     expect(home).toContain('posts: [], notices: [], error,');
     const latest = server.slice(server.indexOf('export const getFedizenHomeLatest'),
       server.indexOf('/** Feed enrichment lives'));
