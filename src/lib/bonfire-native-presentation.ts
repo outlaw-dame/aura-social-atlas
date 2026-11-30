@@ -169,6 +169,12 @@ export function reconcileNativeContinuationStatus(
       notices: [],
     };
   }
+  // An unverified Atlas grant is NOT a Fedizen 401/403, but it also
+  // cannot justify displaying a previous native OR REST private body.
+  // Do not leave old posts visible during the subsequent real REST retry.
+  if (status === 'authorization-unverified') {
+    return { ...rest, nativeReadEnabled: false, posts: [], notices: [] };
+  }
   if (status === 'disabled' || status === 'authorization-required' ||
     status === 'identity-unverified') {
     return { ...rest, nativeReadEnabled: false };
