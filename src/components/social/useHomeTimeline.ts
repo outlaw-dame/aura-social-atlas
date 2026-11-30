@@ -3,7 +3,7 @@ import { useQueryClient } from '@tanstack/react-query';
 import { useServerFn } from '@tanstack/react-start';
 import { getFedizenHomeLatest, getFedizenHomePage, type FedizenHome } from '@/lib/fedizen.functions';
 import type { FedizenPost } from '@/lib/fedizen-feed';
-import { CHECK_MAX, CHECK_MIN, newerThan, nextCheckDelay } from '@/lib/home-timeline';
+import { CHECK_MAX, CHECK_MIN, livePageOverlaps, newerThan, nextCheckDelay } from '@/lib/home-timeline';
 import { useReading } from '@/lib/reading-prefs';
 import { useAtlasAuth } from './AuthState';
 import { useShownPosts } from './useIntelligence';
@@ -40,9 +40,12 @@ export function useHomeTimeline(data: FedizenHome | undefined, enabled: boolean,
 
   // Older pages, below the first: read one page ahead and kept in the query cache (useOlderPages), so leaving Home and
   // coming back doesn't read them again. They belong to the first page they continued from.
+  // A persisted Home cursor is not yet confirmed against the live first page.
+  // Never continue old pages until latest success proves overlapping posts.
+  const savedFirstPage = !!data?.savedAt || !!(data as (FedizenHome & { kept?: boolean }) | undefined)?.kept;
   const older = useOlderPages(key, data?.posts ?? NO_POSTS, data?.next,
     (max: string) => pageFn({ data: { expectedAtlasUserId: id!, max } }).catch(() => ({ posts: [] as FedizenPost[], error: 'unavailable' as const })),
-    !!id && enabled);
+    !!id && enabled && !savedFirstPage);
   const posts = useMemo(() => [...(data?.posts ?? []), ...older.posts], [data?.posts, older.posts]);
   const loadOlder = older.loadMore;
 
@@ -70,7 +73,15 @@ export function useHomeTimeline(data: FedizenHome | undefined, enabled: boolean,
   }, [list]);
 
   const put = useCallback((fresh: FedizenPost[], gap: boolean, next?: string) => {
-    qc.setQueryData<FedizenHome>(key, d => (d ? (gap ? { ...d, posts: fresh, ...(next ? { next } : {}) } : { ...d, posts: [...fresh, ...d.posts.filter(p => !fresh.some(f => f.id === p.id))] }) : d));
+    qc.setQueryData<FedizenHome & { kept?: boolean }>(key, d => {
+      if (!d) return d;
+      if (gap) {
+        // This is a complete new first page, so its new cursor is authoritative.
+        const { kept: _kept, ...rest } = d;
+        return { ...rest, posts: fresh, next, savedAt: undefined };
+      }
+      return { ...d, posts: [...fresh, ...d.posts.filter(p => !fresh.some(f => f.id === p.id))] };
+    });
   }, [qc, key]);
 
   const reveal = useCallback(() => {
@@ -88,10 +99,23 @@ export function useHomeTimeline(data: FedizenHome | undefined, enabled: boolean,
     try {
       const r = await latestFn({ data: { expectedAtlasUserId: id } }).catch(() => null);
       if (!r || 'error' in r && r.error) return false;
-      // Fedizen answered: the Home on screen is no longer a saved one.
-      qc.setQueryData<FedizenHome>(key, d => (d?.savedAt ? { ...d, savedAt: undefined } : d));
-      if (r.notices) qc.setQueryData<FedizenHome>(key, d => (d ? { ...d, notices: r.notices! } : d));
       const { posts: current, pending: waiting, slowMode: slow } = state.current;
+      const cached = qc.getQueryData<FedizenHome & { kept?: boolean }>(key);
+      if (cached && (cached.kept || cached.savedAt)) {
+        if (!livePageOverlaps(current, r.posts)) {
+          // A changed follow/block/mute graph or a large arrival gap can make
+          // a stored first page unrelated to the new authoritative timeline.
+          // Refresh it instead of using an obsolete older-page cursor.
+          void qc.refetchQueries({ queryKey: key, exact: true });
+          return false;
+        }
+        qc.setQueryData<FedizenHome & { kept?: boolean }>(key, d => {
+          if (!d) return d;
+          const { kept: _kept, ...rest } = d;
+          return { ...rest, savedAt: undefined, next: r.next };
+        });
+      }
+      if (r.notices) qc.setQueryData<FedizenHome>(key, d => (d ? { ...d, notices: r.notices! } : d));
       const { fresh, gap } = newerThan([...waiting.posts, ...current], r.posts);
       if (!fresh.length) return false;
       preload(fresh);
