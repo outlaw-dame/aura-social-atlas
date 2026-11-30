@@ -21,7 +21,7 @@ describe('indexed device feed admission', () => {
   });
 
   test('no error, partial recommendations or restored copy is saved as authoritative', () => {
-    const good = { posts: [{ id: 'p', paragraphs: ['hello'] }], missing: [] };
+    const good = { posts: [{ id: 'p', paragraphs: ['hello'], visibility: 'public' }], missing: [] };
     expect(cacheableFeedSnapshot('foryou', good)).toBe(true);
     expect(cacheableFeedSnapshot('foryou', { posts: good.posts })).toBe(false);
     expect(cacheableFeedSnapshot('foryou', { ...good, missing: ['groups'] })).toBe(false);
@@ -37,7 +37,7 @@ describe('indexed device feed admission', () => {
   test('Home only stores complete, owner-linked snapshots, never a fallback or disconnected state', () => {
     const good = {
       connected: true, accountHandle: '@reader@fedizen.net', notices: [],
-      posts: [{ id: 'status1', paragraphs: ['hello'] }],
+      posts: [{ id: 'status1', paragraphs: ['hello'], visibility: 'public' }],
     };
     expect(cacheableFeedSnapshot('home', good)).toBe(true);
     expect(cacheableFeedSnapshot('home', { ...good, connected: false })).toBe(false);
@@ -45,6 +45,19 @@ describe('indexed device feed admission', () => {
     expect(cacheableFeedSnapshot('home', { ...good, notices: null })).toBe(false);
     expect(cacheableFeedSnapshot('home', { ...good, savedAt: 1000 })).toBe(false);
     expect(cacheableFeedSnapshot('home', { ...good, error: 'unavailable' })).toBe(false);
+    expect(cacheableFeedSnapshot('home', { ...good, notices: [{ id: 'private-notice' }] })).toBe(false);
+  });
+
+  test('only explicitly public, complete cards without embedded sensitive contexts persist', () => {
+    const root = { id: 'p', paragraphs: ['public body'], visibility: 'public' };
+    expect(cacheableFeedSnapshot('local', { posts: [root] })).toBe(true);
+    for (const visibility of [undefined, null, 'unlisted', 'private', 'direct', 'followers']) {
+      expect(cacheableFeedSnapshot('local', { posts: [{ ...root, visibility }] })).toBe(false);
+    }
+    expect(cacheableFeedSnapshot('local', { posts: [{ ...root, tombstone: true }] })).toBe(false);
+    expect(cacheableFeedSnapshot('local', { posts: [{ ...root, quote: 'private quote text' }] })).toBe(false);
+    expect(cacheableFeedSnapshot('local', { posts: [{ ...root, replyTo: { post: { visibility: 'private' } } }] })).toBe(false);
+    expect(cacheableFeedSnapshot('local', { posts: [root, { ...root, id: 'private', visibility: 'private' }] })).toBe(false);
   });
 
   test('durable cross-tab tombstones reject all reads/writes predating a clear', () => {

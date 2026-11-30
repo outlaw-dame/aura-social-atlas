@@ -5,6 +5,7 @@ import { addBlockedServer, getBlockedServers, importBlockedServers, removeBlocke
 import { MAX_BLOCKED_SERVERS, MAX_BLOCKLIST_CHARS, blocklistCsv } from '@/lib/server-blocklist';
 import { useAtlasAuth } from './AuthState';
 import { revokeOriginReplies } from './originRepliesCache';
+import { revokeOwnerDeviceFeeds } from '@/lib/device-cache-policy';
 
 const KEY = 'atlas-blocked-servers';
 const SAID: Record<string, string> = {
@@ -44,6 +45,7 @@ export function useBlockedServers(enabled = true) {
   const [note, setNote] = useState<{ text: string; problem: boolean } | null>(null);
   const changed = async () => {
     if (!user) return;
+    await revokeOwnerDeviceFeeds(qc, user.id);
     await qc.invalidateQueries({ queryKey: [KEY, user.id] });
     // Spotlight's cards were chosen under the old list: none until it's read again (as after a block on Fedizen).
     await qc.cancelQueries({ queryKey: ['spotlight-viewer', user.id] });

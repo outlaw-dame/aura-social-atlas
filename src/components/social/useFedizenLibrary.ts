@@ -8,6 +8,7 @@ import {
 import { getFediCircles } from '@/lib/fedi-profile.functions';
 import type { FedizenPost } from '@/lib/fedizen-feed';
 import { revokeOriginReplies } from './originRepliesCache';
+import { revokeOwnerDeviceFeeds } from '@/lib/device-cache-policy';
 
 /**
  * Saved and Circles, read and written through the person's Fedizen connection:
@@ -182,6 +183,7 @@ export function useBlockActions() {
       try {
         const r = await change({ data: { expectedAtlasUserId: user.id, ...d } });
         if (!r.ok) return LIBRARY_PROBLEM[r.error];
+        await revokeOwnerDeviceFeeds(qc, user.id);
         // Invalidate Spotlight immediately rather than flashing a newly blocked actor
         // while a stale moderation snapshot is being refreshed.
         await qc.cancelQueries({ queryKey: ['spotlight-viewer', user.id] });
