@@ -117,3 +117,13 @@ root-only partial-context publication and complete thread branch use it.
 The deterministic deferred test changes the local epoch while a successful
 SQL check is pending; the old reply body must be withheld. This narrows
 same-process replay but does not close #325's cross-replica response race.
+
+### Home publication additionally respects local social mutations
+
+The same moderation/visible-content race exists for a Home read that has
+already fetched posts while a separate same-process mutation changes blocks,
+mutes, or posts. Home now captures its `accountReadEpoch` before the read
+batch and uses `mayPublishAfterDurableGrantCheck` to check that local epoch
+**both before and after** the awaited owner-grant SQL RPC. It returns zero
+Home or notification bodies when local social state changed during the read,
+regardless of unchanged OAuth generation. No blanket extra provider GET.
