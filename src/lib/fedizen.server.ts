@@ -878,7 +878,7 @@ export type FedizenReadIssue = { at: string; code: string };
 
 type BudgetReadResult = Awaited<ReturnType<typeof sendRead>> & { localRefusal?: LocalReadRefusal };
 
-export async function fedizenGet(token: string, path: string, opts: { requireCompleteModeration?: boolean } = {}): Promise<{ status: number; data: unknown[]; next?: string; prev?: string; failure?: FedizenReadFailure; issues?: FedizenReadIssue[] }> {
+export async function fedizenGet(token: string, path: string, opts: { requireCompleteModeration?: boolean; /** Work nobody is looking at (fedizen-instance-budget.ts `background`). */ background?: boolean } = {}): Promise<{ status: number; data: unknown[]; next?: string; prev?: string; failure?: FedizenReadFailure; issues?: FedizenReadIssue[] }> {
   const read = READS.find(r => r.match.test(path));
   if (!read) throw new Error('Unsupported Fedizen read path.');
   // Fedizen's rate limit (fedizen-rate-limit.ts): wait it out rather than ask again; a post read moments ago is reused.
@@ -917,7 +917,7 @@ export async function fedizenGet(token: string, path: string, opts: { requireCom
         // While reads are paused (fedizen-breaker.ts) nothing is sent, so nothing is spent: otherwise the pause's
         // refused reads would fill the minute and keep the probe and the reads after it from going out.
         if (fedizenPaused()) return { status: 503, data: [], failure: 'unreachable' as const };
-        const reservation = await fedizenInstanceBudget.reserve(strictModeration ? 'priority' : isStatus ? 'detail' : 'ordinary');
+        const reservation = await fedizenInstanceBudget.reserve(strictModeration ? 'priority' : opts.background ? 'background' : isStatus ? 'detail' : 'ordinary');
         if (!reservation) {
           return { status: 429, data: [], failure: 'refused' as const, localRefusal: 'budget' as const };
         }
@@ -977,7 +977,7 @@ export async function fedizenGet(token: string, path: string, opts: { requireCom
 /** Reads that take this long are logged (route and time only), to tell a slow Fedizen from a slow Atlas. */
 const SLOW_READ_MS = 2_500;
 
-async function sendRead(token: string, path: string, account: string, read: (typeof READS)[number], isStatus: boolean, opts: { requireCompleteModeration?: boolean }): Promise<{ status: number; data: unknown[]; next?: string; prev?: string; failure?: FedizenReadFailure; issues?: FedizenReadIssue[] }> {
+async function sendRead(token: string, path: string, account: string, read: (typeof READS)[number], isStatus: boolean, opts: { requireCompleteModeration?: boolean; /** Work nobody is looking at (fedizen-instance-budget.ts `background`). */ background?: boolean }): Promise<{ status: number; data: unknown[]; next?: string; prev?: string; failure?: FedizenReadFailure; issues?: FedizenReadIssue[] }> {
   // Fedizen stopped answering moments ago (fedizen-breaker.ts): say so at once rather than wait out another 10 s.
   if (!mayAskFedizen()) return { status: 503, data: [], failure: 'unreachable' };
   if (!isUsableAccountGrant(account)) return { status: 401, data: [], failure: 'refused' };

@@ -19,7 +19,7 @@
  *
  * One process only: with more than one Atlas server, each would spend this much (see the merge-gate document).
  */
-export type BudgetClass = 'priority' | 'ordinary' | 'detail';
+export type BudgetClass = 'priority' | 'ordinary' | 'detail' | 'background';
 /** A provisional read budget slot: keep it only after an outbound fetch is committed. */
 export type ReadBudgetReservation = { commit(): void; cancel(): void };
 
@@ -37,8 +37,14 @@ export const FEDIZEN_INSTANCE_BUDGET = {
   priorityReserve: 6,
   /** The part of the window single-post reads may use. */
   detailShare: 0.6,
+  /**
+   * The part of the window work nobody is looking at may use: lookups that are kept and reused, such as which groups
+   * someone has joined (a walk of the whole group directory, 40 at a time). On staging, 30 Nov 2026, those walks took
+   * 43 of a minute's requests and left none for the posts on screen; this keeps them to a small share.
+   */
+  backgroundShare: 0.2,
   /** How long a read waits for room before it is refused here. */
-  waitMs: { priority: 6_000, ordinary: 1_500, detail: 500 },
+  waitMs: { priority: 6_000, ordinary: 1_500, detail: 500, background: 3_000 },
 } as const;
 
 export class FedizenInstanceBudget {
@@ -47,7 +53,7 @@ export class FedizenInstanceBudget {
   private blockedUntil = 0;
 
   constructor(private readonly limits: {
-    perWindow: number; windowMs: number; priorityReserve: number; detailShare: number;
+    perWindow: number; windowMs: number; priorityReserve: number; detailShare: number; backgroundShare?: number;
     waitMs: Record<BudgetClass, number>;
   } = FEDIZEN_INSTANCE_BUDGET) {}
 
@@ -55,7 +61,9 @@ export class FedizenInstanceBudget {
     const all = this.limits.perWindow;
     if (cls === 'priority') return all;
     const ordinary = Math.max(1, all - this.limits.priorityReserve);
-    return cls === 'ordinary' ? ordinary : Math.max(1, Math.min(ordinary, Math.floor(all * this.limits.detailShare)));
+    if (cls === 'ordinary') return ordinary;
+    const share = cls === 'background' ? (this.limits.backgroundShare ?? 0.2) : this.limits.detailShare;
+    return Math.max(1, Math.min(ordinary, Math.floor(all * share)));
   }
   private prune(now: number) {
     const from = now - this.limits.windowMs;
