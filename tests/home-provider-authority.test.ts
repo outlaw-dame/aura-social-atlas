@@ -123,9 +123,11 @@ describe('provider-authoritative Home first-page reconciliation', () => {
     const s = code('src/lib/fedizen.functions.ts');
     const home = s.slice(s.indexOf('export const getFedizenHome = '), s.indexOf('export const getGroupedNotifications ='));
     expect(home).toContain('captureOwnerGrantWitness(context.userId, t.access_token)');
-    expect(home).toContain('isCurrentOwnerGrantWitness(grantWitness)');
+    expect(home).toContain('epoch.accountReadEpoch(homeAccount)');
+    expect(home).toContain('epoch.isCurrentReadEpoch(homeAccount, homeReadEpoch)');
+    expect(home).toContain('mayPublishAfterDurableGrantCheck(localHomeCurrent, grantWitness)');
     expect(home.indexOf('captureOwnerGrantWitness(')).toBeLessThan(home.indexOf('Promise.all([fedizenGet('));
-    expect(home.indexOf('isCurrentOwnerGrantWitness(')).toBeLessThan(home.lastIndexOf('  return {'));
+    expect(home.indexOf('mayPublishAfterDurableGrantCheck(')).toBeLessThan(home.lastIndexOf('  return {'));
   });
 
   test('native Home retains a provider-fresh REST authorization check and handles native grant denial', () => {
