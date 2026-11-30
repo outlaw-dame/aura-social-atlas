@@ -64,3 +64,8 @@ Mastodon's documented block/mute lists are paginated identity APIs, **not** a ve
 
 - Hydrated native details are partitioned by Atlas owner, OAuth grant generation, durable device fence and in-process invalidation epoch, and the native detail query cache uses that same scope. An earlier owner/grant's detail body is **not selectable during render**, before React effects run, even if both cards reuse the same statusRef.
 - A disconnected native detail endpoint revokes the owner feed; optional native feature/permission denial disables native presentation via the existing scoped readiness reconciler, preserving legitimate REST Home without repeated retry/reconnection storms. A transient transport failure does neither. The detail response carries its scope, and late query results cannot be merged into another scope. Regression tests cover all four scope dimensions.
+
+### Avoid speculative media fetches before local moderation
+
+- Home's live polling and event handlers no longer pre-request images or avatars for **every** unfiltered incoming post. The user's local hidden/blocked content must not cause unnecessary third-party image requests solely because it arrived in the current-provider response. Normal visible-card and preview image loading remains, under the existing UI filter/presentation layer.
+- This removes short-lived `new Image()` allocations and avoidable network work on hidden posts. Cold/warm image load effects must still be measured on the staging candidate.
