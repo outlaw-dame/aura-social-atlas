@@ -4,6 +4,9 @@ import { useServerFn } from '@tanstack/react-start';
 import { getFedizenHomeLatest, getFedizenHomePage, type FedizenHome } from '@/lib/fedizen.functions';
 import type { FedizenPost } from '@/lib/fedizen-feed';
 import { CHECK_MAX, CHECK_MIN, livePageOverlaps, newerThan, nextCheckDelay } from '@/lib/home-timeline';
+import { homeHeadHasMissingEntries, refreshedHomeHead } from '@/lib/home-provider-authority';
+import { deviceCacheEpoch } from '@/lib/device-feed-cache';
+import { revokeOwnerDeviceFeeds } from '@/lib/device-cache-policy';
 import { useReading } from '@/lib/reading-prefs';
 import { useAtlasAuth } from './AuthState';
 import { useShownPosts } from './useIntelligence';
@@ -22,7 +25,7 @@ function preload(posts: FedizenPost[]) {
 
 /**
  * Home that stays fresh without moving what's being read (lib/home-timeline has the how and why):
- * - opens on the Home kept on this device, then checks for new posts at once;
+ * - opens only after a current provider-authorized Home read (never an unverified disk snapshot);
  * - checks every 30 s while the person is reading, backing off to 5 min when nothing happens, never while the page
  *   is hidden, and right away when they come back or the network does;
  * - new posts the person's filters would show wait behind "N new posts" (images loaded ahead); at the very top they
@@ -96,11 +99,36 @@ export function useHomeTimeline(data: FedizenHome | undefined, enabled: boolean,
   const check = useCallback(async () => {
     if (!id || !state.current.enabled || running.current || typeof document === 'undefined' || document.hidden) return false;
     running.current = true; lastCheck.current = Date.now();
+    const startedAtEpoch = deviceCacheEpoch(id);
+    const firstPageAtDispatch = qc.getQueryData<FedizenHome & { kept?: boolean }>(key);
     try {
       const r = await latestFn({ data: { expectedAtlasUserId: id } }).catch(() => null);
       if (!r || 'error' in r && r.error) return false;
+      // A Fedizen disconnect, mute, OAuth re-grant or complete Home refresh
+      // may have occurred while the newest page was in flight. Do not merge
+      // the old response into a newer owner or moderation generation.
+      if (deviceCacheEpoch(id) !== startedAtEpoch ||
+          qc.getQueryData(key) !== firstPageAtDispatch) return false;
       const { posts: current, pending: waiting, slowMode: slow } = state.current;
-      const cached = qc.getQueryData<FedizenHome & { kept?: boolean }>(key);
+      const cached = firstPageAtDispatch;
+      if (cached?.connected && !cached.error &&
+          homeHeadHasMissingEntries([...waiting.posts, ...cached.posts], r.posts)) {
+        // The current full first page omitted something that was previously
+        // visible in its provable coverage window. That may mean a direct
+        // Fedizen block/mute, deletion, privacy change, or follow graph change.
+        // A partial first-page rewrite would leave old cursors, native Home,
+        // and other owner feeds holding now-invalid cards. Fence ALL owner feed
+        // queries and disk snapshots before the next clean hydration.
+        setPending({ posts: [], gap: false });
+        await revokeOwnerDeviceFeeds(qc, id);
+        return false;
+      }
+      // No observed removal. Still replace provider-matching card bodies:
+      // edits/visibility changes must not wait until new post IDs arrive.
+      if (cached?.connected && !cached.error && r.posts.length) {
+        qc.setQueryData<FedizenHome & { kept?: boolean }>(key, d =>
+          d === cached ? { ...d, posts: refreshedHomeHead(d.posts, r.posts) } : d);
+      }
       if (cached && (cached.kept || cached.savedAt)) {
         if (!livePageOverlaps(current, r.posts)) {
           // A changed follow/block/mute graph or a large arrival gap can make
