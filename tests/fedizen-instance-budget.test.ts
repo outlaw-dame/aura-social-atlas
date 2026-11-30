@@ -3,6 +3,7 @@ import { FEDIZEN_INSTANCE_BUDGET, FedizenInstanceBudget, fedizenInstanceBudget }
 import { accountKey, resetRateLimitState } from '../src/lib/fedizen-rate-limit';
 import { fedizenGet, fedizenSend } from '../src/lib/fedizen.server';
 import { fedizenReadMetrics } from '../src/lib/fedizen-read-telemetry';
+import { _resetBreaker, noteFedizenTimeout } from '../src/lib/fedizen-breaker';
 
 const limits = { perWindow: 54, windowMs: 60_000, priorityReserve: 6, detailShare: 0.6, waitMs: { priority: 40, ordinary: 20, detail: 10 } };
 const T0 = Date.parse('2026-11-30T12:00:30Z'); // mid-minute on purpose: the count doesn't depend on window phase
@@ -106,6 +107,19 @@ describe('reads and writes go through it', () => {
     globalThis.fetch = mock(async () => new Response('{}')) as typeof fetch;
     await fedizenSend('token-a', 'POST', '/api/v1/statuses/01POST/favourite');
     expect(fedizenInstanceBudget.snapshot().inWindow).toBe(2);
+  });
+
+  test('while reads are paused because Fedizen stopped answering, refused reads spend nothing', async () => {
+    let calls = 0;
+    globalThis.fetch = mock(async () => { calls += 1; return new Response('[]'); }) as typeof fetch;
+    _resetBreaker();
+    // Three time-outs on two kinds of read start the pause.
+    noteFedizenTimeout('/api/v1/timelines/home'); noteFedizenTimeout('/api/v1/notifications'); noteFedizenTimeout('/api/v1/timelines/home');
+    for (let i = 0; i < 60; i++) expect((await fedizenGet('token-a', `/api/v1/timelines/home?limit=20&max_id=${i}`)).failure).toBe('unreachable');
+    expect(calls).toBe(0);
+    expect(fedizenInstanceBudget.snapshot().inWindow).toBe(0);
+    _resetBreaker();
+    expect((await fedizenGet('token-a', '/api/v1/timelines/home?limit=20')).status).toBe(200);
   });
 
   test("Fedizen's own 429 holds every account's reads, since the limit is one for Atlas", async () => {

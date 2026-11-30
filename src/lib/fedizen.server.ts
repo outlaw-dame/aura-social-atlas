@@ -2,7 +2,7 @@ import { forgetMicrocache, microcached, reuseFor } from './fedizen-microcache';
 import { FEDIZEN_READ_BUDGET, fedizenReadBudget } from './fedizen-read-budget';
 import { fedizenInstanceBudget } from './fedizen-instance-budget';
 import { fedizenReadMetrics, type LocalReadRefusal } from './fedizen-read-telemetry';
-import { BREAKER, mayAskFedizen, noteFedizenAnswered, noteFedizenTimeout, noteFedizenUnreached, reopenFedizenReads } from './fedizen-breaker';
+import { BREAKER, mayAskFedizen, noteFedizenAnswered, noteFedizenTimeout, noteFedizenUnreached, reopenFedizenReads, fedizenPaused } from './fedizen-breaker';
 import { noteFedizenFetch as noteFetch } from './fedizen-request-stages.server';
 import { FEDIZEN_USER_AGENT, transportDetail, type FedizenTransportFailure } from './fedizen-http';
 import { FEDIZEN, FEDIZEN_API_SCOPE } from './fedizen-feed';
@@ -824,6 +824,9 @@ export async function fedizenGet(token: string, path: string, opts: { requireCom
       async () => {
         // Fedizen's limit is 60 requests a minute for all of Atlas (fedizen-instance-budget.ts): a read with no
         // room left in it is refused here rather than sent to be refused there. Single posts are details.
+        // While reads are paused (fedizen-breaker.ts) nothing is sent, so nothing is spent: otherwise the pause's
+        // refused reads would fill the minute and keep the probe and the reads after it from going out.
+        if (fedizenPaused()) return { status: 503, data: [], failure: 'unreachable' as const };
         if (!(await fedizenInstanceBudget.admit(strictModeration ? 'priority' : isStatus ? 'detail' : 'ordinary'))) {
           return { status: 429, data: [], failure: 'refused' as const, localRefusal: 'budget' as const };
         }

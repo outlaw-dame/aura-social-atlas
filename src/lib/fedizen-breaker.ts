@@ -30,6 +30,11 @@ export function mayAskFedizen(now = Date.now()): boolean {
   return true;
 }
 
+/** Whether a read would be refused right now, without taking the probe (so nothing is spent on a read that won't be sent). */
+export function fedizenPaused(now = Date.now()): boolean {
+  return !!pausedUntil && (now < pausedUntil || probing);
+}
+
 /** Fedizen answered (any status): it's reachable again. */
 export function noteFedizenAnswered() {
   recent = [];
