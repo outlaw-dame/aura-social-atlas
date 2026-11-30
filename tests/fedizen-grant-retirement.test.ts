@@ -2,9 +2,9 @@ import { afterEach, beforeEach, describe, expect, mock, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import {
   accountKey, isUsableAccountGrant, retireAccountGrant,
-  validateAccountGrant, resetRateLimitState,
+  validateAccountGrant, activateAccountGrantAfterConnect, resetRateLimitState,
 } from '../src/lib/fedizen-rate-limit';
-import { fedizenGet, fedizenSend } from '../src/lib/fedizen.server';
+import { beginConnectionChange, rememberOwnerGrant, tokenFor, fedizenGet, fedizenSend } from '../src/lib/fedizen.server';
 import { BonfireGraphQLError, requestBonfireGraphQL } from '../src/lib/bonfire-graphql.server';
 
 const originalFetch = globalThis.fetch;
@@ -51,10 +51,63 @@ describe('old grant retirement after Fedizen disconnect', () => {
     const tokenHash = await accountKey('reconnected-owner');
     retireAccountGrant(tokenHash);
     expect(isUsableAccountGrant(tokenHash)).toBe(false);
-    validateAccountGrant(tokenHash);
+    expect(validateAccountGrant(tokenHash)).toBe(false);
+    expect(isUsableAccountGrant(tokenHash)).toBe(false);
+    activateAccountGrantAfterConnect(tokenHash);
     expect(isUsableAccountGrant(tokenHash)).toBe(true);
     retireAccountGrant(tokenHash);
     expect(isUsableAccountGrant(tokenHash)).toBe(false);
+  });
+
+  test('owner transition fences late GET and writes BEFORE waiting for Fedizen revocation', async () => {
+    const alice = 'late-owner-alpha', bob = 'unrelated-owner-bravo';
+    const oldToken = 'owner-a-old-token', otherToken = 'owner-b-current-token', newToken = 'owner-a-new-consent-token';
+    const oldKey = await accountKey(oldToken);
+    const otherKey = await accountKey(otherToken);
+    rememberOwnerGrant(alice, oldKey);
+    rememberOwnerGrant(bob, otherKey);
+    let requests = 0;
+    globalThis.fetch = mock(async () => {
+      requests++;
+      return new Response(JSON.stringify(post), { status: 200 });
+    }) as typeof fetch;
+
+    const end = beginConnectionChange(alice);
+    try {
+      // This is the pre-revocation/pre-durable-delete interval. A handler
+      // captured oldToken before the transition and begins its first GET now.
+      expect(await tokenFor(alice)).toBeNull();
+      expect(() => beginConnectionChange(alice)).toThrow('already in progress');
+      expect((await fedizenGet(oldToken, '/api/v1/statuses/01GRANT')).status).toBe(401);
+      expect((await fedizenSend(oldToken, 'POST', '/api/v1/statuses/01GRANT/favourite')).status).toBe(401);
+      // Refusing A cannot stall or misattribute an unrelated owner B.
+      expect((await fedizenGet(otherToken, '/api/v1/statuses/01GRANT')).status).toBe(200);
+      expect(requests).toBe(1);
+      expect(validateAccountGrant(oldKey)).toBe(false);
+    } finally {
+      end();
+    }
+    // A stale DB lookup still sees the old row after a simulated failed
+    // revocation/deletion. It may NOT undo the local disconnect.
+    expect(validateAccountGrant(oldKey)).toBe(false);
+    expect((await fedizenGet(oldToken, '/api/v1/statuses/01GRANT')).status).toBe(401);
+    // The user explicitly authorizes a new grant, successfully persisted.
+    activateAccountGrantAfterConnect(await accountKey(newToken));
+    expect((await fedizenGet(newToken, '/api/v1/statuses/01GRANT')).status).toBe(200);
+    expect((await fedizenGet(oldToken, '/api/v1/statuses/01GRANT')).status).toBe(401);
+    expect(requests).toBe(2);
+  });
+
+  test('a previously retired known token stays blocked after transition and connection cache expiry', async () => {
+    const userId = 'ttl-owner-unique', hash = await accountKey('ttl-old-owner-bearer');
+    rememberOwnerGrant(userId, hash);
+    const end = beginConnectionChange(userId);
+    end();
+    expect(isUsableAccountGrant(hash)).toBe(false);
+    // A fresh DB hit (including one after the ordinary 15s cache TTL)
+    // cannot convert a retirement into a valid owner grant.
+    expect(validateAccountGrant(hash)).toBe(false);
+    expect(isUsableAccountGrant(hash)).toBe(false);
   });
 
   test('GraphQL reads and mutations also refuse old grants before transport dispatch', async () => {
@@ -99,21 +152,26 @@ describe('old grant retirement after Fedizen disconnect', () => {
     expect(requests).toBe(1); // never retries a revoked grant
   });
 
-  test('when tombstones overflow, unknown grants fail closed until DB-validated', () => {
+  test('when tombstones overflow, unknown grants fail closed until fresh OAuth activation', () => {
     retireAccountGrant('old-grant');
     for (let n = 0; n < 5_100; n++) retireAccountGrant('retired-' + n);
     // 'old-grant' was evicted from the bounded tombstone table, but cannot
     // regain access merely because its retirement record was discarded.
     expect(isUsableAccountGrant('old-grant')).toBe(false);
     expect(isUsableAccountGrant('new-but-unverified')).toBe(false);
-    validateAccountGrant('new-but-unverified');
+    expect(validateAccountGrant('new-but-unverified')).toBe(false);
+    expect(isUsableAccountGrant('new-but-unverified')).toBe(false);
+    activateAccountGrantAfterConnect('new-but-unverified');
     expect(isUsableAccountGrant('new-but-unverified')).toBe(true);
   });
 
   test('owner connection and GraphQL paths wire retirement to final authorized state', () => {
     const server = readFileSync('src/lib/fedizen.server.ts', 'utf8');
     const graphql = readFileSync('src/lib/bonfire-graphql.server.ts', 'utf8');
-    expect(server).toContain('validateAccountGrant(key)');
+    expect(server).toContain('if (!validateAccountGrant(key)) return null;');
+    expect(server).toContain('activateAccountGrantAfterConnect(nextKey);');
+    expect(server).toContain('const endChange = beginConnectionChange(userId);');
+    expect(server).toContain(".eq('user_id', userId).eq('access_token', conn.access_token).select('user_id')");
     expect(server.match(/retireAccountGrant\(await accountKey\(/g)?.length).toBe(3);
     expect(server).toContain('isUsableAccountGrant(account)');
     expect(graphql).toContain('isUsableAccountGrant(account)');
