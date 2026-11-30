@@ -3,7 +3,7 @@ import { useQueryClient } from '@tanstack/react-query';
 import { useServerFn } from '@tanstack/react-start';
 import { getFedizenStatus } from '@/lib/fedizen.functions';
 import {
-  deviceCacheEpoch, readDeviceFeed, subscribeDeviceCacheEpoch, type DeviceFeed,
+  deviceCacheEpoch, readDeviceCacheFence, readDeviceFeed, subscribeDeviceCacheEpoch, type DeviceFeed,
 } from '@/lib/device-feed-cache';
 import { clearHomeCache } from '@/lib/home-timeline';
 import { discardKeptFeed } from '@/lib/kept-feeds';
@@ -15,7 +15,7 @@ type VerifiedStatus = {
   connected: boolean; handle: string | null; canWrite?: boolean; nativeReadEnabled?: boolean;
 };
 
-type Done = { uid: string; epoch: number; status: VerifiedStatus | null; restored: boolean };
+type Done = { uid: string; epoch: number; status: VerifiedStatus | null; restored: boolean; fenceVersion: number | null };
 /**
  * One small authenticated, server-side grant-state check before any persisted
  * private feed is hydrated. Concurrent feed mounts coalesce the status request
@@ -26,7 +26,7 @@ type Done = { uid: string; epoch: number; status: VerifiedStatus | null; restore
  * decision; the server still owns actual Fedizen requests and moderation.
  */
 export function useDeviceFeedReady(uid: string | undefined, feed: DeviceFeed): {
-  ready: boolean; ownerHandle: string | null; status: VerifiedStatus | null; restored: boolean;
+  ready: boolean; ownerHandle: string | null; status: VerifiedStatus | null; restored: boolean; fenceVersion: number | null;
 } {
   const qc = useQueryClient();
   const statusFn = useServerFn(getFedizenStatus);
@@ -69,8 +69,11 @@ export function useDeviceFeedReady(uid: string | undefined, feed: DeviceFeed): {
       // The last verified handle is account-scoped React Query state; no
       // unbounded process-level map can retain it after sign-out.
       qc.setQueryData(['fedizen-cache-owner', uid], handle);
-      const snapshot = handle ? await readDeviceFeed<{ posts: unknown[]; error?: unknown }>(
-        uid, feed, handle) : null;
+      // Each writer carries the durable fence generation observed during this
+      // authenticated hydration. A different tab can rotate it at any time.
+      const fenceVersion = handle ? await readDeviceCacheFence(uid) : null;
+      const snapshot = handle && fenceVersion !== null
+        ? await readDeviceFeed<{ posts: unknown[]; error?: unknown }>(uid, feed, handle) : null;
       if (!active || epoch !== deviceCacheEpoch(uid)) return;
       if (snapshot) {
         const prior = qc.getQueryState(key);
@@ -85,7 +88,7 @@ export function useDeviceFeedReady(uid: string | undefined, feed: DeviceFeed): {
           qc.setQueryData(key, data, { updatedAt: snapshot.savedAt });
         }
       }
-      setDone({ uid, epoch, status, restored: !!snapshot });
+      setDone({ uid, epoch, status, restored: !!snapshot, fenceVersion });
     }).catch(async () => {
       if (!active || epoch !== deviceCacheEpoch(uid)) return;
       // A failed status lookup cannot authorize ANY old in-memory snapshot.
@@ -95,7 +98,7 @@ export function useDeviceFeedReady(uid: string | undefined, feed: DeviceFeed): {
         q.queryKey[0] !== 'fedizen-status' };
       await qc.cancelQueries(mine);
       qc.removeQueries(mine);
-      if (active && epoch === deviceCacheEpoch(uid)) setDone({ uid, epoch, status: null, restored: false });
+      if (active && epoch === deviceCacheEpoch(uid)) setDone({ uid, epoch, status: null, restored: false, fenceVersion: null });
     });
     return () => { active = false; };
   }, [uid, feed, epoch, qc]);
@@ -106,5 +109,6 @@ export function useDeviceFeedReady(uid: string | undefined, feed: DeviceFeed): {
     ownerHandle: status?.connected ? status.handle : null,
     status,
     restored: ready && !!done?.restored,
+    fenceVersion: ready ? done?.fenceVersion ?? null : null,
   };
 }
