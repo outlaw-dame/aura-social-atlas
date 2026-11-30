@@ -912,6 +912,18 @@ export async function fedizenGet(token: string, path: string, opts: { requireCom
         if (!(await fedizenInstanceBudget.admit(strictModeration ? 'priority' : isStatus ? 'detail' : 'ordinary'))) {
           return { status: 429, data: [], failure: 'refused' as const, localRefusal: 'budget' as const };
         }
+        // A write, disconnect or same-bearer OAuth reconnect can run while admission waits.
+        // Recheck the ORIGINAL caller generation immediately before dispatch; an old
+        // handler must not spend an upstream request under a newly activated grant.
+        if (!isUsableAccountGrant(account) || !isCurrentReadEpoch(account, callerEpoch)) {
+          return { status: 503, data: [], failure: 'unreachable' as const, localRefusal: 'stale' as const };
+        }
+        // Another in-flight owner may have received an instance-wide 429 while
+        // we yielded in admit(). Neither cooldown nor breaker is permission to send.
+        if (waitLeft(account) > 0 || fedizenInstanceBudget.isCoolingDown()) {
+          return { status: 429, data: [], failure: 'refused' as const, localRefusal: 'cooldown' as const };
+        }
+        if (fedizenPaused()) return { status: 503, data: [], failure: 'unreachable' as const };
         return sendRead(token, path, account, read, isStatus, opts);
       },
       () => {
