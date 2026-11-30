@@ -1,5 +1,5 @@
 import { FEDIZEN_USER_AGENT, transportDetail } from './fedizen-http';
-import { accountKey, forgetAccountReads, isUsableAccountGrant, noteRateLimited, waitLeft } from './fedizen-rate-limit';
+import { accountKey, accountGrantEpoch, forgetAccountReads, isCurrentGrantEpoch, isUsableAccountGrant, noteRateLimited, waitLeft } from './fedizen-rate-limit';
 /**
  * Server-only Bonfire GraphQL transport.
  *
@@ -133,6 +133,12 @@ export async function requestBonfireGraphQL<T>(request: BonfireGraphQLRequest<T>
   // Signed-out reads share one allowance; each account has its own (fedizen-rate-limit.ts).
   const account = accessToken ? await accountKey(accessToken) : 'signed-out';
   if (accessToken && !isUsableAccountGrant(account)) throw new BonfireGraphQLError('http', 401);
+  // A new OAuth consent might reissue the *same* bearer: the hash can be
+  // usable again, but a query/mutation from its prior generation may not
+  // dispatch a retry or publish an old owner's response.
+  const grantEpoch = accessToken ? accountGrantEpoch(account) : null;
+  const grantCurrent = () => !accessToken ||
+    (isUsableAccountGrant(account) && grantEpoch !== null && isCurrentGrantEpoch(account, grantEpoch));
   if (waitLeft(account) > 0) throw new BonfireGraphQLError('http', 429);
   // A write may change what this account read before (its own posts, likes and profile).
   if (operation === 'mutation') forgetAccountReads(account);
@@ -143,7 +149,7 @@ export async function requestBonfireGraphQL<T>(request: BonfireGraphQLRequest<T>
       // Another concurrent REST/GraphQL request can establish Retry-After
       // while this safe query is backing off. Never dispatch its next attempt
       // into a known rate limit; mutations remain single-attempt.
-      if (accessToken && !isUsableAccountGrant(account)) throw new BonfireGraphQLError('http', 401);
+      if (!grantCurrent()) throw new BonfireGraphQLError('http', 401);
       if (waitLeft(account) > 0) throw new BonfireGraphQLError('http', 429);
       const pause = () => waitImpl(Math.random() * Math.min(1000, 200 * 2 ** attempt), signal);
       let response: Response;
@@ -228,7 +234,7 @@ export async function requestBonfireGraphQL<T>(request: BonfireGraphQLRequest<T>
         const result = validate(obj.data);
         // An old grant can be retired while a query's response streams in.
         // Never hand that owner-bound payload to its awaiting caller.
-        if (accessToken && !isUsableAccountGrant(account)) throw new BonfireGraphQLError('http', 401);
+        if (!grantCurrent()) throw new BonfireGraphQLError('http', 401);
         return result;
       } catch (e) {
         if (e instanceof BonfireGraphQLError && e.kind === 'http') throw e;

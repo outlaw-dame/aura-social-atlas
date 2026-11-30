@@ -48,10 +48,11 @@ describe("the person's Fedizen connection", () => {
   test('is read from Supabase once per 15 s per person and forgotten on connect and disconnect', () => {
     const src = readFileSync('src/lib/fedizen.server.ts', 'utf8');
     expect(src).toMatch(/const CONNECTION_MS = 15_000;/);
-    expect(src).toMatch(/if \(hit && hit\.until > Date\.now\(\)\) return hit\.value;/);
+    expect(src).toContain('if (hit && hit.until > Date.now()) {');
+    expect(src).toContain('return !changingConnections.has(userId) && connections.get(userId) === hit ? cached : null;');
     // A failed read isn't kept, and an invalidated async token lookup may
     // never authorize a stale Fedizen grant.
-    expect(src).toContain('if (connections.get(userId) !== entry) return null;');
+    expect(src).toContain('if (changingConnections.has(userId) || connections.get(userId) !== entry) return null;');
     expect(src).toContain('entry.resolved = conn;');
     expect(src).toContain('if (connections.get(userId) === entry) connections.delete(userId);');
     expect(src).toContain('if (previous?.resolved?.access_token)');
