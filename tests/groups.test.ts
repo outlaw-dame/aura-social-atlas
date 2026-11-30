@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
+import { readFileSync } from 'node:fs';
 import { actionFor, matchesGroup, groupAccessLabel, groupFromBonfire, groupHandle, groupsFromBonfire, joinModeOf, mediaUrl, membershipFrom, membershipLabel } from "../src/lib/groups";
 import { getGroup, latestInGroups, listGroups, memberships, membershipNet, net, setMembership } from "../src/lib/groups.server";
 import { fedizenGraphqlBudget } from '../src/lib/fedizen-instance-budget';
@@ -110,7 +111,7 @@ describe("groups.server", () => {
   const reply = (data: unknown) => new Response(JSON.stringify({ data }), { headers: { "content-type": "application/json" } });
 
   test('bulk directory traversal uses background GraphQL admission', () => {
-    const src = require('node:fs').readFileSync('src/lib/groups.server.ts', 'utf8') as string;
+    const src = readFileSync('src/lib/groups.server.ts', 'utf8');
     expect(src).toContain("const page = await listGroups(after, 'background')");
     expect(src).toContain('budgetClass: BudgetClass = \'ordinary\'');
   });
