@@ -58,7 +58,7 @@ describe('old grant retirement after Fedizen disconnect', () => {
 
   test('a waiting read cannot dispatch an old grant after same-bearer reconnect', async () => {
     const token = 'read-owner-reissued-bearer';
-    const oldAdmit = fedizenInstanceBudget.admit;
+    const oldReserve = fedizenInstanceBudget.reserve;
     let entered!: () => void, resume!: () => void;
     const began = new Promise<void>(r => { entered = r; });
     const gate = new Promise<void>(r => { resume = r; });
@@ -67,7 +67,11 @@ describe('old grant retirement after Fedizen disconnect', () => {
       outbound++;
       return new Response(JSON.stringify(post), { status: 200 });
     }) as typeof fetch;
-    fedizenInstanceBudget.admit = async () => { entered(); await gate; return true; };
+    fedizenInstanceBudget.reserve = async (cls) => {
+      const reservation = await oldReserve.call(fedizenInstanceBudget, cls);
+      entered(); await gate;
+      return reservation;
+    };
     try {
       const pending = fedizenGet(token, '/api/v1/statuses/01GRANT');
       await began; // the read captured its pre-disconnect generation and is waiting for admission
@@ -79,15 +83,16 @@ describe('old grant retirement after Fedizen disconnect', () => {
       expect(result.status).toBe(503);
       expect(result.data).toEqual([]);
       expect(outbound).toBe(0); // not even one stale upstream request may leave Atlas
+      expect(fedizenInstanceBudget.snapshot().inWindow).toBe(0); // reservation refunded, not consumed
     } finally {
       resume();
-      fedizenInstanceBudget.admit = oldAdmit;
+      fedizenInstanceBudget.reserve = oldReserve;
     }
   });
 
   test('a 429 arriving while admission waits prevents a newly resumed GET', async () => {
     const token = 'read-owner-late-limit';
-    const oldAdmit = fedizenInstanceBudget.admit;
+    const oldReserve = fedizenInstanceBudget.reserve;
     let entered!: () => void, resume!: () => void;
     const began = new Promise<void>(r => { entered = r; });
     const gate = new Promise<void>(r => { resume = r; });
@@ -96,7 +101,11 @@ describe('old grant retirement after Fedizen disconnect', () => {
       outbound++;
       return new Response(JSON.stringify(post), { status: 200 });
     }) as typeof fetch;
-    fedizenInstanceBudget.admit = async () => { entered(); await gate; return true; };
+    fedizenInstanceBudget.reserve = async (cls) => {
+      const reservation = await oldReserve.call(fedizenInstanceBudget, cls);
+      entered(); await gate;
+      return reservation;
+    };
     try {
       const pending = fedizenGet(token, '/api/v1/statuses/01GRANT');
       await began;
@@ -104,9 +113,10 @@ describe('old grant retirement after Fedizen disconnect', () => {
       resume();
       expect(await pending).toMatchObject({ status: 429, data: [], failure: 'refused' });
       expect(outbound).toBe(0);
+      expect(fedizenInstanceBudget.snapshot().inWindow).toBe(0); // cooldown must not burn quota
     } finally {
       resume();
-      fedizenInstanceBudget.admit = oldAdmit;
+      fedizenInstanceBudget.reserve = oldReserve;
     }
   });
 
