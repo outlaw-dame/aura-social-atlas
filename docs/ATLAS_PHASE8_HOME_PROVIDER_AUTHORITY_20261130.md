@@ -19,6 +19,7 @@ Mastodon's documented block/mute lists are paginated identity APIs, **not** a ve
 7. A concurrent notifications **401** with Home timeline **200** is treated as expired for the entire grant: the server returns zero Home posts. Home Latest also treats notifications 401 as an owner denial. Transient notifications 503 can still leave a legitimate 200 Home page visible and reconcilable.
 8. Pending Home preview data is explicitly keyed to owner ID and device cache epoch. `useSyncExternalStore` hides previews and author faces after a cross-tab clear, and live event delivery checks both the active owner and epoch.
 9. A competing automatic TanStack Home first-page focus refetch is disabled. The visible Home component's existing current-head poll is the focus authority; otherwise a refetch could update the main page *before* drift reconciliation and leave cached older/native pages behind. Manual Retry uses the same owner-wide fence rather than a bare first-page-only refetch. Inactive tab indicator readers already use `enabled:false` and never fetch Home independently.
+10. Successful Follow/Unfollow from Activity or a federated profile invalidates the **initiating owner's** full feed family, not a broad `['fedizen-home']` query prefix affecting other owners or only the first page. A late mutation finishing after an account switch cannot revoke the wrong user's feed. The scoped follow/Voices exclusion state remains owner-specific.
 
 ## Performance and privacy considerations
 
