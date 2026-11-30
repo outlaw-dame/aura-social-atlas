@@ -83,3 +83,20 @@ otherwise survive for one render frame even after the provider-authoritative
 response had removed a reply. A displayed View now records its exact source
 query result; render chooses it only while `view.source === q.data`.
 A newer result blanks the old reply set until reconciliation commits.
+
+## Same-owner query purge and refetch-error replay
+
+A successful thread query can remain in TanStack Query's `data` after a later
+network refetch raises an error. A matching `view.source === q.data` alone is
+insufficient to prove renewed authorization. Rendering now also requires
+`!q.isError`, so an unresolved transport failure cannot fall through to an
+older root or reply set. External-origin reply results are likewise withheld
+after their own query enters an error state.
+
+The existing owner feed revocation fence now removes `fedizen-thread` and
+`origin-replies` query families (strictly matching owner ID in the query's
+second component), in addition to Home, saved and native details. Old
+authorization-scoped thread and origin bodies are deleted from memory, not
+merely hidden by the next device epoch; unrelated owner data and direct
+messages remain untouched. Security tests assert same-owner eviction and
+cross-owner isolation.
