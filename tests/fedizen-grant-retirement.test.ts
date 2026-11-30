@@ -150,6 +150,46 @@ describe('old grant retirement after Fedizen disconnect', () => {
     expect(calls).toBe(1);
   });
 
+  for (const operation of ['write', 'upload'] as const) {
+    test(`an in-flight ${operation} 429 still holds other owners after grant retirement`, async () => {
+      const oldToken = `running-${operation}-429-retired`;
+      const anotherToken = `unrelated-owner-after-${operation}-429`;
+      let started!: () => void;
+      let release!: () => void;
+      const began = new Promise<void>(resolve => { started = resolve; });
+      const gate = new Promise<void>(resolve => { release = resolve; });
+      let outbound = 0;
+      globalThis.fetch = mock(async () => {
+        outbound++;
+        started();
+        await gate;
+        return new Response('', { status: 429, headers: { 'retry-after': '20' } });
+      }) as typeof fetch;
+
+      const pending = operation === 'write'
+        ? fedizenSend(oldToken, 'POST', '/api/v1/statuses/01GRANT/favourite')
+        : fedizenUpload(oldToken, new Blob(['x'], { type: 'image/png' }), 'x.png', '', 1024);
+      try {
+        await began;
+        // The old caller's data is no longer authorized, but Fedizen's
+        // instance-wide 429 is still valid transport feedback for everyone.
+        const oldKey = await accountKey(oldToken);
+        retireAccountGrant(oldKey);
+        activateAccountGrantAfterConnect(oldKey); // identical bearer, new consent
+        release();
+        expect(await pending).toMatchObject({ status: 401 });
+        expect(fedizenInstanceBudget.snapshot().blockedMs).toBeGreaterThan(0);
+        expect(outbound).toBe(1);
+
+        const unrelated = await fedizenGet(anotherToken, '/api/v1/statuses/01GRANT');
+        expect(unrelated).toMatchObject({ status: 429, data: [], failure: 'refused' });
+        expect(outbound).toBe(1); // no second request during Retry-After
+      } finally {
+        release();
+      }
+    });
+  }
+
   test('a previously captured token remains refused after a different grant is validated', async () => {
     let requests = 0;
     globalThis.fetch = mock(async () => {
