@@ -950,7 +950,7 @@ export type FedizenReadIssue = { at: string; code: string };
 
 type BudgetReadResult = Awaited<ReturnType<typeof sendRead>> & { localRefusal?: LocalReadRefusal };
 
-export async function fedizenGet(token: string, path: string, opts: { requireCompleteModeration?: boolean; /** Work nobody is looking at (fedizen-instance-budget.ts `background`). */ background?: boolean; /** What the person just asked for and is waiting on (opening a conversation): may use the whole minute and wait longer for room. */ foreground?: boolean } = {}): Promise<{ status: number; data: unknown[]; next?: string; prev?: string; failure?: FedizenReadFailure; issues?: FedizenReadIssue[] }> {
+export async function fedizenGet(token: string, path: string, opts: { requireCompleteModeration?: boolean; /** Work nobody is looking at (fedizen-instance-budget.ts `background`). */ background?: boolean; /** What the person just asked for and is waiting on (opening a conversation): may use the whole minute and wait longer for room. */ foreground?: boolean; /** A server-authoritative digest comparison needs a new upstream response, not a previously retained 3s answer. */ freshProvider?: boolean } = {}): Promise<{ status: number; data: unknown[]; next?: string; prev?: string; failure?: FedizenReadFailure; issues?: FedizenReadIssue[] }> {
   const read = READS.find(r => r.match.test(path));
   if (!read) throw new Error('Unsupported Fedizen read path.');
   // Fedizen's rate limit (fedizen-rate-limit.ts): wait it out rather than ask again; a post read moments ago is reused.
@@ -979,7 +979,9 @@ export async function fedizenGet(token: string, path: string, opts: { requireCom
   }
 
   // The same read by this account moments ago, or one already on its way, is shared (fedizen-microcache.ts).
-  const answer = await microcached<BudgetReadResult>(account, `${opts.requireCompleteModeration ? 'strict ' : ''}${path}`, reuseFor(path), () =>
+  const answer = await microcached<BudgetReadResult>(account,
+    `${opts.freshProvider ? 'provider-fresh ' : ''}${opts.requireCompleteModeration ? 'strict ' : ''}${path}`,
+    opts.freshProvider ? 0 : reuseFor(path), () =>
     fedizenReadBudget.schedule<BudgetReadResult>(
       account,
       strictModeration ? 'moderation' : 'ordinary',
