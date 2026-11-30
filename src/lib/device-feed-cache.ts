@@ -5,7 +5,8 @@
  * block/mute checks, tombstones, or a grant-revocation response.
  *
  * Unlike the old per-feed localStorage blobs, posts can be found by [Atlas uid, statusId].
- * No bearer, session, moderation policy, DM, or account metadata is stored here.
+ * No bearer, session, moderation policy or DM is stored here. The verified
+ * Fedizen handle binds an Atlas account's cached pages to its actual social identity.
  * IndexedDB may be unavailable (private browsing, disabled storage, quota): the UI simply
  * fetches from Fedizen as before. Writes, trims, and per-owner deletion are transactions.
  */
@@ -21,8 +22,8 @@ const FEED_MAX_BYTES: Record<DeviceFeed, number> = { foryou: 600_000, local: 400
 const POST_MAX_BYTES = 35_000;
 const FEED_POST_LIMIT = 60;
 
-type Snapshot<T> = { uid: string; feed: DeviceFeed; savedAt: number; data: T };
-type IndexedPost<P> = { uid: string; statusId: string; savedAt: number; post: P };
+type Snapshot<T> = { uid: string; feed: DeviceFeed; ownerHandle: string; savedAt: number; data: T };
+type IndexedPost<P> = { uid: string; statusId: string; ownerHandle: string; savedAt: number; post: P };
 
 // Bump synchronously when an account signs out/disconnects. Any in-flight read or
 // write from the old generation is denied, including writes waiting for IDB to open.
@@ -79,8 +80,8 @@ type FeedAnswer = { posts: unknown[]; error?: unknown; kept?: unknown };
 
 /** Returns a dated snapshot, so TanStack Query preserves original staleness. */
 export async function readDeviceFeed<T extends FeedAnswer>(uid: string, feed: DeviceFeed,
-  now = Date.now()): Promise<{ data: T & { kept: true }; savedAt: number } | null> {
-  if (!uid) return null;
+  ownerHandle: string, now = Date.now()): Promise<{ data: T & { kept: true }; savedAt: number } | null> {
+  if (!uid || !ownerHandle) return null;
   const generation = epochOf(uid);
   try {
     await clearing.get(uid);
@@ -89,15 +90,16 @@ export async function readDeviceFeed<T extends FeedAnswer>(uid: string, feed: De
       const req = tx.objectStore(FEEDS).get([uid, feed]);
       req.onsuccess = () => set((req.result as Snapshot<T> | undefined) ?? null);
     }, null);
-    if (generation !== epochOf(uid) || !found || !cacheAgeValid(found.savedAt, now, DEVICE_FEED_MAX_AGE_MS) ||
+    if (generation !== epochOf(uid) || !found || found.ownerHandle !== ownerHandle ||
+      !cacheAgeValid(found.savedAt, now, DEVICE_FEED_MAX_AGE_MS) ||
       !acceptable(feed, found.data)) return null;
     return { savedAt: found.savedAt, data: { ...found.data, kept: true } };
   } catch { return null; }
 }
 
 /** Indexed lookup is for placeholders only; callers MUST recheck live authorization before acting/displaying private data. */
-export async function readIndexedPost<P>(uid: string, statusId: string, now = Date.now()): Promise<P | null> {
-  if (!uid || !statusId) return null;
+export async function readIndexedPost<P>(uid: string, statusId: string, ownerHandle: string, now = Date.now()): Promise<P | null> {
+  if (!uid || !statusId || !ownerHandle) return null;
   const generation = epochOf(uid);
   try {
     await clearing.get(uid);
@@ -106,15 +108,16 @@ export async function readIndexedPost<P>(uid: string, statusId: string, now = Da
       const req = tx.objectStore(POSTS).get([uid, statusId]);
       req.onsuccess = () => set((req.result as IndexedPost<P> | undefined) ?? null);
     }, null);
-    return generation === epochOf(uid) && found && cacheAgeValid(found.savedAt, now, DEVICE_POST_MAX_AGE_MS)
+    return generation === epochOf(uid) && found && found.ownerHandle === ownerHandle &&
+      cacheAgeValid(found.savedAt, now, DEVICE_POST_MAX_AGE_MS)
       ? found.post : null;
   } catch { return null; }
 }
 
 /** Stores only a valid complete page. Older writes cannot replace newer pages. */
 export async function writeDeviceFeed<T extends FeedAnswer>(uid: string, feed: DeviceFeed,
-  data: T, savedAt = Date.now()): Promise<boolean> {
-  if (!uid || !cacheAgeValid(savedAt, Date.now(), DEVICE_FEED_MAX_AGE_MS) || !acceptable(feed, data)) return false;
+  ownerHandle: string, data: T, savedAt = Date.now()): Promise<boolean> {
+  if (!uid || !ownerHandle || !cacheAgeValid(savedAt, Date.now(), DEVICE_FEED_MAX_AGE_MS) || !acceptable(feed, data)) return false;
   const generation = epochOf(uid);
   try {
     await clearing.get(uid);
@@ -125,7 +128,7 @@ export async function writeDeviceFeed<T extends FeedAnswer>(uid: string, feed: D
       const prev = feedStore.get([uid, feed]);
       prev.onsuccess = () => {
         if (generation !== epochOf(uid) || ((prev.result as Snapshot<T> | undefined)?.savedAt ?? 0) > savedAt) return;
-        feedStore.put({ uid, feed, savedAt, data } satisfies Snapshot<T>);
+        feedStore.put({ uid, feed, ownerHandle, savedAt, data } satisfies Snapshot<T>);
         const seen = new Set<string>();
         for (const candidate of data.posts.slice(0, FEED_POST_LIMIT)) {
           if (!candidate || typeof candidate !== 'object') continue;
@@ -135,7 +138,7 @@ export async function writeDeviceFeed<T extends FeedAnswer>(uid: string, feed: D
           seen.add(id);
           try {
             if (JSON.stringify(p).length <= POST_MAX_BYTES) {
-              postStore.put({ uid, statusId: id, savedAt, post: candidate });
+              postStore.put({ uid, statusId: id, ownerHandle, savedAt, post: candidate });
             }
           } catch { /* an unserializable post is never indexed */ }
         }
