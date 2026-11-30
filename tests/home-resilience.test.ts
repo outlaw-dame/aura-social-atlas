@@ -66,7 +66,7 @@ describe('Home on provider failure or externally changed moderation', () => {
     const start = server.indexOf('export const getFedizenHome = ');
     const end = server.indexOf('export const getGroupedNotifications = ', start);
     const route = server.slice(start, end);
-    expect(route).toContain("fedizenGet(t.access_token, '/api/v1/timelines/home?limit=20')");
+    expect(route).toContain("fedizenGet(t.access_token, '/api/v1/timelines/home?limit=20', { freshProvider: true })");
     expect(route).toContain('const error = fedizenReadError(home.status, notes.status)');
     expect(route).toContain('posts,');
     expect(route).toContain('error,');
