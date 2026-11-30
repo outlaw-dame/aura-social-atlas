@@ -14,7 +14,7 @@
  * between the final SQL witness and response delivery. Issue #325 remains
  * open pending fully fenced transport and multi-replica tests.
  */
-import { grantSha256, isUsableAccountGrant } from './fedizen-rate-limit';
+import { accountKey, accountReadEpoch, grantSha256, isCurrentReadEpoch, isUsableAccountGrant } from './fedizen-rate-limit';
 
 export type FreshOwnerGrant = {
   connected: boolean;
@@ -101,4 +101,36 @@ export async function mayPublishAfterDurableGrantCheck(
   if (!localCurrent()) return false;
   if (!(await check(witness))) return false;
   return localCurrent();
+}
+
+/**
+ * One authority witness per OWNER/BATCH, not one per status or outbound
+ * request. No value leaves the caller if another Atlas worker has withdrawn
+ * the grant during a provider read or local social state changes while SQL
+ * is being checked. `read` may throw; the caller retains its existing
+ * network error policy and no exception contents are logged here.
+ *
+ * When disabled this adds no DB requests but STILL fences known local
+ * read epochs; retained network failures do not authorize old body data.
+ */
+export type OwnerReadBatchResult<T> =
+  | { authorized: true; value: T }
+  | { authorized: false };
+
+export async function authorizedOwnerReadBatch<T>(
+  ownerId: string, bearer: string, read: () => Promise<T>,
+  authority: {
+    capture?: typeof captureOwnerGrantWitness;
+    confirm?: typeof isCurrentOwnerGrantWitness;
+  } = {},
+): Promise<OwnerReadBatchResult<T>> {
+  const key = await accountKey(bearer);
+  const epoch = accountReadEpoch(key);
+  const locallyCurrent = () => isUsableAccountGrant(key) && isCurrentReadEpoch(key, epoch);
+  const witness = await (authority.capture ?? captureOwnerGrantWitness)(ownerId, bearer);
+  if (!witness || !locallyCurrent()) return { authorized: false };
+  const value = await read();
+  if (!(await mayPublishAfterDurableGrantCheck(locallyCurrent, witness,
+    authority.confirm))) return { authorized: false };
+  return { authorized: true, value };
 }
