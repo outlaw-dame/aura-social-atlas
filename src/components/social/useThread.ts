@@ -163,7 +163,7 @@ export function useThread(statusId: string | null, _seed?: FedizenPost) {
   });
   const originExtra = useMemo(() => (origin && current &&
     mayDisplayOriginReplies(q.data, { isError: fromOrigin.isError, replies: fromOrigin.data?.replies })
-    ? repliesFedizenLacks(origin, current.data.post, [current.data.post, ...current.data.ancestors, ...current.data.descendants], fromOrigin.data.replies)
+    ? repliesFedizenLacks(origin, current.data.post, [current.data.post, ...current.data.ancestors, ...current.data.descendants], fromOrigin.data?.replies ?? [])
     : NO_POSTS), [origin?.host, origin?.id, current?.data, q.data, fromOrigin.data, fromOrigin.isError]); // eslint-disable-line react-hooks/exhaustive-deps
   const thread = useMemo(() => (focus ? buildThread(focus, current?.data.ancestors ?? [], [...(current?.data.descendants ?? []), ...originExtra], { sort, isMe }) : null), [focus, current?.data, originExtra, sort, isMe]);
   return {
