@@ -50,6 +50,8 @@ export function selectThreadFrame<T extends ProviderThreadBody>(
   state: {
     ownerId: string | undefined; statusId: string | null; epoch: number;
     readerId: string; data: T | undefined; isError: boolean; deleted: ReadonlySet<string>;
+    /** Timestamp of the successful provider response, never Date.now() during render. */
+    arrivalAt: number;
   },
 ): ThreadRenderFrame<T> | null {
   if (!view || !state.ownerId || !state.statusId || state.isError || !state.data?.post ||
@@ -61,10 +63,16 @@ export function selectThreadFrame<T extends ProviderThreadBody>(
   };
   // An incomplete context can authorize its fresh root, but none of the
   // prior result's ancestors or replies.
-  return {
-    ...view, source: state.data,
-    data: state.data.error ? fresh :
-      reconcile(view.data, fresh, { deleted: state.deleted, complete: true }).shown,
-    ...(state.data.error ? { arrived: new Map<string, number>() } : {}),
+  if (state.data.error) return {
+    ...view, source: state.data, data: fresh, arrived: new Map<string, number>(),
   };
+  const result = reconcile(view.data, fresh, { deleted: state.deleted, complete: true });
+  // A folding subtree can decide its initial collapsed state on this FIRST
+  // render of new provider data. If arrival markers wait until useEffect, it
+  // records the wrong one-time decision and the new branch remains hidden.
+  const arrived = new Map(view.arrived);
+  const timestamp = Number.isFinite(state.arrivalAt) && state.arrivalAt >= 0
+    ? state.arrivalAt : 0;
+  for (const post of result.added) arrived.set(post.statusId ?? post.id, timestamp);
+  return { ...view, source: state.data, data: result.shown, arrived };
 }
