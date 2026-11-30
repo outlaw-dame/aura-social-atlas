@@ -124,7 +124,7 @@ export function useHomeTimeline(data: FedizenHome | undefined, enabled: boolean,
           qc.getQueryData(key) !== firstPageAtDispatch) return false;
       const { posts: current, pending: waiting, slowMode: slow } = state.current;
       const cached = firstPageAtDispatch;
-      if (cached?.connected && !cached.error &&
+      if (cached?.connected && cached.error !== 'expired' &&
           homeHeadHasMissingEntries([...waiting.posts, ...cached.posts], r.posts)) {
         // The current full first page omitted something that was previously
         // visible in its provable coverage window. That may mean a direct
@@ -138,7 +138,7 @@ export function useHomeTimeline(data: FedizenHome | undefined, enabled: boolean,
       }
       // No observed removal. Still replace provider-matching card bodies:
       // edits/visibility changes must not wait until new post IDs arrive.
-      if (cached?.connected && !cached.error && r.posts.length) {
+      if (cached?.connected && cached.error !== 'expired' && r.posts.length) {
         qc.setQueryData<FedizenHome & { kept?: boolean }>(key, d =>
           d === cached ? { ...d, posts: refreshedHomeHead(d.posts, r.posts) } : d);
       }
