@@ -165,3 +165,20 @@ still happen before the first await. The regression mounts a genuine Saved
 QueryObserver and verifies old body removal and active refetch eligibility.
 Reset work is not awaited past the immediate state clearing, so slow Fedizen
 cannot hold a block/edit mutation's completion.
+
+## Reviewer P2: successful cache writes, settled failures and Local hydration
+
+The first-page disk writer checks exact object identity to distinguish a
+current server response from a client mutation. TanStack Query's default
+deep structural sharing may substitute an old object for an equivalent
+fresh provider result, causing the validated device snapshot to stop
+advancing. Home, For You and Local now disable structural sharing **only on
+their bounded first-page authority queries**, so exact queryFn return
+identity remains meaningful. Broader app queries retain structural sharing.
+An exception/terminal error can no longer leave Home or a pending
+For You/Local identity gate in a permanent `loading` state.
+
+The Local signed-in fallback already remains in its loading state until
+`useDeviceFeedReady` completes; no public request is intentionally added
+during a pending authorized grant or cache read. Candidate first-safe-paint
+and observer-render cost remain staging measurement gates.
