@@ -1,0 +1,114 @@
+import { describe, expect, test } from 'bun:test';
+import { readFileSync } from 'node:fs';
+import { homeHeadHasMissingEntries, refreshedHomeHead } from '../src/lib/home-provider-authority';
+
+const posts = (...ids: string[]) => ids.map(id => ({ id, paragraphs: [id], editedAt: null as string | null }));
+const code = (p: string) => readFileSync(p, 'utf8');
+
+describe('provider-authoritative Home first-page reconciliation', () => {
+  test('an identical provider head does not revoke a feed', () => {
+    expect(homeHeadHasMissingEntries(posts('a', 'b', 'c'), posts('a', 'b', 'c'))).toBe(false);
+  });
+
+  test('new posts arriving ahead of a shared anchor do not cause avoidable cache invalidation', () => {
+    expect(homeHeadHasMissingEntries(posts('c', 'b', 'a'), posts('e', 'd', 'c', 'b', 'a'))).toBe(false);
+  });
+
+  test('a block, mute or deletion of a post between current head anchors invalidates all stale pages', () => {
+    expect(homeHeadHasMissingEntries(posts('c', 'blocked', 'b', 'a'), posts('d', 'c', 'b', 'a'))).toBe(true);
+    expect(homeHeadHasMissingEntries(posts('c', 'muted', 'b', 'a'), posts('c', 'b', 'a'))).toBe(true);
+  });
+
+  test('disappearance of the previously newest post is detected even with many newer arrivals', () => {
+    expect(homeHeadHasMissingEntries(posts('now-denied', 'shared', 'older'), posts('new', 'shared', 'older'))).toBe(true);
+  });
+
+  test('no overlap means the old snapshot is not authorized by the refreshed first page', () => {
+    expect(homeHeadHasMissingEntries(posts('a', 'b', 'c'), posts('z', 'y', 'x'))).toBe(true);
+    expect(homeHeadHasMissingEntries(posts('a', 'b'), [])).toBe(true);
+  });
+
+  test('no former posts visible is not a revocation signal', () => {
+    expect(homeHeadHasMissingEntries([], posts('a', 'b'))).toBe(false);
+    expect(homeHeadHasMissingEntries([], [])).toBe(false);
+  });
+
+  test('do not infer absence of deeper posts outside the provider-covered prefix', () => {
+    // Once a shared anchor is reached, these deeper posts may simply have
+    // moved beyond limit=20. Do not overclaim the current page as the entire
+    // author's timeline, or destroy reading position needlessly.
+    expect(homeHeadHasMissingEntries(posts('top', 'shared', 'older', 'deep'), posts('new', 'top', 'shared'))).toBe(false);
+  });
+
+  test('a previously waiting newest post is included in disappearance checks', () => {
+    const waiting = posts('pending-blocked');
+    const displayed = posts('same', 'older');
+    expect(homeHeadHasMissingEntries([...waiting, ...displayed], posts('new', 'same', 'older'))).toBe(true);
+  });
+
+  test('normal edit and visibility changes update the existing card even with no new IDs', () => {
+    const previous = posts('p1', 'p2');
+    const now = [{ ...previous[0], paragraphs: ['edited'], editedAt: '2026-11-30T14:00:00Z' },
+      { ...previous[1], paragraphs: ['changed visibility'] }];
+    const result = refreshedHomeHead(previous, now);
+    expect(result.map(p => p.paragraphs[0])).toEqual(['edited', 'changed visibility']);
+    expect(result[0].editedAt).toBe('2026-11-30T14:00:00Z');
+    expect(homeHeadHasMissingEntries(previous, now)).toBe(false);
+  });
+
+  test('refresh matching cards without inserting unseen new posts or changing scroll order', () => {
+    const current = posts('c', 'b', 'a');
+    const now = posts('new', 'c', 'a');
+    const updated = refreshedHomeHead(current, now);
+    expect(updated.map(p => p.id)).toEqual(['c', 'b', 'a']);
+    expect(updated[1]).toBe(current[1]);
+  });
+
+  test('pure reconciliation does not mutate either source array', () => {
+    const old = posts('a', 'b');
+    const next = posts('new', 'a', 'b');
+    const before = JSON.stringify(old);
+    const latest = JSON.stringify(next);
+    homeHeadHasMissingEntries(old, next);
+    refreshedHomeHead(old, next);
+    expect(JSON.stringify(old)).toBe(before);
+    expect(JSON.stringify(next)).toBe(latest);
+  });
+
+  test('Home latest aborts old owner epochs and changed query versions', () => {
+    const hook = code('src/components/social/useHomeTimeline.ts');
+    expect(hook).toContain('const startedAtEpoch = deviceCacheEpoch(id)');
+    expect(hook).toContain('const firstPageAtDispatch = qc.getQueryData');
+    expect(hook).toContain('qc.getQueryData(key) !== firstPageAtDispatch');
+    expect(hook).toContain('deviceCacheEpoch(id) !== startedAtEpoch');
+  });
+
+  test('a definitive provider denial, unlike temporary outage, fences all account feeds and pending cards', () => {
+    const hook = code('src/components/social/useHomeTimeline.ts');
+    expect(hook).toContain("r.error === 'expired' || r.error === 'not-connected'");
+    expect(hook).toContain("r.error === 'needs-permission'");
+    expect(hook).toContain('await revokeOwnerDeviceFeeds(qc, id)');
+    expect(hook).toContain("setPending({ posts: [], gap: false })");
+    expect(hook).not.toMatch(/r\.error === 'rate-limited'[^\n]*revokeOwnerDeviceFeeds/);
+  });
+
+  test('polling uses the existing live request; fresh provider without extra moderation poll', () => {
+    const api = code('src/lib/fedizen.functions.ts');
+    const head = api.slice(api.indexOf('export const getFedizenHomeLatest'), api.indexOf('/** Feed enrichment lives'));
+    expect(head).toContain("fedizenGet(t.access_token, '/api/v1/timelines/home?limit=20', { freshProvider: true })");
+    expect(head).not.toContain('readSpotlightModeration');
+    const hub = code('src/lib/live-hub.server.ts');
+    expect(hub).toContain("fedizenGet(t.access_token, '/api/v1/timelines/home?limit=20', { freshProvider: true })");
+    const transport = code('src/lib/fedizen.server.ts');
+    expect(transport).toContain("opts.freshProvider ? 0 : reuseFor(path)");
+  });
+
+  test('post removals revoke all owner feed families, including native Home and older cursor pages', () => {
+    const hook = code('src/components/social/useHomeTimeline.ts');
+    expect(hook).toContain('homeHeadHasMissingEntries([...waiting.posts, ...cached.posts], r.posts)');
+    expect(hook).toContain('await revokeOwnerDeviceFeeds(qc, id)');
+    const policy = code('src/lib/device-cache-policy.ts');
+    expect(policy).toContain("'bonfire-native-home', 'bonfire-native-details'");
+    expect(policy).toContain("'fedizen-home', 'fedizen-foryou', 'fedizen-local'");
+  });
+});
