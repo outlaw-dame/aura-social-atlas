@@ -4,6 +4,7 @@ import { useQueryClient } from '@tanstack/react-query';
 import { clearKeptFeeds } from '@/lib/kept-feeds';
 import { clearHomeCache } from '@/lib/home-timeline';
 import { clearDeviceFeedCache } from '@/lib/device-feed-cache';
+import { broadcastDeviceCacheClear, subscribeDeviceCacheClears } from '@/lib/device-cache-signals';
 import { supabase } from '@/integrations/supabase/client';
 import { readOAuthError } from '@/lib/bonfire-auth';
 import { observeSession } from '@/lib/auth-session';
@@ -69,6 +70,15 @@ export function AtlasAuthProvider({ children }: { children: ReactNode }) {
 
   const userId = session?.user?.id;
 
+  // A second tab can sign out or replace the Fedizen grant without this tab
+  // receiving a React auth event immediately. Invalidate synchronously in
+  // memory and durably on disk; never share posts or credentials over the bus.
+  useEffect(() => subscribeDeviceCacheClears(uid => {
+    clearHomeCache(uid); clearKeptFeeds(uid);
+    void clearDeviceFeedCache(uid);
+    forgetAccount(queryClient, uid);
+  }), [queryClient]);
+
   useEffect(() => {
     const priorId = previousUser.current;
     previousUser.current = userId ?? null;
@@ -76,6 +86,7 @@ export function AtlasAuthProvider({ children }: { children: ReactNode }) {
       // Home kept on this device for the prior account goes too (signing out, or switching account).
       clearHomeCache(priorId); clearKeptFeeds(priorId); void clearDeviceFeedCache(priorId);
       forgetAccount(queryClient, priorId);
+      broadcastDeviceCacheClear(priorId);
     }
   }, [userId, queryClient]);
 
@@ -104,6 +115,7 @@ export function AtlasAuthProvider({ children }: { children: ReactNode }) {
       // Complete account-scoped disk purge before auth state redirects or this page unloads.
       // The cache implementation tolerates unavailable/blocked IndexedDB.
       await clearDeviceFeedCache(session.user.id);
+      broadcastDeviceCacheClear(session.user.id);
       // The semantic index holds posts this account was shown: it goes with the account (the downloaded model stays).
       const uid = session.user.id;
       void import('@/lib/semantic/index-store').then(m => m.clearIndex(uid)).catch(() => {});
