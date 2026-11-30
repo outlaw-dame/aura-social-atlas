@@ -168,6 +168,13 @@ export const getFedizenHome = createServerFn({ method: 'GET' }).middleware([requ
   if (!t) return { connected: false, accountHandle: null, nativeReadEnabled: false, posts: [], notices: [] };
   const [home, notes] = await Promise.all([fedizenGet(t.access_token, '/api/v1/timelines/home?limit=20', { freshProvider: true }), fedizenGet(t.access_token, '/api/v1/notifications?limit=20')]);
   const error = fedizenReadError(home.status, notes.status);
+  // Even when the timeline returned 200, a concurrent 401 for the same
+  // OAuth grant is a definitive owner authorization failure. A partial
+  // successful response must not carry post bodies past this boundary.
+  if (error === 'expired') return {
+    connected: true, accountHandle: t.account_handle, nativeReadEnabled: false,
+    posts: [], notices: [], error,
+  };
   // Do not serve an old Home on upstream failure: the OAuth grant can stay
   // unchanged while the user blocks an account directly in Fedizen or a post
   // becomes private/deleted. A stale server copy has no policy revision.
@@ -341,6 +348,7 @@ export const getFedizenHomeLatest = createServerFn({ method: 'GET' }).middleware
       fedizenGet(t.access_token, '/api/v1/notifications?limit=20').catch(() => null),
     ]);
     if (!r || r.status !== 200) return { posts: [], error: r ? problem(r.status) : 'unavailable' };
+    if (n?.status === 401) return { posts: [], error: 'expired' };
     const [posts, notices] = await Promise.all([
       withArticleAuthors(fromStatuses(r.data as never), 1200, t.access_token),
       n?.status === 200 ? withActorAvatars(fromNotifications(n.data as never), 800) : Promise.resolve(null),
