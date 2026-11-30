@@ -173,7 +173,7 @@ jobs:
           SQL
           for replay in 1 2; do
             docker run --rm -i --network host -e PGPASSWORD postgres:16-alpine \
-              psql "${args[@]}" < ../supabase/migrations/20261130145000_fedizen_shared_budget.sql
+              psql "${args[@]}" < ../supabase/migrations/20261130135419_fedizen_shared_budget.sql
           done
           docker run --rm -i --network host -e PGPASSWORD postgres:16-alpine \
             psql "${args[@]}" < ../tests/postgres/fedizen-shared-budget.sql
