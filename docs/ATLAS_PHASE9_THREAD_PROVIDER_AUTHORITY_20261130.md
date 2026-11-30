@@ -100,3 +100,14 @@ authorization-scoped thread and origin bodies are deleted from memory, not
 merely hidden by the next device epoch; unrelated owner data and direct
 messages remain untouched. Security tests assert same-owner eviction and
 cross-owner isolation.
+
+### Executable regression for TanStack's error-with-prior-data transition
+
+The exact provider/owner/read-epoch render predicate is now in
+`thread-render-authority.ts`. `tests/thread-render-authority.test.ts`
+first exercises changes of owner, reader mount, cache epoch, provider result,
+and terminal error synchronously. It then uses an actual
+`QueryClient`/`QueryObserver` with a previously successful result and a
+failed provider refetch, demonstrating that old data remains in the query
+object but is rejected by the render predicate. This replaces dependence
+on a brittle string-match-only safety assertion.
