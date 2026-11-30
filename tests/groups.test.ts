@@ -109,6 +109,12 @@ describe("groups.server", () => {
   afterEach(() => { net.fetch = undefined; fedizenGraphqlBudget.reset(); });
   const reply = (data: unknown) => new Response(JSON.stringify({ data }), { headers: { "content-type": "application/json" } });
 
+  test('bulk directory traversal uses background GraphQL admission', () => {
+    const src = require('node:fs').readFileSync('src/lib/groups.server.ts', 'utf8') as string;
+    expect(src).toContain("const page = await listGroups(after, 'background')");
+    expect(src).toContain('budgetClass: BudgetClass = \'ordinary\'');
+  });
+
   test('public group reads honor a provider GraphQL cooldown without any outbound fetch', async () => {
     let calls = 0;
     net.fetch = (async () => { calls++; return reply({ categories: { edges: [] } }); }) as typeof fetch;
