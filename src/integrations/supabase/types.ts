@@ -14,6 +14,24 @@ export type Database = {
   }
   public: {
     Tables: {
+      atlas_fedizen_shared_budget: {
+        Row: {
+          kind: string
+          sent_at: string[]
+          cooling_until: string
+        }
+        Insert: {
+          kind: string
+          sent_at?: string[]
+          cooling_until?: string
+        }
+        Update: {
+          kind?: string
+          sent_at?: string[]
+          cooling_until?: string
+        }
+        Relationships: []
+      }
       atlas_ai_keys: {
         Row: {
           ciphertext: string
