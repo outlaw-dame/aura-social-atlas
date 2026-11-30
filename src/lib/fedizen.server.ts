@@ -293,9 +293,24 @@ export async function finishConnect(userId: string, code: string, state: string)
     const previousGrant = await connectionFor(db, userId);
     if (previousGrant?.access_token) retireAccountGrant(await accountKey(previousGrant.access_token));
     const row = { user_id: userId, access_token: grant.access_token, scope: grant.scope, account_handle: handle };
-    // Remember the issuing app so Disconnect can revoke with it (migration 0005); without the column, save as before.
-    let { error: saveError } = await db.from('fedizen_connections').upsert({ ...row, client_id: app.client_id });
-    if (saveError?.code === '42703') ({ error: saveError } = await db.from('fedizen_connections').upsert(row));
+    // A renewed OAuth consent rotates the browser-cache version even when
+    // Fedizen reissues the exact same bearer, handle and scope strings.
+    // Compatibility fallbacks are ONLY for staging before migrations; the
+    // new browser cache refuses to hydrate until cache_generation exists.
+    const cacheGeneration = crypto.randomUUID();
+    let { error: saveError } = await db.from('fedizen_connections')
+      .upsert({ ...row, client_id: app.client_id, cache_generation: cacheGeneration });
+    if (saveError?.code === '42703') {
+      ({ error: saveError } = await db.from('fedizen_connections')
+        .upsert({ ...row, cache_generation: cacheGeneration }));
+    }
+    if (saveError?.code === '42703') {
+      ({ error: saveError } = await db.from('fedizen_connections')
+        .upsert({ ...row, client_id: app.client_id }));
+    }
+    if (saveError?.code === '42703') {
+      ({ error: saveError } = await db.from('fedizen_connections').upsert(row));
+    }
     await forgetConnection(userId);
     if (saveError) throw new Error('Could not save Fedizen connection.');
     // A previously retired hash can be reactivated ONLY by this completed
@@ -318,6 +333,46 @@ export async function connectionFor(
     .select('access_token, account_handle, scope').eq('user_id', userId).maybeSingle();
   if (error) throw new Error('Could not read Fedizen connection.');
   return data;
+}
+
+/**
+ * Fresh, owner-scoped database read for persisted browser cache identity.
+ * Deliberately bypasses tokenFor's 15-second process-local grant cache:
+ * another Railway replica can replace the same Fedizen handle meanwhile.
+ * The opaque UUID is a *cache partition version*, never a bearer, grant
+ * capability, proof of remote visibility or permission to read a post.
+ *
+ * When migration is unavailable, throw: the client uses normal authenticated
+ * reads but will not restore any persisted personal-feed snapshot.
+ */
+export async function deviceCacheConnection(userId: string): Promise<{
+  connected: boolean; handle: string | null; scope: string; generation: string | null;
+}> {
+  // A connection can be changing while a prior grant remains in PostgreSQL.
+  // This local retirement fence must take precedence over that stale row.
+  if (changingConnections.has(userId)) throw new Error('Fedizen device-cache grant is changing.');
+  const db = await admin();
+  const { data, error } = await db.from('fedizen_connections')
+    .select('access_token, account_handle, scope, cache_generation')
+    .eq('user_id', userId).maybeSingle();
+  if (error) throw new Error('Fedizen device-cache grant authority is unavailable.');
+  if (!data) return { connected: false, handle: null, scope: '', generation: null };
+  const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+  if (typeof data.access_token !== 'string' || !data.access_token ||
+      typeof data.account_handle !== 'string' || !data.account_handle ||
+      typeof data.cache_generation !== 'string' || !uuid.test(data.cache_generation)) {
+    throw new Error('Fedizen device-cache grant authority is incomplete.');
+  }
+  const key = await accountKey(data.access_token);
+  const observed = ownerGrantKeys.get(userId);
+  if (changingConnections.has(userId) || !isUsableAccountGrant(key) ||
+      (observed && observed !== key)) {
+    throw new Error('Fedizen device-cache grant authority changed.');
+  }
+  // The raw OAuth bearer is used only inside this server function to compare
+  // the current grant with the local retirement ledger, never in its result.
+  return { connected: true, handle: data.account_handle,
+    scope: data.scope, generation: data.cache_generation };
 }
 
 /**

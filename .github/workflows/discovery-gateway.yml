@@ -141,6 +141,21 @@ jobs:
         run: bun build interop/railway-relay.ts --target=bun --outdir=/tmp/atlas-interop-relay-build
       - name: Gateway unit and PostgreSQL integration tests
         run: bun test src
+      - name: Verify Fedizen device-cache OAuth generation in real PostgreSQL
+        env:
+          PGPASSWORD: gateway_ci_password
+        run: |
+          set -euo pipefail
+          args=(--host=127.0.0.1 --username=gateway_ci --dbname=gateway_integration -v ON_ERROR_STOP=1)
+          docker run --rm --network host -e PGPASSWORD postgres:16-alpine \
+            psql "${args[@]}" -c \
+            'CREATE TABLE public.fedizen_connections (user_id uuid PRIMARY KEY, access_token text NOT NULL, scope text NOT NULL, account_handle text NOT NULL)'
+          for replay in 1 2; do
+            docker run --rm -i --network host -e PGPASSWORD postgres:16-alpine \
+              psql "${args[@]}" < ../supabase/migrations/20261130131540_fedizen_device_cache_generation.sql
+          done
+          docker run --rm -i --network host -e PGPASSWORD postgres:16-alpine \
+            psql "${args[@]}" < ../tests/postgres/device-cache-grant.sql
       - name: Verify pg_dump / pg_restore with real signing keys against disposable databases
         env:
           PGPASSWORD: gateway_ci_password
@@ -192,6 +207,49 @@ jobs:
         run: bunx tsc --noEmit
       - name: Atlas security and response-boundary tests
         run: bun test tests
+      - name: Real Chromium IndexedDB upgrade, cross-context revocation, and fallback tests
+        run: |
+          set -euo pipefail
+          browser="$(command -v google-chrome || command -v chromium || command -v chromium-browser)"
+          test -n "$browser"
+          fixture="$(mktemp -d)"
+          cleanup() {
+            if [ -n "${server:-}" ]; then kill "$server" >/dev/null 2>&1 || true; fi
+            rm -rf "$fixture"
+          }
+          trap cleanup EXIT
+          bun build src/lib/device-feed-cache.ts src/lib/device-cache-signals.ts \
+            --target=browser --outdir="$fixture" --minify
+          cp tests/browser/device-cache-*.html "$fixture/"
+          python3 -m http.server 4123 --bind 127.0.0.1 --directory "$fixture" >/dev/null 2>&1 &
+          server="$!"
+          ready=0
+          for attempt in {1..40}; do
+            if curl -fsS --max-time 1 http://127.0.0.1:4123/device-cache-matrix.html >/dev/null; then
+              ready=1
+              break
+            fi
+            sleep 0.2
+          done
+          test "$ready" -eq 1
+          # Retry ONLY intermittent local Chromium CDP startup failures.
+          # A failing cache assertion is deterministic and must fail immediately.
+          # Three attempts max; bounded 1s, 2s backoff between launches.
+          "$browser" --version
+          for attempt in 1 2 3; do
+            set +e
+            result="$(bun scripts/verify-device-cache-chromium.mjs "$browser" \
+              http://127.0.0.1:4123/device-cache-matrix.html 2>&1)"
+            code="$?"
+            set -e
+            printf '%s\n' "$result"
+            if [ "$code" -eq 0 ]; then break; fi
+            if ! grep -q 'Chromium CDP did not become reachable' <<< "$result"; then
+              exit "$code"
+            fi
+            if [ "$attempt" -eq 3 ]; then exit "$code"; fi
+            sleep "$attempt"
+          done
       - name: Build Atlas client
         run: bun run build
       - name: Device Lab sample data still matches the app's server functions

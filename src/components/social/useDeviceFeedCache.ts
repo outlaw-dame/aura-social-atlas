@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { useServerFn } from '@tanstack/react-start';
-import { getFedizenStatus } from '@/lib/fedizen.functions';
+import { getFedizenDeviceCacheStatus } from '@/lib/fedizen.functions';
 import {
-  deviceCacheEpoch, readDeviceCacheFence, readDeviceFeed, subscribeDeviceCacheEpoch, type DeviceFeed,
+  deviceCacheEpoch, readDeviceCacheFence, readDeviceFeed, subscribeDeviceCacheEpoch,
+  validGrantGeneration, type DeviceFeed,
 } from '@/lib/device-feed-cache';
 import { clearHomeCache } from '@/lib/home-timeline';
 import { discardKeptFeed } from '@/lib/kept-feeds';
@@ -12,7 +13,8 @@ import { discardKeptFeed } from '@/lib/kept-feeds';
 // The server function is a GET with no arguments. A local structural type keeps
 // the hook independent of framework transport's generated callback overloads.
 type VerifiedStatus = {
-  connected: boolean; handle: string | null; canWrite?: boolean; nativeReadEnabled?: boolean;
+  connected: boolean; handle: string | null; cacheGeneration: string | null;
+  canWrite?: boolean; nativeReadEnabled?: boolean;
 };
 
 type Done = { uid: string; epoch: number; status: VerifiedStatus | null; restored: boolean; fenceVersion: number | null };
@@ -26,10 +28,11 @@ type Done = { uid: string; epoch: number; status: VerifiedStatus | null; restore
  * decision; the server still owns actual Fedizen requests and moderation.
  */
 export function useDeviceFeedReady(uid: string | undefined, feed: DeviceFeed): {
-  ready: boolean; ownerHandle: string | null; status: VerifiedStatus | null; restored: boolean; fenceVersion: number | null;
+  ready: boolean; ownerHandle: string | null; grantGeneration: string | null;
+  status: VerifiedStatus | null; restored: boolean; fenceVersion: number | null;
 } {
   const qc = useQueryClient();
-  const statusFn = useServerFn(getFedizenStatus);
+  const statusFn = useServerFn(getFedizenDeviceCacheStatus);
   const statusRef = useRef(statusFn);
   statusRef.current = statusFn;
   const subscribe = useCallback((onChange: () => void) => subscribeDeviceCacheEpoch(uid ?? '', onChange), [uid]);
@@ -45,7 +48,7 @@ export function useDeviceFeedReady(uid: string | undefined, feed: DeviceFeed): {
     else discardKeptFeed(uid, feed);
     const key = [feed === 'home' ? 'fedizen-home' : feed === 'foryou' ? 'fedizen-foryou' : 'fedizen-local', uid];
     void qc.fetchQuery({
-      queryKey: ['fedizen-status', uid],
+      queryKey: ['fedizen-device-cache-status', uid],
       queryFn: () => statusRef.current(),
       // Always check server grant state on a new hydrate, not a cached identity
       // from an earlier OAuth connection. Concurrent fetches still join.
@@ -55,29 +58,31 @@ export function useDeviceFeedReady(uid: string | undefined, feed: DeviceFeed): {
       const status = identity as VerifiedStatus;
       const handle = status.connected && typeof status.handle === 'string' && status.handle
         ? status.handle : null;
-      const previousOwner = qc.getQueryData<string | null>(['fedizen-cache-owner', uid]);
-      if (previousOwner === undefined || previousOwner !== handle) {
+      const generation = validGrantGeneration(status.cacheGeneration) ? status.cacheGeneration : null;
+      const previousOwner = qc.getQueryData<{ handle: string | null; generation: string | null }>(['fedizen-cache-owner', uid]);
+      if (!previousOwner || previousOwner.handle !== handle || previousOwner.generation !== generation) {
         // The first verified identity is not enough to trust an unscoped
         // in-memory query, and the Fedizen account can change under the same
         // Atlas uid. Cancel every stale owner response before hydration.
         // Never let an old
         // in-flight query settle after the new identity was verified.
         const mine = { predicate: (q: { queryKey: readonly unknown[] }) => q.queryKey.includes(uid) &&
-          q.queryKey[0] !== 'fedizen-status' };
+          q.queryKey[0] !== 'fedizen-device-cache-status' };
         await qc.cancelQueries(mine);
         qc.removeQueries(mine);
       }
       if (!active || epoch !== deviceCacheEpoch(uid)) return;
       // The last verified handle is account-scoped React Query state; no
       // unbounded process-level map can retain it after sign-out.
-      qc.setQueryData(['fedizen-cache-owner', uid], handle);
+      qc.setQueryData(['fedizen-cache-owner', uid], { handle, generation });
       // Each writer carries the durable fence generation observed during this
       // authenticated hydration. A different tab can rotate it at any time.
-      const fenceVersion = handle ? await readDeviceCacheFence(uid) : null;
+      const fenceVersion = handle && generation ? await readDeviceCacheFence(uid) : null;
       if (!active || epoch !== deviceCacheEpoch(uid)) return;
       qc.setQueryData(['atlas-device-fence', uid], fenceVersion);
-      const snapshot = handle && fenceVersion !== null
-        ? await readDeviceFeed<{ posts: unknown[]; error?: unknown }>(uid, feed, handle) : null;
+      const snapshot = handle && generation && fenceVersion !== null
+        ? await readDeviceFeed<{ posts: unknown[]; error?: unknown }>(
+          uid, feed, handle, generation) : null;
       if (!active || epoch !== deviceCacheEpoch(uid)) return;
       if (snapshot) {
         const prior = qc.getQueryState(key);
@@ -111,6 +116,8 @@ export function useDeviceFeedReady(uid: string | undefined, feed: DeviceFeed): {
   return {
     ready,
     ownerHandle: status?.connected ? status.handle : null,
+    grantGeneration: status?.connected && validGrantGeneration(status.cacheGeneration)
+      ? status.cacheGeneration : null,
     status,
     restored: ready && !!done?.restored,
     fenceVersion: ready ? done?.fenceVersion ?? null : null,

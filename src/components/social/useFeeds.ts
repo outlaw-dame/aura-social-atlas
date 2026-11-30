@@ -35,7 +35,8 @@ export function useForYou(enabled: boolean) {
     refetchInterval: q => (q.state.data as { kept?: boolean } | undefined)?.kept
       ? Math.max(1_000, q.state.dataUpdatedAt + DEVICE_FEED_FRESH_MS - Date.now()) : false,
   });
-  useKeep(id, 'foryou', device.ownerHandle, device.fenceVersion, q.data, q.dataUpdatedAt,
+  useKeep(id, 'foryou', device.ownerHandle, device.grantGeneration, device.fenceVersion,
+    q.data, q.dataUpdatedAt,
     lastServerResult.current);
   // A disabled TanStack query can still expose its PREVIOUS cached data.
   // Never render it while the new Fedizen identity is unresolved. A failed
@@ -47,18 +48,20 @@ export function useForYou(enabled: boolean) {
 
 /** Keeps a feed's first page on this device once it came back whole (not a copy read back, not an error). */
 function useKeep(id: string | undefined, feed: KeptFeed, ownerHandle: string | null,
-  fenceVersion: number | null, data: { error?: unknown; kept?: true; posts?: unknown[] } | undefined,
+  grantGeneration: string | null, fenceVersion: number | null,
+  data: { error?: unknown; kept?: true; posts?: unknown[] } | undefined,
   updatedAt: number, lastServerResult: unknown) {
   useEffect(() => {
-    if (!id || !ownerHandle || fenceVersion === null || !data || data !== lastServerResult ||
+    if (!id || !ownerHandle || !grantGeneration || fenceVersion === null ||
+      !data || data !== lastServerResult ||
       data.error || data.kept || !data.posts?.length || !updatedAt) return;
     const complete = { ...data, posts: data.posts };
     const generation = deviceCacheEpoch(id);
     const t = setTimeout(() => {
-      void writeDeviceFeed(id, feed, ownerHandle, complete, updatedAt, generation, fenceVersion);
+      void writeDeviceFeed(id, feed, ownerHandle, grantGeneration, complete, updatedAt, generation, fenceVersion);
     }, 800);
     return () => clearTimeout(t);
-  }, [id, feed, ownerHandle, fenceVersion, data, updatedAt, lastServerResult]);
+  }, [id, feed, ownerHandle, grantGeneration, fenceVersion, data, updatedAt, lastServerResult]);
 }
 
 /** The hashtags the person follows (lowercase), as a set for marking posts. Empty when signed out or not connected. */
@@ -249,7 +252,8 @@ export function useLocalFeed() {
     refetchInterval: q => (q.state.data as { kept?: boolean } | undefined)?.kept
       ? Math.max(1_000, q.state.dataUpdatedAt + DEVICE_FEED_FRESH_MS - Date.now()) : false,
   });
-  useKeep(id, 'local', device.ownerHandle, device.fenceVersion, q.data, q.dataUpdatedAt,
+  useKeep(id, 'local', device.ownerHandle, device.grantGeneration, device.fenceVersion,
+    q.data, q.dataUpdatedAt,
     lastServerResult.current);
   const visible = device.ready &&
     (!!device.ownerHandle || (!!q.data && q.data === lastServerResult.current));

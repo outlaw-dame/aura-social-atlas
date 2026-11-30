@@ -45,6 +45,28 @@ export const getFedizenStatus = createServerFn({ method: 'GET' }).middleware([re
   return { connected: !!t, handle: t?.account_handle ?? null, canWrite: hasScope(t?.scope, 'write'), nativeReadEnabled: !!t && process.env['ATLAS_BONFIRE_NATIVE_GRAPHQL_READS'] === 'verified' };
 });
 
+/**
+ * Private device-cache partition authority, checked against the CURRENT
+ * Supabase grant row, not the 15-second process tokenFor cache. A new OAuth
+ * consent, even to the same handle with the same scopes, changes its random
+ * generation. A failed/missing migration rejects cached hydration while
+ * normal signed-in Fedizen server reads remain available.
+ *
+ * This does NOT attest to current Fedizen block/mute/delete/visibility state.
+ */
+export const getFedizenDeviceCacheStatus = createServerFn({ method: 'GET' })
+  .middleware([requireSupabaseAuth]).handler(async ({ context }) => {
+    const { deviceCacheConnection } = await import('./fedizen.server');
+    const c = await deviceCacheConnection(context.userId);
+    return {
+      connected: c.connected,
+      handle: c.handle,
+      cacheGeneration: c.generation,
+      canWrite: c.connected && hasScope(c.scope, 'write'),
+      nativeReadEnabled: c.connected && process.env['ATLAS_BONFIRE_NATIVE_GRAPHQL_READS'] === 'verified',
+    };
+  });
+
 export const startFedizenConnect = createServerFn({ method: 'POST' }).middleware([requireSupabaseAuth])
   .inputValidator(d => z.object({ origin: z.string().max(200), expectedAtlasUserId: z.string().uuid() }).parse(d))
   .handler(async ({ data, context }) => {

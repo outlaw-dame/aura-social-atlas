@@ -22,8 +22,12 @@ const FEED_MAX_BYTES: Record<DeviceFeed, number> = { home: 1_500_000, foryou: 60
 const POST_MAX_BYTES = 35_000;
 const FEED_POST_LIMIT = 60;
 
-type Snapshot<T> = { uid: string; feed: DeviceFeed; ownerHandle: string; savedAt: number; data: T };
-type IndexedPost<P> = { uid: string; statusId: string; ownerHandle: string; savedAt: number; post: P };
+type Snapshot<T> = { uid: string; feed: DeviceFeed; ownerHandle: string; grantGeneration: string; savedAt: number; data: T };
+type IndexedPost<P> = { uid: string; statusId: string; ownerHandle: string; grantGeneration: string; savedAt: number; post: P };
+/** Browser records require a version issued from an authenticated, fresh
+ * server-side grant row, not just the current Fedizen display handle. */
+export const validGrantGeneration = (v: unknown): v is string =>
+  typeof v === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(v);
 type DurableFence = { uid: string; clearedAt: number };
 
 // Bump synchronously when an account signs out/disconnects. Any in-flight read or
@@ -148,8 +152,8 @@ export async function readDeviceCacheFence(uid: string): Promise<number | null> 
 
 /** Returns a dated snapshot, so TanStack Query preserves original staleness. */
 export async function readDeviceFeed<T extends FeedAnswer>(uid: string, feed: DeviceFeed,
-  ownerHandle: string, now = Date.now()): Promise<{ data: T & { kept: true }; savedAt: number } | null> {
-  if (!uid || !ownerHandle) return null;
+  ownerHandle: string, grantGeneration: string, now = Date.now()): Promise<{ data: T & { kept: true }; savedAt: number } | null> {
+  if (!uid || !ownerHandle || !validGrantGeneration(grantGeneration)) return null;
   const generation = epochOf(uid);
   try {
     await clearing.get(uid);
@@ -163,6 +167,7 @@ export async function readDeviceFeed<T extends FeedAnswer>(uid: string, feed: De
         fence.onsuccess = () => { result.clearedAt = (fence.result as DurableFence | undefined)?.clearedAt ?? 0; set(result); };
       }, { value: null, clearedAt: 0 });
     if (generation !== epochOf(uid) || !found.value || found.value.ownerHandle !== ownerHandle ||
+      found.value.grantGeneration !== grantGeneration ||
       (feed === 'home' && (found.value.data as { accountHandle?: unknown }).accountHandle !== ownerHandle) ||
       !passesDurableFence(found.value.savedAt, found.clearedAt) ||
       !cacheAgeValid(found.value.savedAt, now, DEVICE_FEED_MAX_AGE_MS) ||
@@ -172,8 +177,9 @@ export async function readDeviceFeed<T extends FeedAnswer>(uid: string, feed: De
 }
 
 /** Indexed lookup is for placeholders only; callers MUST recheck live authorization before acting/displaying private data. */
-export async function readIndexedPost<P>(uid: string, statusId: string, ownerHandle: string, now = Date.now()): Promise<P | null> {
-  if (!uid || !statusId || !ownerHandle) return null;
+export async function readIndexedPost<P>(uid: string, statusId: string, ownerHandle: string,
+  grantGeneration: string, now = Date.now()): Promise<P | null> {
+  if (!uid || !statusId || !ownerHandle || !validGrantGeneration(grantGeneration)) return null;
   const generation = epochOf(uid);
   try {
     await clearing.get(uid);
@@ -187,6 +193,7 @@ export async function readIndexedPost<P>(uid: string, statusId: string, ownerHan
         fence.onsuccess = () => { result.clearedAt = (fence.result as DurableFence | undefined)?.clearedAt ?? 0; set(result); };
       }, { value: null, clearedAt: 0 });
     return generation === epochOf(uid) && found.value && found.value.ownerHandle === ownerHandle &&
+      found.value.grantGeneration === grantGeneration &&
       passesDurableFence(found.value.savedAt, found.clearedAt) &&
       cacheAgeValid(found.value.savedAt, now, DEVICE_POST_MAX_AGE_MS)
       ? found.value.post : null;
@@ -195,9 +202,10 @@ export async function readIndexedPost<P>(uid: string, statusId: string, ownerHan
 
 /** Stores only a valid complete page. Older writes cannot replace newer pages. */
 export async function writeDeviceFeed<T extends FeedAnswer>(uid: string, feed: DeviceFeed,
-  ownerHandle: string, data: T, savedAt = Date.now(), expectedEpoch = epochOf(uid),
-  expectedFence: number | null = null): Promise<boolean> {
-  if (!uid || !ownerHandle || expectedEpoch !== epochOf(uid) ||
+  ownerHandle: string, grantGeneration: string, data: T, savedAt = Date.now(),
+  expectedEpoch = epochOf(uid), expectedFence: number | null = null): Promise<boolean> {
+  if (!uid || !ownerHandle || !validGrantGeneration(grantGeneration) ||
+      expectedEpoch !== epochOf(uid) ||
       !matchesDurableFence(expectedFence, expectedFence ?? NaN) ||
       (feed === 'home' && (data as { accountHandle?: unknown }).accountHandle !== ownerHandle) ||
       !cacheAgeValid(savedAt, Date.now(), DEVICE_FEED_MAX_AGE_MS) || !cacheableFeedSnapshot(feed, data)) return false;
@@ -217,8 +225,9 @@ export async function writeDeviceFeed<T extends FeedAnswer>(uid: string, feed: D
         const prev = feedStore.get([uid, feed]);
         prev.onsuccess = () => {
         const existing = prev.result as Snapshot<T> | undefined;
-        if (generation !== epochOf(uid) || (existing?.ownerHandle === ownerHandle && (existing.savedAt > savedAt))) return;
-        feedStore.put({ uid, feed, ownerHandle, savedAt, data } satisfies Snapshot<T>);
+        if (generation !== epochOf(uid) || (existing?.ownerHandle === ownerHandle && existing.grantGeneration === grantGeneration &&
+          existing.savedAt > savedAt)) return;
+        feedStore.put({ uid, feed, ownerHandle, grantGeneration, savedAt, data } satisfies Snapshot<T>);
         const seen = new Set<string>();
         for (const candidate of data.posts.slice(0, FEED_POST_LIMIT)) {
           if (!candidate || typeof candidate !== 'object') continue;
@@ -228,7 +237,7 @@ export async function writeDeviceFeed<T extends FeedAnswer>(uid: string, feed: D
           seen.add(id);
           try {
             if (new TextEncoder().encode(JSON.stringify(p)).byteLength <= POST_MAX_BYTES) {
-              postStore.put({ uid, statusId: id, ownerHandle, savedAt, post: candidate });
+              postStore.put({ uid, statusId: id, ownerHandle, grantGeneration, savedAt, post: candidate });
             }
           } catch { /* an unserializable post is never indexed */ }
         }

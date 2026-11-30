@@ -1,0 +1,156 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Atlas browser cache integration probe</title></head>
+<body data-result="running"><output id="result">RUNNING</output>
+<script type="module">
+import {
+  cacheAgeValid, clearDeviceFeedCache, deviceCacheEpoch, readDeviceCacheFence,
+  readDeviceFeed, readIndexedPost, writeDeviceFeed,
+} from './device-feed-cache.js';
+import { broadcastDeviceCacheClear } from './device-cache-signals.js';
+
+const uid = '123e4567-e89b-42d3-a456-426614174000';
+const other = '123e4567-e89b-42d3-a456-426614174001';
+const handle = 'reader@fedizen.net';
+const grant = 'f74cc6d6-37d1-4468-8b27-6bde6ce93962';
+const renewed = '95f9cb4d-6441-4787-b7a4-87103216e048';
+const post = id => ({ id, statusId: id, paragraphs: ['safe browser fixture'] });
+const page = id => ({ posts: [post(id)] });
+const output = document.getElementById('result');
+let checks = 0;
+const check = (yes, message) => {
+  checks++;
+  if (!yes) throw new Error(message);
+};
+const limit = async (promise, ms = 4000) => Promise.race([
+  promise, new Promise((_, reject) => setTimeout(() => reject(new Error('Timed out')), ms)),
+]);
+function legacyDb() {
+  return new Promise((resolve, reject) => {
+    const request = indexedDB.open('atlas-read-cache', 1);
+    request.onupgradeneeded = () => {
+      const db = request.result;
+      const feeds = db.createObjectStore('feeds', { keyPath: ['uid', 'feed'] });
+      feeds.createIndex('byUser', 'uid');
+      const posts = db.createObjectStore('posts', { keyPath: ['uid', 'statusId'] });
+      posts.createIndex('byUser', 'uid');
+      posts.createIndex('byUserAge', ['uid', 'savedAt']);
+    };
+    request.onerror = () => reject(request.error);
+    request.onsuccess = () => resolve(request.result);
+  });
+}
+const txEnd = tx => new Promise((resolve, reject) => {
+  tx.oncomplete = resolve;
+  tx.onabort = () => reject(tx.error);
+  tx.onerror = () => reject(tx.error);
+});
+const wait = (predicate, ms = 3500) => limit(new Promise((resolve, reject) => {
+  const start = Date.now();
+  const loop = () => {
+    if (predicate()) return resolve(true);
+    if (Date.now() - start > ms) return reject(new Error('Condition did not become true'));
+    setTimeout(loop, 15);
+  };
+  loop();
+}), ms + 300);
+
+async function run() {
+  // An existing version-1 tab may keep the upgrade blocked. The app MUST
+  // fall back to authoritative network fetches, not hang indefinitely.
+  const prior = await limit(legacyDb());
+  const first = prior.transaction(['feeds'], 'readwrite');
+  first.objectStore('feeds').put({
+    uid, feed: 'local', ownerHandle: handle, savedAt: Date.now() - 2000,
+    data: page('legacy-post'),
+  });
+  await limit(txEnd(first));
+  check((await limit(readDeviceCacheFence(uid))) === null, 'blocked version upgrade must fail closed');
+  prior.close();
+
+  const fence = await limit(readDeviceCacheFence(uid));
+  check(fence === 0, 'v1→v2 upgrade created an empty durable fence');
+  const legacy = await limit(readDeviceFeed(uid, 'local', handle, grant));
+  check(legacy === null,
+    'v1 data missing a verified OAuth grant generation must never be hydrated');
+  check(await limit(readDeviceCacheFence(uid)) === 0,
+    'schema migration cannot invent authorization for legacy records');
+  check((await limit(readDeviceFeed(uid, 'local', 'wrong@fedizen.net', grant))) === null,
+    'different connected Fedizen handle could not hydrate');
+
+  const originalEpoch = deviceCacheEpoch(uid);
+  check(await limit(writeDeviceFeed(uid, 'local', handle, grant, page('latest-post'),
+    Date.now(), originalEpoch, fence)) === true, 'first valid write');
+  const renewedSnapshot = await limit(readDeviceFeed(uid, 'local', handle, renewed));
+  check(renewedSnapshot === null,
+    'same-handle renewed OAuth grant cannot restore previous grant content');
+  const indexed = await limit(readIndexedPost(uid, 'latest-post', handle, grant));
+  check(indexed?.id === 'latest-post', 'post entity lookup is indexed by owner');
+  check(await limit(readIndexedPost(uid, 'latest-post', handle, renewed)) === null,
+    'same-handle renewed OAuth grant cannot reuse an old indexed post');
+  const otherFence = await limit(readDeviceCacheFence(other));
+  check(otherFence === 0, 'other owner initial generation');
+  check(await limit(writeDeviceFeed(other, 'local', handle, grant, page('other-owner'),
+    Date.now(), deviceCacheEpoch(other), otherFence)) === true, 'other owner saved');
+
+  // Same-origin iframe has a separate JS realm and thus a distinct in-memory
+  // epoch, like another app tab, but shares the REAL IndexedDB database.
+  const child = document.createElement('iframe');
+  child.src = './device-cache-child.html';
+  child.title = 'separate device cache tab';
+  document.body.appendChild(child);
+  await limit(new Promise((resolve, reject) => {
+    child.onload = () => resolve(true);
+    child.onerror = () => reject(new Error('child failed to load'));
+  }));
+  await wait(() => !!child.contentWindow?.cacheChild);
+  const witness = await limit(child.contentWindow.cacheChild.witness(uid));
+  check(witness.fence === fence, 'child witnessed the same on-disk fence');
+
+  await limit(clearDeviceFeedCache(uid));
+  const revokedFence = await limit(readDeviceCacheFence(uid));
+  check(revokedFence > fence, 'revocation rotated the durable fence');
+  check(await limit(readDeviceFeed(uid, 'local', handle, grant)) === null, 'revoked feed removed');
+  check(await limit(readIndexedPost(uid, 'latest-post', handle, grant)) === null, 'revoked post removed');
+
+  // Simulate the suspended tab missing BroadcastChannel AND localStorage,
+  // then changing its stale query timestamp after this tab revoked access.
+  check(await limit(child.contentWindow.cacheChild.lateWrite(uid, handle, grant,
+    witness.epoch, witness.fence)) === false, 'suspended writer cannot resurrect old grant');
+  check(await limit(readDeviceFeed(uid, 'local', handle, grant)) === null, 'late write produced no feed');
+  check((await limit(readDeviceFeed(other, 'local', handle, grant)))?.data.posts[0].id === 'other-owner',
+    'one owner revocation does not delete another owner');
+
+  broadcastDeviceCacheClear(uid);
+  await wait(() => child.contentWindow.cacheChild.signalCount() === 1);
+  check(child.contentWindow.cacheChild.signalCount() === 1,
+    'BroadcastChannel + storage fallback deliver only one logical invalidation');
+
+  const onlyStorage = document.createElement('iframe');
+  onlyStorage.src = './device-cache-child.html?storage-only=1';
+  onlyStorage.title = 'storage fallback tab';
+  document.body.appendChild(onlyStorage);
+  await limit(new Promise((resolve, reject) => {
+    onlyStorage.onload = resolve;
+    onlyStorage.onerror = () => reject(new Error('storage-only iframe failed'));
+  }));
+  await wait(() => !!onlyStorage.contentWindow?.cacheChild);
+  broadcastDeviceCacheClear(uid);
+  await wait(() => onlyStorage.contentWindow.cacheChild.signalCount() === 1);
+  check(onlyStorage.contentWindow.cacheChild.signalCount() === 1,
+    'storage event fallback works without BroadcastChannel');
+  check(cacheAgeValid(Date.now() - 1000, Date.now(), 6 * 60 * 60_000),
+    'browser timestamp check rejects no valid recent answer');
+
+  child.remove();
+  onlyStorage.remove();
+}
+
+try {
+  await run();
+  document.body.dataset.result = 'PASS';
+  output.textContent = 'PASS: ' + checks + ' real-browser IndexedDB and cross-context assertions';
+} catch (error) {
+  document.body.dataset.result = 'FAIL';
+  output.textContent = 'FAIL: ' + (error?.message ?? 'unknown');
+}
+</script></body></html>
