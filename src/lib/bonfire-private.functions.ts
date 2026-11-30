@@ -10,7 +10,7 @@ export function nativeBonfireReadEnabled(value: string | undefined): boolean {
 }
 
 export type NativeBonfireSnapshot = {
-  status: 'disabled' | 'disconnected' | 'authorization-required' | 'identity-unverified' | 'unavailable' | 'available';
+  status: 'disabled' | 'disconnected' | 'authorization-required' | 'identity-unverified' | 'authorization-unverified' | 'unavailable' | 'available';
   identity: NativeBonfireIdentity;
   /** Native IDs and account fields are not assumed to equal REST or OIDC IDs. */
   restAccountHandle: string | null;
@@ -111,7 +111,7 @@ export const getNativeBonfireSnapshot = createServerFn({ method: 'GET' })
             notificationHasNextPage: normalizedNotifications.pageInfo.hasNextPage,
           };
         });
-      return batch.kind === 'ok' ? batch.value : { ...base, status: batch.kind === 'disconnected' ? 'disconnected' : 'unavailable' };
+      return batch.kind === 'ok' ? batch.value : { ...base, status: batch.kind };
     } catch {
       // No raw GraphQL, token, or private account data in errors/logs.
       return { ...base, status: 'unavailable' };
@@ -175,7 +175,7 @@ export const getNativeBonfireHomeContinuation = createServerFn({ method: 'GET' }
             homeHasNextPage: home.pageInfo.hasNextPage,
           };
         });
-      return batch.kind === 'ok' ? batch.value : { ...base, status: batch.kind === 'disconnected' ? 'disconnected' : 'unavailable' };
+      return batch.kind === 'ok' ? batch.value : { ...base, status: batch.kind };
     } catch {
       return { ...base, status: 'unavailable' };
     }
@@ -211,7 +211,7 @@ export const getNativeHomeDetails = createServerFn({ method: 'POST' })
           const enriched = await withArticleAuthors(ids.map(id => found.get(id)!), 2000, connection.accessToken);
           return { status: 'available', posts: Object.fromEntries(ids.map((id, i) => [id, enriched[i]])) };
         });
-      return batch.kind === 'ok' ? batch.value : { status: batch.kind === 'disconnected' ? 'disconnected' : 'unavailable', posts: {} };
+      return batch.kind === 'ok' ? batch.value : { status: batch.kind, posts: {} };
     } catch {
       return { status: 'unavailable', posts: {} };
     }
@@ -242,7 +242,7 @@ export const getNativeBonfireHomeLatest = createServerFn({ method: 'GET' })
           }
           return { status: 'available', posts: native.nativeLatestPreview(home) };
         });
-      return batch.kind === 'ok' ? batch.value : { status: batch.kind === 'disconnected' ? 'disconnected' : 'unavailable', posts: [] };
+      return batch.kind === 'ok' ? batch.value : { status: batch.kind, posts: [] };
     } catch {
       return { status: 'unavailable', posts: [] };
     }
