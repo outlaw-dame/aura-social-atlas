@@ -21,16 +21,12 @@ const NO_WAITING: Waiting = { posts: [], gap: false };
 /** The element that scrolls the feed: Framework7's page content on the phone, the window on desktop. */
 const scroller = (el: Element | null): HTMLElement | null => (el?.closest('.page-content') as HTMLElement | null) ?? null;
 
-function preload(posts: FedizenPost[]) {
-  for (const p of posts) for (const src of [p.image, p.avatar]) if (src) { const i = new Image(); i.decoding = 'async'; i.src = src; }
-}
-
 /**
  * Home that stays fresh without moving what's being read (lib/home-timeline has the how and why):
  * - opens only after a current provider-authorized Home read (never an unverified disk snapshot);
  * - checks every 30 s while the person is reading, backing off to 5 min when nothing happens, never while the page
  *   is hidden, and right away when they come back or the network does;
- * - new posts the person's filters would show wait behind "N new posts" (images loaded ahead); at the very top they
+ * - new posts the person's filters would show wait behind "N new posts" (no speculative media download); at the very top they
  *   slide straight in, unless Slow mode is on;
  * - the next older page is fetched before the reader reaches the end.
  * `list` is the feed's list element (to tell "at the top" and to scroll back to it).
@@ -210,7 +206,6 @@ export function useHomeTimeline(data: FedizenHome | undefined, enabled: boolean,
       if (r.notices) qc.setQueryData<FedizenHome>(key, d => (d ? { ...d, notices: r.notices! } : d));
       const { fresh, gap } = newerThan([...waiting.posts, ...current], r.posts);
       if (!fresh.length) return false;
-      preload(fresh);
       if (!slow && !waiting.posts.length && !gap && atTop()) put(fresh, false);
       else setPending(w => ({ posts: [...fresh, ...w.posts], gap: w.gap || gap, next: gap ? r.next : w.next }));
       return true;
@@ -264,7 +259,6 @@ export function useHomeTimeline(data: FedizenHome | undefined, enabled: boolean,
       if (edited) { qc.setQueryData<FedizenHome>(key, d => (d ? { ...d, posts: d.posts.map(p => (p.id === post.id ? { ...p, ...post } : p)) } : d)); return; }
       const { posts: current, pending: waiting, slowMode: slow } = state.current;
       if ([...waiting.posts, ...current].some(p => p.id === post.id)) return;
-      preload([post]);
       if (!slow && !waiting.posts.length && atTop()) put([post], false);
       else setPending(w => ({ ...w, posts: [post, ...w.posts] }));
     };
