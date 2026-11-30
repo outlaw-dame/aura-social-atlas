@@ -34,6 +34,7 @@ function useDeviceFeedReady(id: string | undefined, feed: KeptFeed): boolean {
           qc.setQueryData(key, snapshot.data, { updatedAt: snapshot.savedAt });
         }
       })
+      .catch(() => { /* IndexedDB is optional: perform the authoritative fetch */ })
       .finally(() => { if (active) setReadyId(id); });
     return () => { active = false; };
   }, [id, feed, qc]);
