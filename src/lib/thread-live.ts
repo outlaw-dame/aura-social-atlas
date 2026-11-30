@@ -68,6 +68,9 @@ const byTime = (a: FedizenPost, b: FedizenPost) => time(a) - time(b);
 export const CHECK_MS = 45_000;
 /** After a read that didn't come back whole: try again soon, then less often, then at the usual pace. */
 export const RETRY_MS = [4_000, 12_000] as const;
-export function nextReadIn(failuresInARow: number): number {
+export function nextReadIn(failuresInARow: number, retryInMs?: number): number {
+  // Refused for now: Atlas's server said when there will be room again (its share of Fedizen's minute), so wait that
+  // long rather than ask into the same refusal; never sooner than 2 s or later than the usual check.
+  if (failuresInARow > 0 && retryInMs && Number.isFinite(retryInMs)) return Math.min(CHECK_MS, Math.max(2_000, retryInMs));
   return failuresInARow > 0 && failuresInARow <= RETRY_MS.length ? RETRY_MS[failuresInARow - 1] : CHECK_MS;
 }

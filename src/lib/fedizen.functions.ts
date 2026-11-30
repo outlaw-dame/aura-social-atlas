@@ -1184,30 +1184,47 @@ export const getFedizenPoll = createServerFn({ method: 'GET' }).middleware([requ
  * hasn't fetched from other servers aren't there yet). Arranged in the browser (thread.ts).
  */
 export const getFedizenThread = createServerFn({ method: 'GET' }).middleware([requireSupabaseAuth])
-  .inputValidator(d => me.extend({ statusId }).parse(d))
-  .handler(async ({ data, context }): Promise<{ post: FedizenPost | null; ancestors: FedizenPost[]; descendants: FedizenPost[]; capped?: true; slow?: true; error?: Problem | 'not-found' }> => {
+  .inputValidator(d => me.extend({ statusId, refresh: z.boolean().optional() }).parse(d))
+  .handler(async ({ data, context }): Promise<{ post: FedizenPost | null; ancestors: FedizenPost[]; descendants: FedizenPost[]; capped?: true; slow?: true; error?: Problem | 'not-found'; stale?: { ageMs: number }; retryInMs?: number }> => {
     assertFedizenSessionIntent(data.expectedAtlasUserId, context.userId);
     const empty = { post: null, ancestors: [], descendants: [] };
     const c = await connection(context.userId);
     if ('error' in c) return { ...empty, error: c.error };
-    const { fedizenGet } = await import('./fedizen.server');
+    const [{ fedizenGet, fedizenRoomIn }, keep] = await Promise.all([import('./fedizen.server'), import('./thread-keep.server')]);
+    // Opening a conversation is what the reader is waiting on: it may use the whole of Atlas's minute with Fedizen
+    // and wait for room (fedizen-instance-budget.ts). Checking an open one for new replies is ordinary work.
+    const opts = data.refresh ? {} : { foreground: true };
     const [one, ctx] = await Promise.all([
-      fedizenGet(c.token, `/api/v1/statuses/${data.statusId}`).catch(() => null),
-      fedizenGet(c.token, `/api/v1/statuses/${data.statusId}/context`).catch(() => null),
+      fedizenGet(c.token, `/api/v1/statuses/${data.statusId}`, opts).catch(() => null),
+      fedizenGet(c.token, `/api/v1/statuses/${data.statusId}/context`, opts).catch(() => null),
     ]);
     // `slow`: Fedizen didn't answer within fedizenGet's time limit (or couldn't be reached), rather than refusing.
     const slow = (r: Awaited<ReturnType<typeof fedizenGet>> | null) => !r || r.failure === 'unreachable';
-    if (!one || one.status !== 200) return { ...empty, error: !one ? 'unavailable' : one.status === 404 ? 'not-found' : problem(one.status), ...(slow(one) ? { slow: true as const } : {}) };
+    // Refused for now (Fedizen's limit, or Atlas's share of it spent): when to try again, so the page waits for room.
+    const retryInMs = [one, ctx].some(r => r?.status === 429) ? Math.min(60_000, Math.max(2_000, fedizenRoomIn('ordinary'))) : undefined;
+    const fallback = async (error: Problem | 'not-found', isSlow: boolean) => {
+      // The last copy this account read whole, when Fedizen can't answer now (never for "not found": it's gone).
+      const k = error === 'not-found' ? null : await keep.keptConversation<{ post: FedizenPost; ancestors: FedizenPost[]; descendants: FedizenPost[]; capped?: true }>(c.token, data.statusId);
+      return { ...(k ? k.value : empty), error, ...(isSlow ? { slow: true as const } : {}), ...(k ? { stale: { ageMs: k.ageMs } } : {}), ...(retryInMs ? { retryInMs } : {}) };
+    };
+    if (!one || one.status !== 200) return fallback(!one ? 'unavailable' : one.status === 404 ? 'not-found' : problem(one.status), slow(one));
     const [post] = fromStatuses(one.data as never);
     if (!post) return { ...empty, error: 'not-found' };
-    // The post alone still opens when its conversation can't be read.
-    const raw = ctx?.status === 200 ? ctx.data[0] as { ancestors: never[]; descendants: never[] } : { ancestors: [], descendants: [] };
+    if (ctx?.status !== 200) {
+      // The post alone still opens when its conversation can't be read; the kept replies come with it when there are.
+      const k = await keep.keptConversation<{ post: FedizenPost; ancestors: FedizenPost[]; descendants: FedizenPost[]; capped?: true }>(c.token, data.statusId);
+      const [fresh] = await withArticleAuthorsAndFaces([post], 1500);
+      return { ...(k ? { ...k.value, post: fresh } : { ...empty, post: fresh }), error: 'unavailable' as const, ...(slow(ctx) ? { slow: true as const } : {}), ...(k ? { stale: { ageMs: k.ageMs } } : {}), ...(retryInMs ? { retryInMs } : {}) };
+    }
+    const raw = ctx.data[0] as { ancestors: never[]; descendants: never[] };
     const all = await withArticleAuthorsAndFaces([post, ...fromStatuses(raw.ancestors), ...fromStatuses(raw.descendants)], 1500);
     const n = raw.ancestors.length;
     // Fedizen sends at most CONTEXT_REPLY_LIMIT replies and no way to ask for more: say so when it may have stopped there.
     const { CONTEXT_REPLY_LIMIT } = await import('./thread-limits');
     const capped = raw.descendants.length >= CONTEXT_REPLY_LIMIT;
-    return { post: all[0], ancestors: all.slice(1, 1 + n), descendants: all.slice(1 + n), ...(capped ? { capped: true as const } : {}), ...(ctx?.status === 200 ? {} : { error: 'unavailable' as const, ...(slow(ctx) ? { slow: true as const } : {}) }) };
+    const whole = { post: all[0]!, ancestors: all.slice(1, 1 + n), descendants: all.slice(1 + n), ...(capped ? { capped: true as const } : {}) };
+    await keep.keepConversation(c.token, data.statusId, whole);
+    return whole;
   });
 
 /** People asking to follow you: a locked account approves each one (Mastodon /follow_requests). */
