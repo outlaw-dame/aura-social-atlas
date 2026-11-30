@@ -1,9 +1,9 @@
-import { discardKeptFeed, type KeptFeed } from '@/lib/kept-feeds';
-import { DEVICE_FEED_FRESH_MS, deviceCacheEpoch, readDeviceFeed, writeDeviceFeed } from '@/lib/device-feed-cache';
-import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
-import { useQueries, useQuery, useQueryClient, type InfiniteData } from '@tanstack/react-query';
+import type { KeptFeed } from '@/lib/kept-feeds';
+import { DEVICE_FEED_FRESH_MS, deviceCacheEpoch, writeDeviceFeed } from '@/lib/device-feed-cache';
+import { useEffect, useSyncExternalStore } from 'react';
+import { useQueries, useQuery, type InfiniteData } from '@tanstack/react-query';
 import { useServerFn } from '@tanstack/react-start';
-import { getCircleFeed, getFedizenLocal, getFedizenStatus, getFedizenTagFeed, getFollowedTags, getForYou, type FedizenHome, type ForYouCursors } from '@/lib/fedizen.functions';
+import { getCircleFeed, getFedizenLocal, getFedizenTagFeed, getFollowedTags, getForYou, type FedizenHome, type ForYouCursors } from '@/lib/fedizen.functions';
 import { useOlderPages } from './useOlderPages';
 import type { NativeBonfireSnapshot } from '@/lib/bonfire-private.functions';
 import { mergeNativeBonfirePages, selectBonfireHome } from '@/lib/bonfire-native-presentation';
@@ -12,48 +12,7 @@ import type { FedizenPost } from '@/lib/fedizen-feed';
 import { followedTagsIn } from '@/lib/hashtags';
 import { BASE_FEEDS, circleFeed, hasNew, markFeedSeen, newestOf, useFeedsSeen, usePinnedCircles, type FeedKind, type ForYouReason } from '@/lib/feed-types';
 import { useAtlasAuth } from './AuthState';
-
-/**
- * IndexedDB hydration finishes BEFORE this query can contact Fedizen.
- * Preserve the original server read time when seeding TanStack Query: a cache
- * that is already old must still revalidate. The in-memory answer wins if newer.
- * This only reads exact owner keys; a switch/unmount cannot hydrate the next user.
- */
-function useDeviceFeedReady(id: string | undefined, feed: KeptFeed):
-  { ready: boolean; ownerHandle: string | null } {
-  const qc = useQueryClient();
-  const statusFn = useServerFn(getFedizenStatus);
-  const statusRef = useRef(statusFn);
-  statusRef.current = statusFn;
-  const [done, setDone] = useState<{ id: string; ownerHandle: string | null } | null>(null);
-  useEffect(() => {
-    if (!id) return;
-    let active = true;
-    const key = [feed === 'foryou' ? 'fedizen-foryou' : 'fedizen-local', id];
-    // Existing localStorage blobs are unbound to the Fedizen identity and must
-    // NOT be hydrated after a reconnect. Drop them on the first indexed read.
-    discardKeptFeed(id, feed);
-    void qc.fetchQuery({
-      queryKey: ['fedizen-cache-identity', id],
-      queryFn: () => statusRef.current(),
-      staleTime: 10_000,
-    }).then(async identity => {
-      const handle = identity.connected && identity.handle ? identity.handle : null;
-      const snapshot = handle
-        ? await readDeviceFeed<{ posts: unknown[]; error?: unknown }>(id, feed, handle) : null;
-      if (!active) return;
-      if (snapshot) {
-        const current = qc.getQueryState(key);
-        if (!current?.dataUpdatedAt || current.dataUpdatedAt < snapshot.savedAt) {
-          qc.setQueryData(key, snapshot.data, { updatedAt: snapshot.savedAt });
-        }
-      }
-      setDone({ id, ownerHandle: handle });
-    }).catch(() => { if (active) setDone({ id, ownerHandle: null }); });
-    return () => { active = false; };
-  }, [id, feed, qc]);
-  return { ready: !!id && done?.id === id, ownerHandle: done && done.id === id ? done.ownerHandle : null };
-}
+import { useDeviceFeedReady } from './useDeviceFeedCache';
 
 /** For You, read through the person's Fedizen connection. */
 export function useForYou(enabled: boolean) {
