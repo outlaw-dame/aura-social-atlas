@@ -29,7 +29,7 @@ describe('thread provider authorization and replay boundaries', () => {
     expect(s).toContain('view.ownerId === id');
     expect(s).toContain('view.epoch === cacheEpoch');
     expect(s).toContain('view.readerId === readerId');
-    expect(s).toContain('view.source === q.data && !!q.data?.post ? view : null');
+    expect(s).toContain('!q.isError && view.source === q.data && !!q.data?.post ? view : null');
     expect(s).toContain('const focus = current?.data.post');
     expect(s).not.toContain('findCachedPost(');
   });
@@ -41,6 +41,12 @@ describe('thread provider authorization and replay boundaries', () => {
     expect(s).toContain("queryKey: ['origin-replies', id, cacheEpoch, readerId");
     expect(s).toContain('!q.data?.error, staleTime: 0');
     expect(s).toContain('staleMs: undefined');
+    // TanStack Query retains previous successful data after a rejected
+    // refetch. Rendering that data is not an authorization verdict.
+    expect(s).toContain('!q.isError && view.source === q.data');
+    // Similarly, a failed origin moderation refresh must not fall back to
+    // old remote-origin replies on that same provider-authorized root.
+    expect(s).toContain('origin && current && !fromOrigin.isError');
     expect(s).toContain('source: NonNullable<typeof q.data>');
     expect(s).toContain('source: live, data: r.shown');
   });
