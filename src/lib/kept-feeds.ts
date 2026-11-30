@@ -36,6 +36,11 @@ export function writeKeptFeed<T extends object>(uid: string, feed: KeptFeed, dat
   } catch { /* storage full or unavailable: the feed just loads as before */ }
 }
 
+/** Drop a migrated legacy snapshot without evicting another feed's copy. */
+export function discardKeptFeed(uid: string, feed: KeptFeed) {
+  try { localStorage.removeItem(key(uid, feed)); } catch { /* unavailable */ }
+}
+
 export function clearKeptFeeds(uid: string) {
   for (const feed of Object.keys(KEPT_FEEDS) as KeptFeed[]) try { localStorage.removeItem(key(uid, feed)); } catch { /* nothing to clear */ }
 }
