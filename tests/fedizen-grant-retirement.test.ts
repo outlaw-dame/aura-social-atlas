@@ -6,6 +6,7 @@ import {
 } from '../src/lib/fedizen-rate-limit';
 import { beginConnectionChange, hasOwnerGrantCapacity, rememberOwnerGrant, tokenFor, fedizenGet, fedizenSend, fedizenUpload } from '../src/lib/fedizen.server';
 import { BonfireGraphQLError, requestBonfireGraphQL } from '../src/lib/bonfire-graphql.server';
+import { fedizenInstanceBudget } from '../src/lib/fedizen-instance-budget';
 
 const originalFetch = globalThis.fetch;
 beforeEach(resetRateLimitState);
@@ -53,6 +54,60 @@ describe('old grant retirement after Fedizen disconnect', () => {
     const out = await fedizenUpload(token, new Blob(['a'], { type: 'image/png' }), 'a.png', '', 1024);
     expect(out).toEqual({ status: 401 });
     expect(networkCalls).toBe(0);
+  });
+
+  test('a waiting read cannot dispatch an old grant after same-bearer reconnect', async () => {
+    const token = 'read-owner-reissued-bearer';
+    const oldAdmit = fedizenInstanceBudget.admit;
+    let entered!: () => void, resume!: () => void;
+    const began = new Promise<void>(r => { entered = r; });
+    const gate = new Promise<void>(r => { resume = r; });
+    let outbound = 0;
+    globalThis.fetch = mock(async () => {
+      outbound++;
+      return new Response(JSON.stringify(post), { status: 200 });
+    }) as typeof fetch;
+    fedizenInstanceBudget.admit = async () => { entered(); await gate; return true; };
+    try {
+      const pending = fedizenGet(token, '/api/v1/statuses/01GRANT');
+      await began; // the read captured its pre-disconnect generation and is waiting for admission
+      const key = await accountKey(token);
+      retireAccountGrant(key);
+      activateAccountGrantAfterConnect(key); // OAuth reissued exactly the same token
+      resume();
+      const result = await pending;
+      expect(result.status).toBe(503);
+      expect(result.data).toEqual([]);
+      expect(outbound).toBe(0); // not even one stale upstream request may leave Atlas
+    } finally {
+      resume();
+      fedizenInstanceBudget.admit = oldAdmit;
+    }
+  });
+
+  test('a 429 arriving while admission waits prevents a newly resumed GET', async () => {
+    const token = 'read-owner-late-limit';
+    const oldAdmit = fedizenInstanceBudget.admit;
+    let entered!: () => void, resume!: () => void;
+    const began = new Promise<void>(r => { entered = r; });
+    const gate = new Promise<void>(r => { resume = r; });
+    let outbound = 0;
+    globalThis.fetch = mock(async () => {
+      outbound++;
+      return new Response(JSON.stringify(post), { status: 200 });
+    }) as typeof fetch;
+    fedizenInstanceBudget.admit = async () => { entered(); await gate; return true; };
+    try {
+      const pending = fedizenGet(token, '/api/v1/statuses/01GRANT');
+      await began;
+      fedizenInstanceBudget.noteLimited(20_000); // another owner's response throttled the IP
+      resume();
+      expect(await pending).toMatchObject({ status: 429, data: [], failure: 'refused' });
+      expect(outbound).toBe(0);
+    } finally {
+      resume();
+      fedizenInstanceBudget.admit = oldAdmit;
+    }
   });
 
   test('an in-flight REST write cannot publish an owner reply after disconnect', async () => {
