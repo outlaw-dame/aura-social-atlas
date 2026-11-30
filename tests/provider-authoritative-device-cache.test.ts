@@ -121,7 +121,7 @@ describe('provider-authoritative, provisional device cache', () => {
     const hook = text('src/components/social/useFedizen.ts');
     expect(hook).not.toContain('savedHome(');
     expect(hook).toContain('staleTime: 30_000');
-    expect(hook).toContain('refetchOnWindowFocus: true');
+    expect(hook).toContain('refetchOnWindowFocus: false');
     expect(hook).toContain('[id, device.grantGeneration, device.fenceVersion]');
     expect(hook).toContain('setReadDetails({})');
   });
