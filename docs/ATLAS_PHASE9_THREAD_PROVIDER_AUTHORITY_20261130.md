@@ -74,3 +74,12 @@ post ID and optional bare parent status ID required for thread topology;
 a neutral placeholder label substitutes for the original author. This
 minimization applies to both current deletions and legacy placeholders that
 could remain in a retained client view.
+
+### Render-time query identity
+
+A new successful network result updates TanStack Query data synchronously
+before the React effect reconciles displayed replies. The prior thread could
+otherwise survive for one render frame even after the provider-authoritative
+response had removed a reply. A displayed View now records its exact source
+query result; render chooses it only while `view.source === q.data`.
+A newer result blanks the old reply set until reconciliation commits.
