@@ -113,8 +113,18 @@ export function cacheableFeedSnapshot<T extends { posts?: unknown[]; error?: unk
   // plausible array. Fedizen's normalized feed cards always carry these fields.
   if (!data.posts.every(candidate => {
     if (!candidate || typeof candidate !== 'object') return false;
-    const p = candidate as { id?: unknown; paragraphs?: unknown };
-    return typeof p.id === 'string' && p.id.length > 0 && p.id.length <= 512 &&
+    const p = candidate as {
+      id?: unknown; paragraphs?: unknown; visibility?: unknown; tombstone?: unknown;
+      quote?: unknown; replyTo?: { post?: { visibility?: unknown } };
+    };
+    // A browser disk snapshot is a weaker freshness boundary than Fedizen.
+    // Until owner moderation, delete and audience revisions can be checked,
+    // persist only posts explicitly labeled PUBLIC by the provider.
+    // Unlisted, followers-only, direct, missing visibility, tombstones and
+    // embedded private parent/quoted body cannot enter durable storage.
+    return p.visibility === 'public' && p.tombstone !== true &&
+      p.quote === undefined && p.replyTo?.post === undefined &&
+      typeof p.id === 'string' && p.id.length > 0 && p.id.length <= 512 &&
       Array.isArray(p.paragraphs) && p.paragraphs.every(part => typeof part === 'string');
   })) return false;
   // For You may return a degraded but non-error page when any source was refused.
@@ -122,7 +132,8 @@ export function cacheableFeedSnapshot<T extends { posts?: unknown[]; error?: unk
   if (feed === 'home') {
     const home = data as { connected?: unknown; accountHandle?: unknown; notices?: unknown[]; savedAt?: unknown };
     if (home.connected !== true || typeof home.accountHandle !== 'string' ||
-      !Array.isArray(home.notices) || home.savedAt !== undefined) return false;
+      !Array.isArray(home.notices) || home.notices.length > 0 ||
+      home.savedAt !== undefined) return false;
   }
   const missing = (data as { missing?: unknown }).missing;
   if (feed === 'foryou' && (!Array.isArray(missing) || missing.length > 0)) return false;

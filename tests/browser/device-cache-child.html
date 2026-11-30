@@ -20,7 +20,7 @@ window.cacheChild = {
   }),
   lateWrite: (uid, ownerHandle, grantGeneration, epoch, oldFence) =>
     writeDeviceFeed(uid, 'local', ownerHandle, grantGeneration, {
-      posts: [{ id: 'old-from-other-tab', statusId: 'old-from-other-tab', paragraphs: ['stale'] }],
+      posts: [{ id: 'old-from-other-tab', statusId: 'old-from-other-tab', paragraphs: ['stale'], visibility: 'public' }],
     }, Date.now(), epoch, oldFence),
 };
 </script></body></html>

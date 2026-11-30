@@ -5,6 +5,7 @@ import { blockFedizenServer } from '@/lib/fedizen-profile.functions';
 import { FEDIZEN_BLOCKED_URL } from '@/lib/fedizen-feed';
 import { useAtlasAuth } from './AuthState';
 import { revokeOriginReplies } from './originRepliesCache';
+import { revokeOwnerDeviceFeeds } from '@/lib/device-cache-policy';
 
 /** A handle as name@server, whether it came with a leading "@" (as profiles show it) or not. */
 export const bareAcct = (acct: string | undefined) => acct?.trim().replace(/^@/, '') ?? '';
@@ -58,6 +59,7 @@ export function useServerBlock() {
     try {
       const r = await send({ data: { expectedAtlasUserId: user.id, acct: bareAcct(acct) } });
       if (r.ok) {
+        await revokeOwnerDeviceFeeds(qc, user.id);
         await revokeSpotlightAfterServerBlock(qc, user.id);
         return r.outcome === 'done' ? `${host} blocked.`
           : `Sent to Fedizen; it doesn't confirm server blocks to apps. Its Blocked page lists them, and Unblock on Fedizen undoes it.`;

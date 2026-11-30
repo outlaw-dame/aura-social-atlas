@@ -13,6 +13,7 @@ import {
 import type { FediPoll, FedizenPost } from '@/lib/fedizen-feed';
 import { recordSignal } from '@/lib/moderation-signals';
 import { revokeOriginReplies } from './originRepliesCache';
+import { revokeOwnerDeviceFeeds } from '@/lib/device-cache-policy';
 
 /** Every feed that can show a post: after an edit or delete they all read Fedizen again. */
 const FEEDS = ['fedizen-home', 'bonfire-native-home', 'fedizen-saved', 'fedizen-foryou', 'fedizen-tag-feed', 'fedizen-circle-feed', 'fedizen-search-posts'];
@@ -54,7 +55,11 @@ export function useDeletePost() {
   const [error, setError] = useState<string | null>(null);
   const m = useMutation({
     mutationFn: (statusId: string) => del({ data: { expectedAtlasUserId: user!.id, statusId } }),
-    onSuccess: (r, statusId) => { if (r.ok) { deleted.add(statusId); refreshFeeds(qc); setError(null); } else setError(problem(r.error)); },
+    onSuccess: async (r, statusId) => { if (r.ok) {
+      deleted.add(statusId);
+      if (user) await revokeOwnerDeviceFeeds(qc, user.id);
+      refreshFeeds(qc); setError(null);
+    } else setError(problem(r.error)); },
     onError: () => setError(problem('unavailable')),
   });
   return { remove: async (statusId: string) => { if (!user) return false; const r = await m.mutateAsync(statusId).catch(() => null); return !!r?.ok; }, busy: m.isPending, error };
@@ -73,7 +78,10 @@ export function useEditPost(statusId: string | null) {
   const [error, setError] = useState<string | null>(null);
   const m = useMutation({
     mutationFn: (v: { text: string; cw: string }) => write({ data: { expectedAtlasUserId: user!.id, statusId: statusId!, text: v.text, cw: v.cw } }),
-    onSuccess: r => { if (r.ok) { refreshFeeds(qc); setError(null); } else setError(problem(r.error)); },
+    onSuccess: async r => { if (r.ok) {
+      if (user) await revokeOwnerDeviceFeeds(qc, user.id);
+      refreshFeeds(qc); setError(null);
+    } else setError(problem(r.error)); },
     onError: () => setError(problem('unavailable')),
   });
   const loaded = source.data?.ok ? source.data : null;
@@ -197,6 +205,7 @@ export function useMutes(enabled = true) {
     onSuccess: async r => { if (r.ok) {
       setError(null);
       if (user) {
+        await revokeOwnerDeviceFeeds(qc, user.id);
         await qc.cancelQueries({ queryKey: ['spotlight-viewer', user.id] });
         qc.setQueryData(['spotlight-viewer', user.id], { items: [], moderation: null });
         await revokeOriginReplies(qc, user.id);

@@ -13,7 +13,7 @@ const other = '123e4567-e89b-42d3-a456-426614174001';
 const handle = 'reader@fedizen.net';
 const grant = 'f74cc6d6-37d1-4468-8b27-6bde6ce93962';
 const renewed = '95f9cb4d-6441-4787-b7a4-87103216e048';
-const post = id => ({ id, statusId: id, paragraphs: ['safe browser fixture'] });
+const post = id => ({ id, statusId: id, paragraphs: ['safe browser fixture'], visibility: 'public' });
 const page = id => ({ posts: [post(id)] });
 const output = document.getElementById('result');
 let checks = 0;

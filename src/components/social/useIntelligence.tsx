@@ -19,6 +19,7 @@ import { forgetFilterStats, recordFiltered } from '@/lib/filter-stats';
 import { acctKey, recordSignal } from '@/lib/moderation-signals';
 import { useFedizenBlocks } from './useFedizenLibrary';
 import { useBlockedServers } from './useBlockedServers';
+import { revokeOwnerDeviceFeeds } from '@/lib/device-cache-policy';
 import { blockedServerOf } from '@/lib/server-blocklist';
 import { makeSimilar, useSemantic } from './useSemanticIndex';
 
@@ -361,13 +362,16 @@ export function useFilterActions() {
   const runner = useAiRunner();
   const add = useServerFn(addContentFilters), change = useServerFn(updateContentFilter), del = useServerFn(deleteContentFilter);
   const id = user?.id ?? '';
-  const put = (filters: ContentFilter[]) => qc.setQueryData(filtersKey(user?.id), { filters });
+  const put = async (filters: ContentFilter[]) => {
+    if (user?.id) await revokeOwnerDeviceFeeds(qc, user.id);
+    qc.setQueryData(filtersKey(user?.id), { filters });
+  };
   const current = () => qc.getQueryData<{ filters?: ContentFilter[] }>(filtersKey(user?.id))?.filters ?? [];
   const widenOne = async (f: ContentFilter): Promise<AiProblem | null> => {
     const r = await runner.expand(f);
     if (r.error) return r.error;
-    if (r.filters) put(r.filters);
-    else if (r.expansions) put((await change({ data: { expectedAtlasUserId: id, id: f.id, expansions: r.expansions } })).filters);
+    if (r.filters) await put(r.filters);
+    else if (r.expansions) await put((await change({ data: { expectedAtlasUserId: id, id: f.id, expansions: r.expansions } })).filters);
     return null;
   };
   /** New filters checked in context get their other wordings from the AI model, one at a time, in the background. */
@@ -384,7 +388,7 @@ export function useFilterActions() {
         const before = new Set(current().map(f => f.id));
         const r = await add({ data: { expectedAtlasUserId: id, texts, ...options } });
         if ('error' in r) return AI_PROBLEM[r.error];
-        put(r.filters);
+        await put(r.filters);
         void widen(r.filters, new Set(r.filters.filter(f => !before.has(f.id)).map(f => f.id)));
         return null;
       } catch { return AI_PROBLEM.storage; }
@@ -393,13 +397,13 @@ export function useFilterActions() {
     update: async (filterId: string, patch: Partial<FilterOptions> & { text?: string; semantic?: boolean; expansions?: string[] }): Promise<string | null> => {
       try {
         const r = await change({ data: { expectedAtlasUserId: id, id: filterId, ...patch } });
-        put(r.filters);
+        await put(r.filters);
         if (r.taken) return 'Another filter already has those words.';
         if (patch.semantic || patch.text !== undefined) void widen(r.filters, new Set([filterId]));
         return null;
       } catch { return AI_PROBLEM.storage; }
     },
-    remove: async (filterId: string) => { put((await del({ data: { expectedAtlasUserId: id, id: filterId } })).filters); forgetFilterStats(id, filterId); },
+    remove: async (filterId: string) => { await put((await del({ data: { expectedAtlasUserId: id, id: filterId } })).filters); forgetFilterStats(id, filterId); },
     /** Re-asks for a filter's other wordings. */
     widen: async (filterId: string): Promise<string | null> => {
       const f = current().find(x => x.id === filterId);
