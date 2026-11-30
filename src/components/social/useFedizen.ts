@@ -220,7 +220,6 @@ export function useFedizen() {
         qc.setQueryData(key, disconnected);
         clearHomeCache(id); clearKeptFeeds(id);
         // Never reuse the previous Fedizen identity after disconnect/reconnect.
-        qc.removeQueries({ queryKey: ['fedizen-cache-identity', id], exact: true });
         await clearDeviceFeedCache(id);
         broadcastDeviceCacheClear(id);
       } catch {
