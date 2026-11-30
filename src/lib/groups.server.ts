@@ -188,6 +188,14 @@ const joinedCache = new Map<string, { at: number; ttl: number; value: { groups: 
 const JOINED_TTL = 5 * 60_000, PARTIAL_TTL = 2 * 60_000, JOINED_MAX = 500;
 /** Walks under way, so two loads at once share one. */
 const walking = new Map<string, Promise<{ groups: Group[]; complete: boolean } | null>>();
+/**
+ * What each group's last check said, per person, and when. A walk checks the groups checked longest ago first (never
+ * checked first of all), so walks cut short by the budget carry on where the last one stopped instead of re-checking
+ * the start of the directory every time: with 10 background requests a minute and 40 groups each, a directory of
+ * more than 400 groups is still covered within a few walks.
+ */
+const known = new Map<string, Map<string, { member: boolean; at: number }>>();
+const BATCH = 40;
 
 /**
  * The groups this person has joined. Bonfire's groups index has no member filter, so this walks the whole directory
@@ -199,44 +207,51 @@ export async function joinedGroups(userId: string): Promise<{ groups: Group[]; c
   if (hit && Date.now() - hit.at < hit.ttl) return hit.value;
   const running = walking.get(userId);
   if (running) return running;
-  const walk = walkMemberships(userId, hit?.value).finally(() => walking.delete(userId));
+  const walk = walkMemberships(userId).finally(() => walking.delete(userId));
   walking.set(userId, walk);
   return walk;
 }
 
-async function walkMemberships(userId: string, before: { groups: Group[]; complete: boolean } | undefined): Promise<{ groups: Group[]; complete: boolean } | null> {
+async function walkMemberships(userId: string): Promise<{ groups: Group[]; complete: boolean } | null> {
   const dir = await allGroups();
   if (!dir) return null;
+  let mine = known.get(userId);
+  if (!mine) {
+    if (known.size >= JOINED_MAX) known.delete(known.keys().next().value as string);
+    mine = new Map();
+    known.set(userId, mine);
+  }
+  const started = Date.now();
+  // Oldest check first (never checked: 0), directory order otherwise.
+  const order = dir.groups.map((g, i) => ({ g, i, at: mine!.get(g.id)?.at ?? 0 })).sort((a, b) => a.at - b.at || a.i - b.i).map(x => x.g);
   const batches: Group[][] = [];
-  for (let i = 0; i < dir.groups.length; i += 40) batches.push(dir.groups.slice(i, i + 40));
-  const joined: Group[] = [];
+  for (let i = 0; i < order.length; i += BATCH) batches.push(order.slice(i, i + BATCH));
   let failed = 0;
   for (let i = 0; i < batches.length; i += 4) {
     // Background work: the checks wait their turn behind the posts on screen (fedizen-instance-budget.ts).
     const results = await Promise.all(batches.slice(i, i + 4).map(b => memberships(userId, b.map(g => g.id), { background: true }).catch(() => null)));
     results.forEach((m, k) => {
-      if (!m?.ok) {
-        failed++;
-        // A batch not checked this time keeps what the last walk found in it, so a cut-short walk doesn't drop groups.
-        const ids = new Set(batches[i + k].map(g => g.id));
-        joined.push(...(before?.groups ?? []).filter(g => ids.has(g.id)));
-        return;
-      }
-      joined.push(...batches[i + k].filter(g => m.memberships[g.id] === 'member'));
+      if (!m?.ok) { failed++; return; }
+      for (const g of batches[i + k]!) mine!.set(g.id, { member: m.memberships[g.id] === 'member', at: started });
     });
   }
-  if (batches.length && failed === batches.length) {
-    // Nothing checked: keep the last answer a little longer rather than walk again on the next load.
-    if (before) joinedCache.set(userId, { at: Date.now(), ttl: PARTIAL_TTL, value: before });
-    return before ?? null;
-  }
-  const value = { groups: joined, complete: dir.complete && !failed };
+  // Groups no longer in the directory are forgotten.
+  const inDir = new Set(dir.groups.map(g => g.id));
+  for (const id of mine.keys()) if (!inDir.has(id)) mine.delete(id);
+  const anyKnown = dir.groups.some(g => mine!.has(g.id));
+  if (batches.length && !anyKnown) return null;
+  // Joined: what the latest check of each group said, this walk's or an earlier one's.
+  const value = {
+    groups: dir.groups.filter(g => mine!.get(g.id)?.member),
+    // Complete only when this walk checked everything: a group checked only earlier may have changed since.
+    complete: dir.complete && !failed,
+  };
   if (joinedCache.size >= JOINED_MAX && !joinedCache.has(userId)) joinedCache.delete(joinedCache.keys().next().value as string);
   joinedCache.set(userId, { at: Date.now(), ttl: value.complete ? JOINED_TTL : PARTIAL_TTL, value });
   return value;
 }
 /** Forget cached memberships (after joining or leaving a group, and in tests). */
-export function forgetJoinedGroups(userId?: string) { if (userId) { joinedCache.delete(userId); walking.delete(userId); } else { joinedCache.clear(); walking.clear(); directory = null; } }
+export function forgetJoinedGroups(userId?: string) { if (userId) { joinedCache.delete(userId); walking.delete(userId); known.delete(userId); } else { joinedCache.clear(); walking.clear(); known.clear(); directory = null; } }
 
 /** The latest posts across every group Fedizen knows (Bonfire's "All known groups" feed). */
 export async function latestInGroups(): Promise<GroupPost[] | null> {
