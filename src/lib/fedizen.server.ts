@@ -374,7 +374,12 @@ export function beginConnectionChange(userId: string, reserveNewOwner = false): 
   };
 }
 export async function tokenFor(userId: string) {
-  if (changingConnections.has(userId) || !hasOwnerGrantCapacity(ownerGrantKeys, userId)) return null;
+  if (changingConnections.has(userId)) return null;
+  // Capacity is not the same as "disconnected"; surface a server error rather
+  // than misreporting a valid grant as absent. Existing owners stay admitted.
+  if (!hasOwnerGrantCapacity(ownerGrantKeys, userId)) {
+    throw new Error('Fedizen owner grant admission capacity exceeded.');
+  }
   const hit = connections.get(userId);
   if (hit && hit.until > Date.now()) {
     const cached = await hit.value;
@@ -506,6 +511,10 @@ export async function disconnect(userId: string): Promise<{ revoked: boolean }> 
     if (conn?.access_token) retireAccountGrant(await accountKey(conn.access_token));
     return { revoked };
   } finally {
+    // Keep the retirement tombstone (separate bounded table), but release
+    // this owner's active-ledger slot: disconnect and any failed deletion
+    // must not permanently consume admission capacity.
+    ownerGrantKeys.delete(userId);
     // Never restore an old locally retired hash on a transient DB failure.
     // Only a newly authorized OAuth connection may activate it again.
     endChange();
