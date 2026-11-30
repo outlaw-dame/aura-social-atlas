@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from 'bun:test';
-import { appendOlder, CHECK_MAX, CHECK_MIN, clearHomeCache, newerThan, nextCheckDelay, readHomeCache, writeHomeCache } from '../src/lib/home-timeline';
+import { appendOlder, CHECK_MAX, CHECK_MIN, clearHomeCache, livePageOverlaps, newerThan, nextCheckDelay, readHomeCache, writeHomeCache } from '../src/lib/home-timeline';
 
 const p = (id: string, mins: number) => ({ id, date: new Date(Date.UTC(2026, 10, 16, 10, mins)).toISOString() });
 
@@ -15,6 +15,14 @@ describe('keeping Home fresh', () => {
   test('no overlap at all means posts in between weren’t loaded', () => {
     expect(newerThan([p('a', 10)], [p('z', 90), p('y', 80)])).toEqual({ fresh: [p('z', 90), p('y', 80)], gap: true });
   });
+  test('old Home cursor is reusable only after a live overlapping first page', () => {
+    expect(livePageOverlaps([p('old', 10), p('shared', 20)], [p('new', 50), p('shared', 20)])).toBe(true);
+    expect(livePageOverlaps([p('old', 10)], [p('new', 50)])).toBe(false);
+    expect(livePageOverlaps([p('old', 10)], [])).toBe(false);
+    expect(livePageOverlaps([], [])).toBe(true);
+    expect(livePageOverlaps([], [p('new', 50)])).toBe(false);
+  });
+
   test('older pages append without repeats', () => {
     expect(appendOlder([p('c', 30), p('b', 20)], [p('b', 20), p('a', 10)]).map(x => x.id)).toEqual(['c', 'b', 'a']);
   });

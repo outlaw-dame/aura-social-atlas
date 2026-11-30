@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import {
-  cacheAgeValid, cacheableFeedSnapshot, clearDeviceFeedCache, deviceCacheEpoch,
+  cacheAgeValid, cacheableFeedSnapshot, clearDeviceFeedCache, deviceCacheEpoch, matchesDurableFence, passesDurableFence,
   DEVICE_FEED_MAX_AGE_MS, DEVICE_FEED_FRESH_MS, DEVICE_POST_LIMIT,
   readDeviceFeed, readIndexedPost, writeDeviceFeed,
 } from '../src/lib/device-feed-cache';
@@ -22,6 +22,7 @@ describe('indexed device feed admission', () => {
   test('no error, partial recommendations or restored copy is saved as authoritative', () => {
     const good = { posts: [{ id: 'p', paragraphs: ['hello'] }], missing: [] };
     expect(cacheableFeedSnapshot('foryou', good)).toBe(true);
+    expect(cacheableFeedSnapshot('foryou', { posts: good.posts })).toBe(false);
     expect(cacheableFeedSnapshot('foryou', { ...good, missing: ['groups'] })).toBe(false);
     expect(cacheableFeedSnapshot('foryou', { ...good, error: 'rate-limited' })).toBe(false);
     expect(cacheableFeedSnapshot('foryou', { ...good, kept: true })).toBe(false);
@@ -30,6 +31,42 @@ describe('indexed device feed admission', () => {
     expect(cacheableFeedSnapshot('local', { posts: [{ id: 'x', paragraphs: 'untrusted data' }] })).toBe(false);
     expect(cacheableFeedSnapshot('local', { posts: [{ id: 42, paragraphs: ['content'] }] })).toBe(false);
     expect(cacheableFeedSnapshot('local', { posts: [{ id: 'x', paragraphs: [null] }] })).toBe(false);
+  });
+
+  test('Home only stores complete, owner-linked snapshots, never a fallback or disconnected state', () => {
+    const good = {
+      connected: true, accountHandle: '@reader@fedizen.net', notices: [],
+      posts: [{ id: 'status1', paragraphs: ['hello'] }],
+    };
+    expect(cacheableFeedSnapshot('home', good)).toBe(true);
+    expect(cacheableFeedSnapshot('home', { ...good, connected: false })).toBe(false);
+    expect(cacheableFeedSnapshot('home', { ...good, accountHandle: null })).toBe(false);
+    expect(cacheableFeedSnapshot('home', { ...good, notices: null })).toBe(false);
+    expect(cacheableFeedSnapshot('home', { ...good, savedAt: 1000 })).toBe(false);
+    expect(cacheableFeedSnapshot('home', { ...good, error: 'unavailable' })).toBe(false);
+  });
+
+  test('durable cross-tab tombstones reject all reads/writes predating a clear', () => {
+    expect(passesDurableFence(1_000, 0)).toBe(true);
+    expect(passesDurableFence(1_000, 999)).toBe(true);
+    expect(passesDurableFence(1_000, 1_000)).toBe(false);
+    expect(passesDurableFence(999, 1_000)).toBe(false);
+    expect(passesDurableFence(NaN, 999)).toBe(false);
+    expect(passesDurableFence(1_000, Infinity)).toBe(false);
+  });
+
+  test('new timestamps cannot resurrect a pre-disconnect cache witness', () => {
+    // A second tab has cleared the owner. Even a stale tab's recently edited
+    // query data has the old generation and MUST fail admission.
+    const priorFence = 1799999999000;
+    const afterClearFence = 1800000000000;
+    const updatedAfterClear = 1800000000100;
+    expect(passesDurableFence(updatedAfterClear, afterClearFence)).toBe(true);
+    expect(matchesDurableFence(priorFence, afterClearFence)).toBe(false);
+    expect(matchesDurableFence(afterClearFence, afterClearFence)).toBe(true);
+    expect(matchesDurableFence(null, afterClearFence)).toBe(false);
+    expect(matchesDurableFence(NaN, afterClearFence)).toBe(false);
+    expect(matchesDurableFence(-1, -1)).toBe(false);
   });
 
   test('oversized, cyclic and non-feed payloads do not enter storage', () => {

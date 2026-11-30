@@ -1,0 +1,118 @@
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
+import { useServerFn } from '@tanstack/react-start';
+import { getFedizenStatus } from '@/lib/fedizen.functions';
+import {
+  deviceCacheEpoch, readDeviceCacheFence, readDeviceFeed, subscribeDeviceCacheEpoch, type DeviceFeed,
+} from '@/lib/device-feed-cache';
+import { clearHomeCache } from '@/lib/home-timeline';
+import { discardKeptFeed } from '@/lib/kept-feeds';
+
+/** Authenticated Atlas server status, never a browser-provided identity. */
+// The server function is a GET with no arguments. A local structural type keeps
+// the hook independent of framework transport's generated callback overloads.
+type VerifiedStatus = {
+  connected: boolean; handle: string | null; canWrite?: boolean; nativeReadEnabled?: boolean;
+};
+
+type Done = { uid: string; epoch: number; status: VerifiedStatus | null; restored: boolean; fenceVersion: number | null };
+/**
+ * One small authenticated, server-side grant-state check before any persisted
+ * private feed is hydrated. Concurrent feed mounts coalesce the status request
+ * through the SAME TanStack key, even across Home, Local and For You.
+ *
+ * A clear invalidates the epoch synchronously, hiding prior data before the
+ * effect re-reads current identity. A persisted post is never an authorization
+ * decision; the server still owns actual Fedizen requests and moderation.
+ */
+export function useDeviceFeedReady(uid: string | undefined, feed: DeviceFeed): {
+  ready: boolean; ownerHandle: string | null; status: VerifiedStatus | null; restored: boolean; fenceVersion: number | null;
+} {
+  const qc = useQueryClient();
+  const statusFn = useServerFn(getFedizenStatus);
+  const statusRef = useRef(statusFn);
+  statusRef.current = statusFn;
+  const subscribe = useCallback((onChange: () => void) => subscribeDeviceCacheEpoch(uid ?? '', onChange), [uid]);
+  const current = useCallback(() => uid ? deviceCacheEpoch(uid) : 0, [uid]);
+  const epoch = useSyncExternalStore(subscribe, current, () => 0);
+  const [done, setDone] = useState<Done | null>(null);
+  useEffect(() => {
+    if (!uid) return;
+    let active = true;
+    // Unbound localStorage feed snapshots cannot be safely used after a grant
+    // replacement. The database migration uses only handle-bound records.
+    if (feed === 'home') clearHomeCache(uid);
+    else discardKeptFeed(uid, feed);
+    const key = [feed === 'home' ? 'fedizen-home' : feed === 'foryou' ? 'fedizen-foryou' : 'fedizen-local', uid];
+    void qc.fetchQuery({
+      queryKey: ['fedizen-status', uid],
+      queryFn: () => statusRef.current(),
+      // Always check server grant state on a new hydrate, not a cached identity
+      // from an earlier OAuth connection. Concurrent fetches still join.
+      staleTime: 0,
+      retry: false,
+    }).then(async identity => {
+      const status = identity as VerifiedStatus;
+      const handle = status.connected && typeof status.handle === 'string' && status.handle
+        ? status.handle : null;
+      const previousOwner = qc.getQueryData<string | null>(['fedizen-cache-owner', uid]);
+      if (previousOwner === undefined || previousOwner !== handle) {
+        // The first verified identity is not enough to trust an unscoped
+        // in-memory query, and the Fedizen account can change under the same
+        // Atlas uid. Cancel every stale owner response before hydration.
+        // Never let an old
+        // in-flight query settle after the new identity was verified.
+        const mine = { predicate: (q: { queryKey: readonly unknown[] }) => q.queryKey.includes(uid) &&
+          q.queryKey[0] !== 'fedizen-status' };
+        await qc.cancelQueries(mine);
+        qc.removeQueries(mine);
+      }
+      if (!active || epoch !== deviceCacheEpoch(uid)) return;
+      // The last verified handle is account-scoped React Query state; no
+      // unbounded process-level map can retain it after sign-out.
+      qc.setQueryData(['fedizen-cache-owner', uid], handle);
+      // Each writer carries the durable fence generation observed during this
+      // authenticated hydration. A different tab can rotate it at any time.
+      const fenceVersion = handle ? await readDeviceCacheFence(uid) : null;
+      if (!active || epoch !== deviceCacheEpoch(uid)) return;
+      qc.setQueryData(['atlas-device-fence', uid], fenceVersion);
+      const snapshot = handle && fenceVersion !== null
+        ? await readDeviceFeed<{ posts: unknown[]; error?: unknown }>(uid, feed, handle) : null;
+      if (!active || epoch !== deviceCacheEpoch(uid)) return;
+      if (snapshot) {
+        const prior = qc.getQueryState(key);
+        if (!prior?.dataUpdatedAt || prior.dataUpdatedAt < snapshot.savedAt) {
+          // Keep the original query timestamp. Do not mark a warm Home as
+          // "Fedizen unavailable": savedAt is added only if a later live read
+          // actually fails (savedHome in useFedizen).
+          const data = feed === 'home'
+            ? { ...snapshot.data, canWrite: !!status.canWrite,
+                nativeReadEnabled: !!status.nativeReadEnabled }
+            : snapshot.data;
+          qc.setQueryData(key, data, { updatedAt: snapshot.savedAt });
+        }
+      }
+      setDone({ uid, epoch, status, restored: !!snapshot, fenceVersion });
+    }).catch(async () => {
+      if (!active || epoch !== deviceCacheEpoch(uid)) return;
+      // A failed status lookup cannot authorize ANY old in-memory snapshot.
+      // Cancel all owner queries, not just the active feed. The authenticated
+      // server read remains available, but nothing previously cached can show.
+      const mine = { predicate: (q: { queryKey: readonly unknown[] }) => q.queryKey.includes(uid) &&
+        q.queryKey[0] !== 'fedizen-status' };
+      await qc.cancelQueries(mine);
+      qc.removeQueries(mine);
+      if (active && epoch === deviceCacheEpoch(uid)) setDone({ uid, epoch, status: null, restored: false, fenceVersion: null });
+    });
+    return () => { active = false; };
+  }, [uid, feed, epoch, qc]);
+  const ready = !!uid && done?.uid === uid && done?.epoch === epoch;
+  const status = ready ? done?.status ?? null : null;
+  return {
+    ready,
+    ownerHandle: status?.connected ? status.handle : null,
+    status,
+    restored: ready && !!done?.restored,
+    fenceVersion: ready ? done?.fenceVersion ?? null : null,
+  };
+}

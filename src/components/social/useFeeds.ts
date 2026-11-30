@@ -1,9 +1,9 @@
-import { discardKeptFeed, type KeptFeed } from '@/lib/kept-feeds';
-import { DEVICE_FEED_FRESH_MS, deviceCacheEpoch, readDeviceFeed, writeDeviceFeed } from '@/lib/device-feed-cache';
-import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
-import { useQueries, useQuery, useQueryClient, type InfiniteData } from '@tanstack/react-query';
+import type { KeptFeed } from '@/lib/kept-feeds';
+import { DEVICE_FEED_FRESH_MS, deviceCacheEpoch, writeDeviceFeed } from '@/lib/device-feed-cache';
+import { useEffect, useRef, useSyncExternalStore } from 'react';
+import { useQueries, useQuery, type InfiniteData } from '@tanstack/react-query';
 import { useServerFn } from '@tanstack/react-start';
-import { getCircleFeed, getFedizenLocal, getFedizenStatus, getFedizenTagFeed, getFollowedTags, getForYou, type FedizenHome, type ForYouCursors } from '@/lib/fedizen.functions';
+import { getCircleFeed, getFedizenLocal, getFedizenTagFeed, getFollowedTags, getForYou, type FedizenHome, type ForYouCursors } from '@/lib/fedizen.functions';
 import { useOlderPages } from './useOlderPages';
 import type { NativeBonfireSnapshot } from '@/lib/bonfire-private.functions';
 import { mergeNativeBonfirePages, selectBonfireHome } from '@/lib/bonfire-native-presentation';
@@ -12,48 +12,7 @@ import type { FedizenPost } from '@/lib/fedizen-feed';
 import { followedTagsIn } from '@/lib/hashtags';
 import { BASE_FEEDS, circleFeed, hasNew, markFeedSeen, newestOf, useFeedsSeen, usePinnedCircles, type FeedKind, type ForYouReason } from '@/lib/feed-types';
 import { useAtlasAuth } from './AuthState';
-
-/**
- * IndexedDB hydration finishes BEFORE this query can contact Fedizen.
- * Preserve the original server read time when seeding TanStack Query: a cache
- * that is already old must still revalidate. The in-memory answer wins if newer.
- * This only reads exact owner keys; a switch/unmount cannot hydrate the next user.
- */
-function useDeviceFeedReady(id: string | undefined, feed: KeptFeed):
-  { ready: boolean; ownerHandle: string | null } {
-  const qc = useQueryClient();
-  const statusFn = useServerFn(getFedizenStatus);
-  const statusRef = useRef(statusFn);
-  statusRef.current = statusFn;
-  const [done, setDone] = useState<{ id: string; ownerHandle: string | null } | null>(null);
-  useEffect(() => {
-    if (!id) return;
-    let active = true;
-    const key = [feed === 'foryou' ? 'fedizen-foryou' : 'fedizen-local', id];
-    // Existing localStorage blobs are unbound to the Fedizen identity and must
-    // NOT be hydrated after a reconnect. Drop them on the first indexed read.
-    discardKeptFeed(id, feed);
-    void qc.fetchQuery({
-      queryKey: ['fedizen-cache-identity', id],
-      queryFn: () => statusRef.current(),
-      staleTime: 10_000,
-    }).then(async identity => {
-      const handle = identity.connected && identity.handle ? identity.handle : null;
-      const snapshot = handle
-        ? await readDeviceFeed<{ posts: unknown[]; error?: unknown }>(id, feed, handle) : null;
-      if (!active) return;
-      if (snapshot) {
-        const current = qc.getQueryState(key);
-        if (!current?.dataUpdatedAt || current.dataUpdatedAt < snapshot.savedAt) {
-          qc.setQueryData(key, snapshot.data, { updatedAt: snapshot.savedAt });
-        }
-      }
-      setDone({ id, ownerHandle: handle });
-    }).catch(() => { if (active) setDone({ id, ownerHandle: null }); });
-    return () => { active = false; };
-  }, [id, feed, qc]);
-  return { ready: !!id && done?.id === id, ownerHandle: done && done.id === id ? done.ownerHandle : null };
-}
+import { useDeviceFeedReady } from './useDeviceFeedCache';
 
 /** For You, read through the person's Fedizen connection. */
 export function useForYou(enabled: boolean) {
@@ -61,9 +20,14 @@ export function useForYou(enabled: boolean) {
   const read = useServerFn(getForYou);
   const id = user?.id;
   const device = useDeviceFeedReady(id, 'foryou');
+  const lastServerResult = useRef<unknown>(null);
   const q = useQuery({
     queryKey: ['fedizen-foryou', id],
-    queryFn: () => { if (!id) throw new Error('Atlas user is not signed in.'); return read({ data: { expectedAtlasUserId: id } }); },
+    queryFn: async () => { if (!id) throw new Error('Atlas user is not signed in.');
+      const response = await read({ data: { expectedAtlasUserId: id } });
+      lastServerResult.current = response;
+      return response;
+    },
     enabled: !!id && enabled && device.ready,
     staleTime: q => (q.state.data?.error ? 0 : DEVICE_FEED_FRESH_MS),
     // A restored first page cannot fetch its older cursor while marked kept. Revalidate at expiry
@@ -71,22 +35,30 @@ export function useForYou(enabled: boolean) {
     refetchInterval: q => (q.state.data as { kept?: boolean } | undefined)?.kept
       ? Math.max(1_000, q.state.dataUpdatedAt + DEVICE_FEED_FRESH_MS - Date.now()) : false,
   });
-  useKeep(id, 'foryou', device.ownerHandle, q.data, q.dataUpdatedAt);
-  return q;
+  useKeep(id, 'foryou', device.ownerHandle, device.fenceVersion, q.data, q.dataUpdatedAt,
+    lastServerResult.current);
+  // A disabled TanStack query can still expose its PREVIOUS cached data.
+  // Never render it while the new Fedizen identity is unresolved. A failed
+  // status lookup permits only this mount's fresh server-authorized answer.
+  const visible = device.ready &&
+    (!!device.ownerHandle || (!!q.data && q.data === lastServerResult.current));
+  return visible ? q : { ...q, data: undefined, isLoading: !!id };
 }
 
 /** Keeps a feed's first page on this device once it came back whole (not a copy read back, not an error). */
 function useKeep(id: string | undefined, feed: KeptFeed, ownerHandle: string | null,
-  data: { error?: unknown; kept?: true; posts?: unknown[] } | undefined, updatedAt: number) {
+  fenceVersion: number | null, data: { error?: unknown; kept?: true; posts?: unknown[] } | undefined,
+  updatedAt: number, lastServerResult: unknown) {
   useEffect(() => {
-    if (!id || !ownerHandle || !data || data.error || data.kept || !data.posts?.length || !updatedAt) return;
+    if (!id || !ownerHandle || fenceVersion === null || !data || data !== lastServerResult ||
+      data.error || data.kept || !data.posts?.length || !updatedAt) return;
     const complete = { ...data, posts: data.posts };
     const generation = deviceCacheEpoch(id);
     const t = setTimeout(() => {
-      void writeDeviceFeed(id, feed, ownerHandle, complete, updatedAt, generation);
+      void writeDeviceFeed(id, feed, ownerHandle, complete, updatedAt, generation, fenceVersion);
     }, 800);
     return () => clearTimeout(t);
-  }, [id, feed, ownerHandle, data, updatedAt]);
+  }, [id, feed, ownerHandle, fenceVersion, data, updatedAt, lastServerResult]);
 }
 
 /** The hashtags the person follows (lowercase), as a set for marking posts. Empty when signed out or not connected. */
@@ -265,15 +237,24 @@ export function useLocalFeed() {
   const read = useServerFn(getFedizenLocal);
   const id = user?.id;
   const device = useDeviceFeedReady(id, 'local');
+  const lastServerResult = useRef<unknown>(null);
   const q = useQuery({
     queryKey: ['fedizen-local', id],
-    queryFn: () => read({ data: { expectedAtlasUserId: id! } }),
+    queryFn: async () => {
+      const response = await read({ data: { expectedAtlasUserId: id! } });
+      lastServerResult.current = response;
+      return response;
+    },
     enabled: !!id && device.ready, staleTime: q => (q.state.data?.error ? 0 : DEVICE_FEED_FRESH_MS),
     refetchInterval: q => (q.state.data as { kept?: boolean } | undefined)?.kept
       ? Math.max(1_000, q.state.dataUpdatedAt + DEVICE_FEED_FRESH_MS - Date.now()) : false,
   });
-  useKeep(id, 'local', device.ownerHandle, q.data, q.dataUpdatedAt);
-  const older = useOlderPages(['fedizen-local', id], q.data?.posts ?? EMPTY, q.data?.next, (max: string) => read({ data: { expectedAtlasUserId: id!, max } }), !!id && !!q.data && !q.data.error && !(q.data as { kept?: true }).kept);
-  return { q, older, connected: !!id && !!q.data && !q.data.error };
+  useKeep(id, 'local', device.ownerHandle, device.fenceVersion, q.data, q.dataUpdatedAt,
+    lastServerResult.current);
+  const visible = device.ready &&
+    (!!device.ownerHandle || (!!q.data && q.data === lastServerResult.current));
+  const safe = visible ? q : { ...q, data: undefined, isLoading: !!id };
+  const older = useOlderPages(['fedizen-local', id], safe.data?.posts ?? EMPTY, safe.data?.next, (max: string) => read({ data: { expectedAtlasUserId: id!, max } }), !!id && !!safe.data && !safe.data.error && !(safe.data as { kept?: true }).kept);
+  return { q: safe, older, connected: !!id && !!safe.data && !safe.data.error };
 }
 const EMPTY: FedizenPost[] = [];

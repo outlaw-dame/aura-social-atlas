@@ -46,7 +46,9 @@ describe('For You and Local kept on this device', () => {
   test('older pages wait for the fresh read, not the copy', () => {
     const src = readFileSync('src/components/social/useFeeds.ts', 'utf8');
     expect(src).toMatch(/!d\.error && !\(d as \{ kept\?: true \}\)\.kept\);/);
-    expect(src).toMatch(/!q\.data\.error && !\(q\.data as \{ kept\?: true \}\)\.kept\);/);
+    // Local now uses only the identity-verified result, never a stale in-memory
+    // copy left from a previous Fedizen account.
+    expect(src).toContain('!!id && !!safe.data && !safe.data.error && !(safe.data as { kept?: true }).kept');
   });
 });
 

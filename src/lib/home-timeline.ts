@@ -40,6 +40,14 @@ export function appendOlder<T extends P>(current: T[], page: T[]): T[] {
 
 /** How long to wait before the next check: 30 s while new posts keep coming or the reader is active, then longer each
  *  quiet check, up to 5 minutes. */
+/** Only a newer authoritative first page that overlaps a cached Home can
+ * safely replace its pagination cursor without a full first-page refresh. */
+export function livePageOverlaps<T extends P>(shown: readonly T[], latest: readonly T[]): boolean {
+  if (!shown.length && !latest.length) return true;
+  const current = new Set(shown.map(p => p.id));
+  return latest.some(p => current.has(p.id));
+}
+
 export const CHECK_MIN = 30_000, CHECK_MAX = 300_000;
 export function nextCheckDelay(previous: number, foundNew: boolean, active: boolean): number {
   if (foundNew || active) return CHECK_MIN;
