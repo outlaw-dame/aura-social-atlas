@@ -40,6 +40,37 @@ async function hydratedHome(
 }
 
 /**
+ * Native GraphQL and its REST hydration must be one owner-authorized batch,
+ * not a series of private requests whose response outlives a grant revoked
+ * by another Railway process. This helper is server-only and invoked only
+ * after requireSupabaseAuth and assertFedizenSessionIntent.
+ *
+ * tokenFor is a bounded process-local convenience, NOT the durable witness.
+ * With the verified Phase 10 flag, authorizedOwnerReadBatch checks the
+ * canonical owner row before the first native Me query and again after
+ * every awaited GraphQL/REST/enrichment step and local moderation epoch.
+ */
+type NativeAuthorizedBatch<T> =
+  | { kind: 'ok'; value: T }
+  | { kind: 'disconnected' }
+  | { kind: 'unavailable' };
+
+async function nativeAuthorizedOwnerBatch<T>(
+  ownerId: string,
+  read: () => Promise<T>,
+): Promise<NativeAuthorizedBatch<T>> {
+  const [{ tokenFor }, { authorizedOwnerReadBatch }] = await Promise.all([
+    import('./fedizen.server'), import('./durable-owner-grant.server'),
+  ]);
+  const grant = await tokenFor(ownerId);
+  if (!grant) return { kind: 'disconnected' };
+  const checked = await authorizedOwnerReadBatch(ownerId, grant.access_token, read);
+  return checked.authorized
+    ? { kind: 'ok', value: checked.value }
+    : { kind: 'unavailable' };
+}
+
+/**
  * Operator gated until a real, consented OAuth test proves that Fedizen's
  * delegated API bearer is accepted by GraphQL and resolves the correct user.
  * This must not silently replace the currently working REST Home experience.
@@ -69,6 +100,8 @@ export const getNativeBonfireSnapshot = createServerFn({ method: 'GET' })
     }
 
     try {
+      const batch = await nativeAuthorizedOwnerBatch(context.userId,
+        async (): Promise<NativeBonfireSnapshot> => {
       const [{ verifiedNativeBonfireConnection }, native] = await Promise.all([
         import('./bonfire-verified-connection.server'),
         import('./bonfire-private.server'),
@@ -95,6 +128,8 @@ export const getNativeBonfireSnapshot = createServerFn({ method: 'GET' })
         notificationEndCursor: normalizedNotifications.pageInfo.endCursor ?? null,
         notificationHasNextPage: normalizedNotifications.pageInfo.hasNextPage,
       };
+        });
+      return batch.kind === 'ok' ? batch.value : { ...base, status: batch.kind === 'disconnected' ? 'disconnected' : 'unavailable' };
     } catch {
       // No raw GraphQL, token, or private account data in errors/logs.
       return { ...base, status: 'unavailable' };
@@ -128,6 +163,8 @@ export const getNativeBonfireHomeContinuation = createServerFn({ method: 'GET' }
       return { ...base, status: 'disabled' };
     }
     try {
+      const batch = await nativeAuthorizedOwnerBatch(context.userId,
+        async (): Promise<NativeBonfireSnapshot> => {
       const [{ verifiedNativeBonfireConnection }, native] = await Promise.all([
         import('./bonfire-verified-connection.server'),
         import('./bonfire-private.server'),
@@ -155,6 +192,8 @@ export const getNativeBonfireHomeContinuation = createServerFn({ method: 'GET' }
         homeEndCursor: home.pageInfo.endCursor ?? null,
         homeHasNextPage: home.pageInfo.hasNextPage,
       };
+        });
+      return batch.kind === 'ok' ? batch.value : { ...base, status: batch.kind === 'disconnected' ? 'disconnected' : 'unavailable' };
     } catch {
       return { ...base, status: 'unavailable' };
     }
@@ -174,6 +213,8 @@ export const getNativeHomeDetails = createServerFn({ method: 'POST' })
     assertFedizenSessionIntent(data.expectedAtlasUserId, context.userId);
     if (!nativeBonfireReadEnabled(process.env['ATLAS_BONFIRE_NATIVE_GRAPHQL_READS'])) return { status: 'disabled', posts: {} };
     try {
+      const batch = await nativeAuthorizedOwnerBatch(context.userId,
+        async (): Promise<{ status: NativeBonfireSnapshot['status']; posts: Record<string, FedizenPost> }> => {
       const [{ verifiedNativeBonfireConnection }, native, { fedizenGet }, { fromStatuses }, { withArticleAuthors }] = await Promise.all([
         import('./bonfire-verified-connection.server'), import('./bonfire-private.server'), import('./fedizen.server'),
         import('./fedizen-feed'), import('./feed-enrich.server'),
@@ -187,6 +228,8 @@ export const getNativeHomeDetails = createServerFn({ method: 'POST' })
       const ids = [...found.keys()];
       const enriched = await withArticleAuthors(ids.map(id => found.get(id)!), 2000, connection.accessToken);
       return { status: 'available', posts: Object.fromEntries(ids.map((id, i) => [id, enriched[i]])) };
+        });
+      return batch.kind === 'ok' ? batch.value : { status: batch.kind === 'disconnected' ? 'disconnected' : 'unavailable', posts: {} };
     } catch {
       return { status: 'unavailable', posts: {} };
     }
@@ -203,6 +246,8 @@ export const getNativeBonfireHomeLatest = createServerFn({ method: 'GET' })
     assertFedizenSessionIntent(data.expectedAtlasUserId, context.userId);
     if (!nativeBonfireReadEnabled(process.env['ATLAS_BONFIRE_NATIVE_GRAPHQL_READS'])) return { status: 'disabled', posts: [] };
     try {
+      const batch = await nativeAuthorizedOwnerBatch(context.userId,
+        async (): Promise<{ status: NativeBonfireSnapshot['status']; posts: FedizenPost[] }> => {
       const [{ verifiedNativeBonfireConnection }, native] = await Promise.all([
         import('./bonfire-verified-connection.server'), import('./bonfire-private.server'),
       ]);
@@ -214,6 +259,8 @@ export const getNativeBonfireHomeLatest = createServerFn({ method: 'GET' })
         return { status: 'identity-unverified', posts: [] };
       }
       return { status: 'available', posts: native.nativeLatestPreview(home) };
+        });
+      return batch.kind === 'ok' ? batch.value : { status: batch.kind === 'disconnected' ? 'disconnected' : 'unavailable', posts: [] };
     } catch {
       return { status: 'unavailable', posts: [] };
     }
