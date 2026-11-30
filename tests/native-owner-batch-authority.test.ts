@@ -106,7 +106,8 @@ describe('native Bonfire owner-grant authorization, server-only', () => {
     const fn = readFileSync('src/lib/bonfire-private.functions.ts', 'utf8');
     const server = readFileSync('src/lib/bonfire-native-owner-authority.server.ts', 'utf8');
     expect(fn).toContain("await import('./bonfire-native-owner-authority.server')");
-    expect(server).toContain('authorizedOwnerReadBatch(ownerId, grant.access_token, read)');
+    expect(server).toContain('authorizedBatch: authorizedOwnerReadBatch');
+    expect(server).toContain('deps.authorizedBatch(ownerId, grant.access_token, read)');
     expect(server).toContain("if (!grant?.access_token) return { kind: 'disconnected' }");
     for (const [endpoint, next] of [
       ['getNativeBonfireSnapshot', 'getNativeBonfireHomeContinuation'],
