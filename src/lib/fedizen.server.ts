@@ -5,7 +5,7 @@ import { BREAKER, mayAskFedizen, noteFedizenAnswered, noteFedizenTimeout, noteFe
 import { noteFedizenFetch as noteFetch } from './fedizen-request-stages.server';
 import { FEDIZEN_USER_AGENT, transportDetail, type FedizenTransportFailure } from './fedizen-http';
 import { FEDIZEN, FEDIZEN_API_SCOPE } from './fedizen-feed';
-import { accountKey, accountReadEpoch, isCurrentReadEpoch, isUsableAccountGrant, retireAccountGrant, validateAccountGrant, activateAccountGrantAfterConnect, cachedStatus, forgetAccountReads, holdForLimit, keepStatus, noteRateLimited, waitLeft } from './fedizen-rate-limit';
+import { accountKey, accountReadEpoch, isCurrentReadEpoch, isUsableAccountGrant, retireAccountGrant, validateAccountGrant, activateAccountGrantAfterConnect, grantSha256, cachedStatus, forgetAccountReads, holdForLimit, keepStatus, noteRateLimited, waitLeft } from './fedizen-rate-limit';
 import { forgetModeration } from './moderation-cache.server';
 import { z } from 'zod';
 
@@ -482,14 +482,18 @@ export async function disconnect(userId: string): Promise<{ revoked: boolean }> 
     if (conn?.access_token) retireAccountGrant(await accountKey(conn.access_token));
     let revoked = false;
     if (conn?.access_token) revoked = await revokeFedizenToken(conn.access_token, await issuingApps(db, userId));
-    // Conditional delete prevents a delayed disconnect from erasing a newer
-    // grant committed by a different replica. Return rows to distinguish
-    // deletion of our exact old grant from a silent zero-row conflict.
+    // One atomic SQL operation compares the existing row to a SHA-256
+    // fingerprint and deletes only the exact old grant. Never place a raw
+    // OAuth bearer in a PostgREST URL filter, logs or a client-visible field.
+    // Missing migration/error must fail closed, not fall back to an unsafe
+    // unconditional owner delete.
     if (conn?.access_token) {
-      const { data, error } = await db.from('fedizen_connections').delete()
-        .eq('user_id', userId).eq('access_token', conn.access_token).select('user_id');
+      const { data, error } = await db.rpc('atlas_disconnect_fedizen_grant', {
+        p_user_id: userId,
+        p_grant_sha256: await grantSha256(conn.access_token),
+      });
       if (error) throw new Error('Could not disconnect Fedizen account.');
-      if (data?.length !== 1) throw new Error('Fedizen connection changed during disconnect.');
+      if (data !== true) throw new Error('Fedizen connection changed during disconnect.');
     }
     await forgetConnection(userId);
     if (conn?.access_token) retireAccountGrant(await accountKey(conn.access_token));
