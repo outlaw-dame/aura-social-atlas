@@ -146,6 +146,8 @@ export function useFedizen() {
   const detailScope = JSON.stringify([
     id, device.grantGeneration, device.fenceVersion, id ? deviceCacheEpoch(id) : null,
   ]);
+  const activeDetailScope = useRef(detailScope);
+  activeDetailScope.current = detailScope;
   type DetailPost = import('@/lib/fedizen-feed').FedizenPost;
   const [detailState, setDetailState] = useState<{ scope: string; posts: Record<string, DetailPost> }>({
     scope: detailScope, posts: {},
@@ -157,10 +159,16 @@ export function useFedizen() {
     queryFn: async () => {
       if (!id) throw new Error('Atlas user is not signed in.');
       const r = await nativeDetails({ data: { expectedAtlasUserId: id, statusIds: toRead } });
-      if (r.status !== 'available' && r.status !== 'unavailable') {
-        // A provider denial or feature withdrawal supersedes old hydrated
-        // details, even when the surrounding GraphQL page is still in memory.
+      if (activeDetailScope.current !== detailScope) return { scope: detailScope, posts: {} };
+      if (r.status === 'disconnected') {
+        // Lost grant: this owner's REST and native bodies are both unsafe.
         await revokeOwnerDeviceFeeds(qc, id);
+      } else if (r.status !== 'available' && r.status !== 'unavailable') {
+        // An optional GraphQL permission/feature denial does NOT establish
+        // REST revocation. Disable native presentation immediately without
+        // deleting valid REST reads or generating a reconnect/refetch storm.
+        qc.setQueryData<FedizenHome | undefined>(key, previous =>
+          reconcileNativeContinuationStatus(previous, r.status));
       }
       return { scope: detailScope, posts: r.status === 'available' ? r.posts : {} };
     },
