@@ -10,20 +10,21 @@
  * IndexedDB may be unavailable (private browsing, disabled storage, quota): the UI simply
  * fetches from Fedizen as before. Writes, trims, and per-owner deletion are transactions.
  */
-export type DeviceFeed = 'foryou' | 'local';
+export type DeviceFeed = 'home' | 'foryou' | 'local';
 export const DEVICE_FEED_MAX_AGE_MS = 6 * 60 * 60_000;
 export const DEVICE_FEED_FRESH_MS = 60_000;
 export const DEVICE_POST_MAX_AGE_MS = 6 * 60 * 60_000;
 export const DEVICE_POST_LIMIT = 180;
 const DB_NAME = 'atlas-read-cache';
-const VERSION = 1;
-const FEEDS = 'feeds', POSTS = 'posts';
-const FEED_MAX_BYTES: Record<DeviceFeed, number> = { foryou: 600_000, local: 400_000 };
+const VERSION = 2;
+const FEEDS = 'feeds', POSTS = 'posts', FENCES = 'fences';
+const FEED_MAX_BYTES: Record<DeviceFeed, number> = { home: 1_500_000, foryou: 600_000, local: 400_000 };
 const POST_MAX_BYTES = 35_000;
 const FEED_POST_LIMIT = 60;
 
 type Snapshot<T> = { uid: string; feed: DeviceFeed; ownerHandle: string; savedAt: number; data: T };
 type IndexedPost<P> = { uid: string; statusId: string; ownerHandle: string; savedAt: number; post: P };
+type DurableFence = { uid: string; clearedAt: number };
 
 // Bump synchronously when an account signs out/disconnects. Any in-flight read or
 // write from the old generation is denied, including writes waiting for IDB to open.
@@ -34,6 +35,9 @@ const epochOf = (uid: string) => epochs.get(uid) ?? 0;
 export const deviceCacheEpoch = (uid: string) => epochOf(uid);
 export const cacheAgeValid = (savedAt: number, now: number, ttl: number) =>
   Number.isFinite(savedAt) && Number.isFinite(now) && savedAt > 0 && now >= savedAt && now - savedAt <= ttl;
+/** Cross-tab authorization tombstone: a late writer must never resurrect an earlier response. */
+export const passesDurableFence = (savedAt: number, clearedAt: number) =>
+  Number.isFinite(savedAt) && Number.isFinite(clearedAt) && savedAt > clearedAt;
 
 function openDatabase(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
@@ -42,16 +46,23 @@ function openDatabase(): Promise<IDBDatabase> {
     const req = indexedDB.open(DB_NAME, VERSION);
     req.onupgradeneeded = () => {
       const db = req.result;
-      const feeds = db.createObjectStore(FEEDS, { keyPath: ['uid', 'feed'] });
-      feeds.createIndex('byUser', 'uid');
-      const posts = db.createObjectStore(POSTS, { keyPath: ['uid', 'statusId'] });
-      posts.createIndex('byUser', 'uid');
-      posts.createIndex('byUserAge', ['uid', 'savedAt']);
+      if (!db.objectStoreNames.contains(FEEDS)) {
+        const feeds = db.createObjectStore(FEEDS, { keyPath: ['uid', 'feed'] });
+        feeds.createIndex('byUser', 'uid');
+      }
+      if (!db.objectStoreNames.contains(POSTS)) {
+        const posts = db.createObjectStore(POSTS, { keyPath: ['uid', 'statusId'] });
+        posts.createIndex('byUser', 'uid');
+        posts.createIndex('byUserAge', ['uid', 'savedAt']);
+      }
+      if (!db.objectStoreNames.contains(FENCES)) db.createObjectStore(FENCES, { keyPath: 'uid' });
     };
     req.onblocked = () => { rejected = true; reject(new Error('IndexedDB upgrade blocked')); };
     req.onerror = () => { rejected = true; reject(req.error); };
     req.onsuccess = () => {
       if (rejected) { req.result.close(); return; }
+      // Old tabs must close their connections, otherwise a v1→v2 upgrade is blocked.
+      req.result.onversionchange = () => req.result.close();
       resolve(req.result);
     };
   });
@@ -84,6 +95,11 @@ export function cacheableFeedSnapshot<T extends { posts?: unknown[]; error?: unk
   })) return false;
   // For You may return a degraded but non-error page when any source was refused.
   // Never persist that incomplete result as a fresh answer.
+  if (feed === 'home') {
+    const home = data as { connected?: unknown; accountHandle?: unknown; notices?: unknown[]; savedAt?: unknown };
+    if (home.connected !== true || typeof home.accountHandle !== 'string' ||
+      !Array.isArray(home.notices) || home.savedAt !== undefined) return false;
+  }
   const missing = (data as { missing?: unknown }).missing;
   if (Array.isArray(missing) && missing.length > 0) return false;
   try { return new TextEncoder().encode(JSON.stringify(data)).byteLength <= FEED_MAX_BYTES[feed]; }
@@ -100,14 +116,19 @@ export async function readDeviceFeed<T extends FeedAnswer>(uid: string, feed: De
   try {
     await clearing.get(uid);
     const db = await openDatabase();
-    const found = await settled<Snapshot<T> | null>(db, [FEEDS], 'readonly', (tx, set) => {
-      const req = tx.objectStore(FEEDS).get([uid, feed]);
-      req.onsuccess = () => set((req.result as Snapshot<T> | undefined) ?? null);
-    }, null);
-    if (generation !== epochOf(uid) || !found || found.ownerHandle !== ownerHandle ||
-      !cacheAgeValid(found.savedAt, now, DEVICE_FEED_MAX_AGE_MS) ||
-      !cacheableFeedSnapshot(feed, found.data)) return null;
-    return { savedAt: found.savedAt, data: { ...found.data, kept: true } };
+    const found = await settled<{ value: Snapshot<T> | null; clearedAt: number }>(
+      db, [FEEDS, FENCES], 'readonly', (tx, set) => {
+        const result: { value: Snapshot<T> | null; clearedAt: number } = { value: null, clearedAt: 0 };
+        const page = tx.objectStore(FEEDS).get([uid, feed]);
+        page.onsuccess = () => { result.value = (page.result as Snapshot<T> | undefined) ?? null; set(result); };
+        const fence = tx.objectStore(FENCES).get(uid);
+        fence.onsuccess = () => { result.clearedAt = (fence.result as DurableFence | undefined)?.clearedAt ?? 0; set(result); };
+      }, { value: null, clearedAt: 0 });
+    if (generation !== epochOf(uid) || !found.value || found.value.ownerHandle !== ownerHandle ||
+      !passesDurableFence(found.value.savedAt, found.clearedAt) ||
+      !cacheAgeValid(found.value.savedAt, now, DEVICE_FEED_MAX_AGE_MS) ||
+      !cacheableFeedSnapshot(feed, found.value.data)) return null;
+    return { savedAt: found.value.savedAt, data: { ...found.value.data, kept: true } };
   } catch { return null; }
 }
 
@@ -118,13 +139,18 @@ export async function readIndexedPost<P>(uid: string, statusId: string, ownerHan
   try {
     await clearing.get(uid);
     const db = await openDatabase();
-    const found = await settled<IndexedPost<P> | null>(db, [POSTS], 'readonly', (tx, set) => {
-      const req = tx.objectStore(POSTS).get([uid, statusId]);
-      req.onsuccess = () => set((req.result as IndexedPost<P> | undefined) ?? null);
-    }, null);
-    return generation === epochOf(uid) && found && found.ownerHandle === ownerHandle &&
-      cacheAgeValid(found.savedAt, now, DEVICE_POST_MAX_AGE_MS)
-      ? found.post : null;
+    const found = await settled<{ value: IndexedPost<P> | null; clearedAt: number }>(
+      db, [POSTS, FENCES], 'readonly', (tx, set) => {
+        const result: { value: IndexedPost<P> | null; clearedAt: number } = { value: null, clearedAt: 0 };
+        const req = tx.objectStore(POSTS).get([uid, statusId]);
+        req.onsuccess = () => { result.value = (req.result as IndexedPost<P> | undefined) ?? null; set(result); };
+        const fence = tx.objectStore(FENCES).get(uid);
+        fence.onsuccess = () => { result.clearedAt = (fence.result as DurableFence | undefined)?.clearedAt ?? 0; set(result); };
+      }, { value: null, clearedAt: 0 });
+    return generation === epochOf(uid) && found.value && found.value.ownerHandle === ownerHandle &&
+      passesDurableFence(found.value.savedAt, found.clearedAt) &&
+      cacheAgeValid(found.value.savedAt, now, DEVICE_POST_MAX_AGE_MS)
+      ? found.value.post : null;
   } catch { return null; }
 }
 
@@ -138,10 +164,15 @@ export async function writeDeviceFeed<T extends FeedAnswer>(uid: string, feed: D
     await clearing.get(uid);
     const db = await openDatabase();
     if (generation !== epochOf(uid)) { db.close(); return false; }
-    return await settled<boolean>(db, [FEEDS, POSTS], 'readwrite', (tx, set) => {
+    return await settled<boolean>(db, [FEEDS, POSTS, FENCES], 'readwrite', (tx, set) => {
       const feedStore = tx.objectStore(FEEDS), postStore = tx.objectStore(POSTS);
-      const prev = feedStore.get([uid, feed]);
-      prev.onsuccess = () => {
+      // Tombstones survive across tabs, including a suspended tab that missed BroadcastChannel.
+      const fence = tx.objectStore(FENCES).get(uid);
+      fence.onsuccess = () => {
+        const clearedAt = (fence.result as DurableFence | undefined)?.clearedAt ?? 0;
+        if (!passesDurableFence(savedAt, clearedAt) || generation !== epochOf(uid)) return;
+        const prev = feedStore.get([uid, feed]);
+        prev.onsuccess = () => {
         const existing = prev.result as Snapshot<T> | undefined;
         if (generation !== epochOf(uid) || (existing?.ownerHandle === ownerHandle && (existing.savedAt > savedAt))) return;
         feedStore.put({ uid, feed, ownerHandle, savedAt, data } satisfies Snapshot<T>);
@@ -170,7 +201,8 @@ export async function writeDeviceFeed<T extends FeedAnswer>(uid: string, feed: D
             if (row && excess > 0) { excess--; row.delete(); row.continue(); }
           };
         };
-        set(true);
+          set(true);
+        };
       };
     }, false);
   } catch { return false; }
@@ -188,7 +220,13 @@ export function clearDeviceFeedCache(uid: string): Promise<void> {
     try {
       await old;
       const db = await openDatabase();
-      await settled<void>(db, [FEEDS, POSTS], 'readwrite', tx => {
+      await settled<void>(db, [FEEDS, POSTS, FENCES], 'readwrite', tx => {
+        const fenceStore = tx.objectStore(FENCES);
+        const existing = fenceStore.get(uid);
+        existing.onsuccess = () => {
+          const previousAt = (existing.result as DurableFence | undefined)?.clearedAt ?? 0;
+          fenceStore.put({ uid, clearedAt: Math.max(previousAt + 1, Date.now()) } satisfies DurableFence);
+        };
         for (const store of [FEEDS, POSTS]) {
           const req = tx.objectStore(store).index('byUser').openCursor(IDBKeyRange.only(uid));
           req.onsuccess = () => {
