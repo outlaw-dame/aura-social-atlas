@@ -347,6 +347,8 @@ export async function connectionFor(
  */
 export async function deviceCacheConnection(userId: string): Promise<{
   connected: boolean; handle: string | null; scope: string; generation: string | null;
+  /** Server-only SHA-256 grant identity; NEVER return in a client response. */
+  grantKey: string | null;
 }> {
   // A connection can be changing while a prior grant remains in PostgreSQL.
   // This local retirement fence must take precedence over that stale row.
@@ -356,7 +358,7 @@ export async function deviceCacheConnection(userId: string): Promise<{
     .select('access_token, account_handle, scope, cache_generation')
     .eq('user_id', userId).maybeSingle();
   if (error) throw new Error('Fedizen device-cache grant authority is unavailable.');
-  if (!data) return { connected: false, handle: null, scope: '', generation: null };
+  if (!data) return { connected: false, handle: null, scope: '', generation: null, grantKey: null };
   const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
   if (typeof data.access_token !== 'string' || !data.access_token ||
       typeof data.account_handle !== 'string' || !data.account_handle ||
@@ -372,7 +374,7 @@ export async function deviceCacheConnection(userId: string): Promise<{
   // The raw OAuth bearer is used only inside this server function to compare
   // the current grant with the local retirement ledger, never in its result.
   return { connected: true, handle: data.account_handle,
-    scope: data.scope, generation: data.cache_generation };
+    scope: data.scope, generation: data.cache_generation, grantKey: key };
 }
 
 /**
