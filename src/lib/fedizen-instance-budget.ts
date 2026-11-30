@@ -96,6 +96,9 @@ export class FedizenInstanceBudget {
     if (Number.isFinite(ms) && ms > 0) this.blockedUntil = Math.max(this.blockedUntil, now + Math.min(ms, 120_000));
   }
 
+  /** A concurrent Fedizen 429 may arrive after a caller's admission wait resolved. */
+  isCoolingDown(now = Date.now()): boolean { return now < this.blockedUntil; }
+
   /** Counts only; nothing about who asked for what. */
   snapshot(now = Date.now()) {
     this.prune(now);
