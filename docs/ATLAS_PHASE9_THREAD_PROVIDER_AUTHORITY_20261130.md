@@ -51,3 +51,14 @@ query could also remain across a changed authorization epoch.
   Firefox/WebKit/iOS, process restart/multi-replica behavior, and a controlled
   canary must precede merge/deployment. A passing synthetic test alone is
   not authorization or a substitute for the provider change.
+
+### Enrichment race fence
+
+- Capture the provider bearer read generation before the root/context requests.
+  After any network enrichment and immediately before returning a post body,
+  verify that the same-process grant is still usable and that the original
+  read epoch has not changed. A locally observed disconnect or mutation
+  cannot publish a pre-change post after asynchronous author/avatar work.
+- This is intentionally NOT described as a cross-replica authorization
+  witness. A durable provider-issued revision/lease remains a release
+  dependency under issue #344.
