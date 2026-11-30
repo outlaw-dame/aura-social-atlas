@@ -29,7 +29,7 @@ describe('thread provider authorization and replay boundaries', () => {
     expect(s).toContain('view.ownerId === id');
     expect(s).toContain('view.epoch === cacheEpoch');
     expect(s).toContain('view.readerId === readerId');
-    expect(s).toContain('!!q.data?.post ? view : null');
+    expect(s).toContain('view.source === q.data && !!q.data?.post ? view : null');
     expect(s).toContain('const focus = current?.data.post');
     expect(s).not.toContain('findCachedPost(');
   });
@@ -41,6 +41,8 @@ describe('thread provider authorization and replay boundaries', () => {
     expect(s).toContain("queryKey: ['origin-replies', id, cacheEpoch, readerId");
     expect(s).toContain('!q.data?.error, staleTime: 0');
     expect(s).toContain('staleMs: undefined');
+    expect(s).toContain('source: NonNullable<typeof q.data>');
+    expect(s).toContain('source: live, data: r.shown');
   });
 
   test('direct status and context GETs both use the provider transport for each validation', () => {
