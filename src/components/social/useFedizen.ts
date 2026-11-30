@@ -26,6 +26,9 @@ export function useFedizen() {
   // A disconnected Home should purge once per owner transition, not loop when
   // the cache generation change triggers another authenticated status read.
   const purgedDisconnected = useRef<string | null>(null);
+  // Only a complete first-page server response may be persisted. Live patches
+  // to Query data must not reset the apparent age of a stale first page.
+  const fullHomeRead = useRef<FedizenHome | null>(null);
   const id = user?.id;
   const key = ['fedizen-home', id] as const;
   // Home now shares an account+Fedizen-handle-bound IndexedDB store with
@@ -37,7 +40,9 @@ export function useFedizen() {
     queryFn: async () => {
       if (!id) throw new Error('Atlas user is not signed in.');
       const r = await home({ data: { expectedAtlasUserId: id } });
-      return savedHome(r, qc.getQueryData<FedizenHome>(key), qc.getQueryState(key)?.dataUpdatedAt ?? 0);
+      const answer = savedHome(r, qc.getQueryData<FedizenHome>(key), qc.getQueryState(key)?.dataUpdatedAt ?? 0);
+      fullHomeRead.current = answer;
+      return answer;
     },
     enabled: !!id && device.ready,
     staleTime: Infinity,
@@ -57,7 +62,8 @@ export function useFedizen() {
     }
     purgedDisconnected.current = null;
     if (!device.ownerHandle || q.data.accountHandle !== device.ownerHandle ||
-      q.data.error || q.data.savedAt || !q.data.posts.length || !q.dataUpdatedAt) return;
+      q.data !== fullHomeRead.current || q.data.error || q.data.savedAt ||
+      !q.data.posts.length || !q.dataUpdatedAt) return;
     const generation = deviceCacheEpoch(id);
     const response = q.data;
     const savedAt = q.dataUpdatedAt;
