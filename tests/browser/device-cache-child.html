@@ -18,8 +18,8 @@ window.cacheChild = {
     epoch: deviceCacheEpoch(uid),
     fence: await readDeviceCacheFence(uid),
   }),
-  lateWrite: (uid, ownerHandle, epoch, oldFence) =>
-    writeDeviceFeed(uid, 'local', ownerHandle, {
+  lateWrite: (uid, ownerHandle, grantGeneration, epoch, oldFence) =>
+    writeDeviceFeed(uid, 'local', ownerHandle, grantGeneration, {
       posts: [{ id: 'old-from-other-tab', statusId: 'old-from-other-tab', paragraphs: ['stale'] }],
     }, Date.now(), epoch, oldFence),
 };
