@@ -140,11 +140,12 @@ describe('provider-authoritative Home first-page reconciliation', () => {
     expect(home).toContain('posts: [], notices: [], error,');
     const latest = server.slice(server.indexOf('export const getFedizenHomeLatest'),
       server.indexOf('/** Feed enrichment lives'));
-    expect(latest).toContain("if (n?.status === 401) return { posts: [], error: 'expired' }");
-    // A 401 from notifications is definitive even when the simultaneous
-    // Home attempt is 429/503; its error must be classified FIRST.
-    expect(latest.indexOf("if (n?.status === 401)")).toBeGreaterThan(-1);
-    expect(latest.indexOf("if (n?.status === 401)"))
+    expect(latest).toContain('const combinedError = fedizenReadError(r?.status ?? 0, n?.status ?? 0)');
+    expect(latest).toContain("combinedError === 'expired' || combinedError === 'needs-permission'");
+    // A 401/403 from either request is definitive even when the simultaneous
+    // other request is 429/503; its classification must precede transient errors.
+    expect(latest.indexOf('const combinedError')).toBeGreaterThan(-1);
+    expect(latest.indexOf('const combinedError'))
       .toBeLessThan(latest.indexOf('if (!r || r.status !== 200)'));
   });
 
