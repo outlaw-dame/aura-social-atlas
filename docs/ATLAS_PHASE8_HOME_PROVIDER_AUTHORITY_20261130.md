@@ -18,6 +18,7 @@ Mastodon's documented block/mute lists are paginated identity APIs, **not** a ve
 6. Home and Home latest use `freshProvider: true`; the live-hub Home read shares that **in-flight** key. The 3-second retained process GET cache must not act as a current moderation witness. This still consumes the existing Fedizen upstream budget; there is no added periodic block/mute endpoint poll.
 7. A concurrent notifications **401** with Home timeline **200** is treated as expired for the entire grant: the server returns zero Home posts. Home Latest also treats notifications 401 as an owner denial. Transient notifications 503 can still leave a legitimate 200 Home page visible and reconcilable.
 8. Pending Home preview data is explicitly keyed to owner ID and device cache epoch. `useSyncExternalStore` hides previews and author faces after a cross-tab clear, and live event delivery checks both the active owner and epoch.
+9. A competing automatic TanStack Home first-page focus refetch is disabled. The visible Home component's existing current-head poll is the focus authority; otherwise a refetch could update the main page *before* drift reconciliation and leave cached older/native pages behind. Manual Retry uses the same owner-wide fence rather than a bare first-page-only refetch. Inactive tab indicator readers already use `enabled:false` and never fetch Home independently.
 
 ## Performance and privacy considerations
 
