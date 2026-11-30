@@ -92,7 +92,13 @@ describe('Home when Fedizen does not answer', () => {
   test('says how old it is, and goes when Fedizen answers again', () => {
     expect(savedNote(0, 4 * 60_000)).toBe('Fedizen isn’t answering right now. This is your timeline as of 4 minutes ago; new posts will appear when it’s back.');
     expect(savedNote(0, 20_000)).toContain('as of just now');
-    expect(readFileSync('src/components/social/useHomeTimeline.ts', 'utf8')).toContain('d?.savedAt ? { ...d, savedAt: undefined } : d');
-    expect(readFileSync('src/components/social/useFedizen.ts', 'utf8')).toContain('if (q.data.error || q.data.savedAt) return;');
+    const timeline = readFileSync('src/components/social/useHomeTimeline.ts', 'utf8');
+    // A stored Home is no longer labeled fresh on any successful ping:
+    // require overlap, or replace the entire first page.
+    expect(timeline).toContain('livePageOverlaps(current, r.posts)');
+    expect(timeline).toContain('savedAt: undefined, next: r.next');
+    const home = readFileSync('src/components/social/useFedizen.ts', 'utf8');
+    expect(home).toContain('q.data.error || q.data.savedAt');
+    expect(home).toContain('q.data !== fullHomeRead.current');
   });
 });
