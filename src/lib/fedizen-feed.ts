@@ -568,8 +568,12 @@ export function allowedCallback(
  * 401 indicates the API grant must be reconnected; other failures are transient
  * or permission-specific and must not silently appear as empty results.
  */
-export function fedizenReadError(homeStatus: number, notificationStatus: number): 'expired' | 'unavailable' | undefined {
+export function fedizenReadError(homeStatus: number, notificationStatus: number): 'expired' | 'needs-permission' | 'unavailable' | undefined {
+  // A definitive denial on either concurrent endpoint dominates a transient
+  // failure on the other. 403 can reflect permission/scope withdrawal even
+  // while an unrelated endpoint returns 200.
   if (homeStatus === 401 || notificationStatus === 401) return 'expired';
+  if (homeStatus === 403 || notificationStatus === 403) return 'needs-permission';
   if (homeStatus !== 200 || notificationStatus !== 200) return 'unavailable';
   return undefined;
 }
