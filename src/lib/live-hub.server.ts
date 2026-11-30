@@ -81,8 +81,15 @@ type Hub = {
   /** Conversations open in a tab, by status id (watchConversation). */
   watched: Map<string, Watch>;
 };
-/** `sig`: what the last read found (null before one); `until`: the tabs' lease. */
-type Watch = { until: number; sig: string | null; timer: ReturnType<typeof setTimeout> | null; delay: number; last: number; running: boolean };
+/** `sig`: what the last read found (null before one); `subs`: each tab's lease (its id → until when). */
+type Watch = { subs: Map<string, number>; sig: string | null; timer: ReturnType<typeof setTimeout> | null; delay: number; last: number; running: boolean };
+/** Tabs with one conversation open, per hub, at most. */
+const WATCH_SUBS_MAX = 16;
+/** Drops leases that ran out; whether any tab still has the conversation open. */
+function stillWatched(w: Watch, now: number): boolean {
+  for (const [sub, until] of w.subs) if (until <= now) w.subs.delete(sub);
+  return w.subs.size > 0;
+}
 
 export const hubDeps = {
   now: () => Date.now(),
@@ -271,23 +278,32 @@ export function readerOpened(userId: string, id: string): () => void {
 }
 
 /**
- * A tab has a conversation open (`on`) or closed it. The tab renews this while the conversation stays open; a lease
- * not renewed within WATCH_LEASE_MS ends. `everyMs` is how often the tab still reads it itself, as a safety net.
+ * Tab `sub` has a conversation open (`on`) or closed it. Each tab holds its own lease and renews it while the
+ * conversation stays open; one not renewed within WATCH_LEASE_MS ends. The watch lasts while any tab's lease does, so
+ * one tab closing or hiding doesn't stop it for the others. `sig` (what the tab read) is the starting point when the
+ * watch is new.
  */
-export function watchConversation(userId: string, hubId: string, statusId: string, on: boolean, sig?: string): { ok: true } | { ok: false; reason: 'no-hub' | 'too-many' } {
+export function watchConversation(userId: string, hubId: string, statusId: string, on: boolean, sub: string, sig?: string): { ok: true } | { ok: false; reason: 'no-hub' | 'too-many' } {
   const h = byId.get(hubId);
   if (!h || h.closed || h.userId !== userId) return { ok: false, reason: 'no-hub' };
-  h.lastRead = hubDeps.now();
+  const now = hubDeps.now();
+  h.lastRead = now;
   const w = h.watched.get(statusId);
   if (!on) {
-    if (w?.timer) clearTimeout(w.timer);
-    h.watched.delete(statusId);
+    if (!w) return { ok: true };
+    w.subs.delete(sub);
+    if (!stillWatched(w, now)) { if (w.timer) clearTimeout(w.timer); h.watched.delete(statusId); }
     return { ok: true };
   }
-  if (w) { w.until = hubDeps.now() + WATCH_LEASE_MS; return { ok: true }; }
-  for (const [id, x] of h.watched) if (x.until <= hubDeps.now()) { if (x.timer) clearTimeout(x.timer); h.watched.delete(id); }
+  if (w) {
+    stillWatched(w, now);
+    if (!w.subs.has(sub) && w.subs.size >= WATCH_SUBS_MAX) return { ok: false, reason: 'too-many' };
+    w.subs.set(sub, now + WATCH_LEASE_MS);
+    return { ok: true };
+  }
+  for (const [id, x] of h.watched) if (!stillWatched(x, now)) { if (x.timer) clearTimeout(x.timer); h.watched.delete(id); }
   if (h.watched.size >= WATCH_MAX) return { ok: false, reason: 'too-many' };
-  h.watched.set(statusId, { until: hubDeps.now() + WATCH_LEASE_MS, sig: sig ?? null, timer: null, delay: hubDeps.watchMinMs, last: hubDeps.now(), running: false });
+  h.watched.set(statusId, { subs: new Map([[sub, now + WATCH_LEASE_MS]]), sig: sig ?? null, timer: null, delay: hubDeps.watchMinMs, last: now, running: false });
   // Starting from what the tab read (`sig`), the first read can wait; without it, the first read only notes where the
   // conversation is, so it is made at once.
   scheduleWatch(h, statusId, sig ? hubDeps.watchMinMs : 0);
@@ -308,7 +324,7 @@ async function checkConversation(h: Hub, statusId: string) {
   const w = h.watched.get(statusId);
   if (!w || w.running || h.closed) return;
   // The lease ran out: no tab has it open any more.
-  if (w.until <= hubDeps.now()) { h.watched.delete(statusId); return; }
+  if (!stillWatched(w, hubDeps.now())) { h.watched.delete(statusId); return; }
   w.running = true;
   w.last = hubDeps.now();
   let changed = false;

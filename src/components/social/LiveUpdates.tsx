@@ -46,17 +46,18 @@ export function hubUrl(path: string, base: string): string {
 
 /**
  * Asks the person's live hub to watch a conversation this tab has open, or to stop (live-hub.server.ts
- * watchConversation). `sig`: what the tab read (thread-live.ts sigOfThread), so the hub starts from it. Whether it
+ * watchConversation). `sub`: this tab's own lease. `sig`: what the tab read (thread-live.ts sigOfThread), so a watch the
+ * hub starts (or starts again, after every lease ran out) starts from it; sent on every renewal. Whether it
  * watches now; false whenever it can't, and the tab reads the conversation itself as before.
  */
-export async function watchConversationLive(hubId: string, statusId: string, on: boolean, sig?: string): Promise<boolean> {
+export async function watchConversationLive(hubId: string, statusId: string, sub: string, on: boolean, sig?: string): Promise<boolean> {
   try {
     const token = (await supabase.auth.getSession()).data.session?.access_token;
     if (!token) return false;
     const r = await fetch('/api/live-stream/watch', {
       method: 'POST', cache: 'no-store', keepalive: !on,
       headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ hubId, statusId, on, ...(sig ? { sig } : {}) }),
+      body: JSON.stringify({ hubId, statusId, on, sub, ...(sig ? { sig } : {}) }),
     });
     return r.ok && on;
   } catch { return false; }

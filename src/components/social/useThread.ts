@@ -138,17 +138,20 @@ export function useThread(statusId: string | null, seed?: FedizenPost) {
   useEffect(() => {
     if (!id || !statusId || !hub || !ready) return;
     let stopped = false;
-    const ask = async (first: boolean) => {
-      const ok = await watchConversationLive(hub, statusId, true, first ? sigRef.current : undefined);
+    // This tab's own lease: another tab closing the same conversation doesn't end the watch for this one.
+    const sub = crypto.randomUUID();
+    // Every renewal says what this tab last read, so a watch the hub has to start again starts from it, not blind.
+    const ask = async () => {
+      const ok = await watchConversationLive(hub, statusId, sub, true, sigRef.current);
       if (!stopped) watched.current = ok;
     };
-    void ask(true);
-    const renew = setInterval(() => void ask(false), WATCH_RENEW_MS);
+    void ask();
+    const renew = setInterval(() => void ask(), WATCH_RENEW_MS);
     return () => {
       stopped = true;
       clearInterval(renew);
       watched.current = false;
-      void watchConversationLive(hub, statusId, false);
+      void watchConversationLive(hub, statusId, sub, false);
     };
   }, [id, statusId, hub, ready]);
 
