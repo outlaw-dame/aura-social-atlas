@@ -69,3 +69,8 @@ Mastodon's documented block/mute lists are paginated identity APIs, **not** a ve
 
 - Home's live polling and event handlers no longer pre-request images or avatars for **every** unfiltered incoming post. The user's local hidden/blocked content must not cause unnecessary third-party image requests solely because it arrived in the current-provider response. Normal visible-card and preview image loading remains, under the existing UI filter/presentation layer.
 - This removes short-lived `new Image()` allocations and avoidable network work on hidden posts. Cold/warm image load effects must still be measured on the staging candidate.
+
+### Direct status read freshness
+
+- Removed the process-local 30-second individual-status body cache. It could return a previously public/authorized status after an external delete, block or audience change. All direct authenticated status reads now hit the current Fedizen provider, except **identical reads already in flight** (singleflight coalescing). Even an explicit `freshProvider` status read previously hit that old status cache; this is corrected.
+- This deliberately increases possible upstream reads of individual status IDs. The request is admitted through the existing per-account and shared REST budget, with no unbounded retries or hidden background polling. Measure direct-status counts/p95/429 in candidate staging before wider rollout. Until Fedizen exposes complete per-status validity revisions, retaining response bodies cannot be a safe general cache strategy.
