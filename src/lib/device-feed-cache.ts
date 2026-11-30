@@ -69,7 +69,7 @@ async function settled<T>(db: IDBDatabase, stores: string[], mode: IDBTransactio
   } finally { db.close(); }
 }
 
-function acceptable<T extends { posts?: unknown[]; error?: unknown; kept?: unknown }>(
+export function cacheableFeedSnapshot<T extends { posts?: unknown[]; error?: unknown; kept?: unknown }>(
   feed: DeviceFeed, data: T): boolean {
   if (!data || typeof data !== 'object' || data.error || data.kept || !Array.isArray(data.posts) || !data.posts.length) return false;
   // For You may return a degraded but non-error page when any source was refused.
@@ -96,7 +96,7 @@ export async function readDeviceFeed<T extends FeedAnswer>(uid: string, feed: De
     }, null);
     if (generation !== epochOf(uid) || !found || found.ownerHandle !== ownerHandle ||
       !cacheAgeValid(found.savedAt, now, DEVICE_FEED_MAX_AGE_MS) ||
-      !acceptable(feed, found.data)) return null;
+      !cacheableFeedSnapshot(feed, found.data)) return null;
     return { savedAt: found.savedAt, data: { ...found.data, kept: true } };
   } catch { return null; }
 }
@@ -121,7 +121,7 @@ export async function readIndexedPost<P>(uid: string, statusId: string, ownerHan
 /** Stores only a valid complete page. Older writes cannot replace newer pages. */
 export async function writeDeviceFeed<T extends FeedAnswer>(uid: string, feed: DeviceFeed,
   ownerHandle: string, data: T, savedAt = Date.now()): Promise<boolean> {
-  if (!uid || !ownerHandle || !cacheAgeValid(savedAt, Date.now(), DEVICE_FEED_MAX_AGE_MS) || !acceptable(feed, data)) return false;
+  if (!uid || !ownerHandle || !cacheAgeValid(savedAt, Date.now(), DEVICE_FEED_MAX_AGE_MS) || !cacheableFeedSnapshot(feed, data)) return false;
   const generation = epochOf(uid);
   try {
     await clearing.get(uid);
