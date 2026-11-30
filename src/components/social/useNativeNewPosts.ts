@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type RefObject } from 'react';
 import { useServerFn } from '@tanstack/react-start';
 import { getNativeBonfireHomeLatest } from '@/lib/bonfire-private.functions';
 import { nativeNewPosts } from '@/lib/bonfire-native-presentation';
@@ -7,7 +7,7 @@ import { CHECK_MIN, nextCheckDelay } from '@/lib/home-timeline';
 import { newPostFaces } from '@/lib/new-post-faces';
 import { useAtlasAuth } from './AuthState';
 import { useShownPosts } from './useIntelligence';
-import { deviceCacheEpoch } from '@/lib/device-feed-cache';
+import { deviceCacheEpoch, subscribeDeviceCacheEpoch } from '@/lib/device-feed-cache';
 import type { NativeBonfireSnapshot } from '@/lib/bonfire-private.functions';
 
 /**
@@ -26,14 +26,27 @@ export function useNativeNewPosts(
   const id = user?.id;
   const activeOwner = useRef(id); activeOwner.current = id;
   const latestFn = useServerFn(getNativeBonfireHomeLatest);
-  const [pending, setPending] = useState<{ posts: FedizenPost[]; gap: boolean }>({ posts: [], gap: false });
-  const visible = useShownPosts(pending.posts);
+  const subscribeEpoch = useCallback((cb: () => void) =>
+    subscribeDeviceCacheEpoch(id ?? '', cb), [id]);
+  const readEpoch = useCallback(() => id ? deviceCacheEpoch(id) : 0, [id]);
+  const ownerEpoch = useSyncExternalStore(subscribeEpoch, readEpoch, () => 0);
+  type Waiting = { posts: FedizenPost[]; gap: boolean; ownerId?: string; epoch: number };
+  const [pending, setPending] = useState<Waiting>({
+    posts: [], gap: false, ownerId: id, epoch: ownerEpoch,
+  });
+  // Synchronous owner/epoch check: a retained pill cannot reveal old authors
+  // for even one paint after another Atlas account signs in or a grant retires.
+  const currentPending = enabled && id && pending.ownerId === id && pending.epoch === ownerEpoch
+    ? pending : { posts: [] as FedizenPost[], gap: false, ownerId: id, epoch: ownerEpoch };
+  const visible = useShownPosts(currentPending.posts);
   const faces = useMemo(() => newPostFaces(visible), [visible]);
-  const state = useRef({ shown, pending }); state.current = { shown, pending };
+  const state = useRef({ shown, pending: currentPending }); state.current = { shown, pending: currentPending };
   const delay = useRef(CHECK_MIN), lastActive = useRef(Date.now()), running = useRef(false), lastCheck = useRef(Date.now());
 
   // A new feed (account change, or after showing what was new) clears what was waiting.
-  useEffect(() => { setPending({ posts: [], gap: false }); }, [id, enabled]);
+  useEffect(() => {
+    setPending({ posts: [], gap: false, ownerId: id, epoch: ownerEpoch });
+  }, [id, enabled, ownerEpoch]);
 
   const check = useCallback(async () => {
     if (!id || !enabled || running.current || typeof document === 'undefined' || document.hidden) return false;
@@ -49,7 +62,11 @@ export function useNativeNewPosts(
       }
       const { fresh, gap } = nativeNewPosts(r.posts, [...state.current.pending.posts, ...state.current.shown]);
       if (!fresh.length) return false;
-      setPending(w => ({ posts: [...fresh, ...w.posts], gap: w.gap || gap }));
+      setPending(w => {
+        const same = w.ownerId === id && w.epoch === requestEpoch;
+        return { ownerId: id, epoch: requestEpoch, posts: [...fresh, ...(same ? w.posts : [])],
+          gap: (same && w.gap) || gap };
+      });
       return true;
     } finally { running.current = false; }
   }, [id, enabled, latestFn, onAuthorityFailure]);
@@ -88,15 +105,17 @@ export function useNativeNewPosts(
 
   const [revealing, setRevealing] = useState(false);
   const reveal = useCallback(async () => {
-    if (revealing) return;
+    if (revealing || !enabled || !id || !currentPending.posts.length) return;
+    const epoch = ownerEpoch;
     setRevealing(true);
     try {
       await refresh();
-      setPending({ posts: [], gap: false });
+      if (activeOwner.current !== id || deviceCacheEpoch(id) !== epoch) return;
+      setPending({ posts: [], gap: false, ownerId: id, epoch });
       const el = list.current;
       if (el) window.scrollTo({ top: Math.max(0, el.getBoundingClientRect().top + window.scrollY - 96), behavior: 'smooth' });
     } finally { setRevealing(false); }
-  }, [refresh, list, revealing]);
+  }, [refresh, list, revealing, enabled, id, ownerEpoch, currentPending.posts.length]);
 
-  return { newCount: visible.length, gap: pending.gap, faces, reveal, revealing };
+  return { newCount: visible.length, gap: currentPending.gap, faces, reveal, revealing };
 }
