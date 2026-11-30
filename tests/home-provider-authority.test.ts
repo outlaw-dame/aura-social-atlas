@@ -101,6 +101,14 @@ describe('provider-authoritative Home first-page reconciliation', () => {
     expect(hook).not.toMatch(/homeDenialRequiresRevocation\([^)]*firstPageAtDispatch/s);
   });
 
+  test('unfiltered live arrivals do not speculatively fetch remote media before owner filters decide visibility', () => {
+    const hook = code('src/components/social/useHomeTimeline.ts');
+    expect(hook).not.toContain('new Image()');
+    expect(hook).not.toContain('preload(fresh)');
+    expect(hook).not.toContain('preload([post])');
+    expect(hook).toContain('const shownPending = useShownPosts(pending.posts)');
+  });
+
   test('provider edits refresh waiting previews without automatically revealing them', () => {
     const waiting = posts('waiting', 'other');
     const provider = [{ ...waiting[0], paragraphs: ['edited externally'] }];
