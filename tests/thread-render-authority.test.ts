@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import { QueryClient, QueryObserver } from '@tanstack/react-query';
-import { mayRenderThreadBody, selectThreadFrame, type ThreadBodyWitness } from '../src/lib/thread-render-authority';
+import { mayRenderThreadBody, selectThreadFrame, mayDisplayOriginReplies, type ThreadBodyWitness } from '../src/lib/thread-render-authority';
 
 const first = { post: { id: 'p', paragraphs: ['previous owner-only body'] }, descendants: [] };
 const view: ThreadBodyWitness<typeof first> = {
@@ -100,5 +100,19 @@ describe('successful provider refresh preserves mounted conversation', () => {
     expect(result?.data.post.paragraphs).toEqual(['new root']);
     expect(result?.data.descendants).toEqual([]);
     expect(result?.arrived.size).toBe(0);
+  });
+});
+
+// A disabled React Query retains previous data and isError:false; the
+// provider's incomplete root-only result must override that retained body.
+describe('remote-origin reply replay after provider context denial', () => {
+  test('last successful origin data cannot render when Fedizen context is incomplete', () => {
+    const oldOrigin = { isError: false, replies: [{ id: 'old-body' }] };
+    const root = { post: { id: 'root' }, error: 'unavailable' };
+    expect(mayDisplayOriginReplies(root, oldOrigin)).toBe(false);
+    expect(mayDisplayOriginReplies({ post: null }, oldOrigin)).toBe(false);
+    expect(mayDisplayOriginReplies({ post: { id: 'root' }, error: 'needs-permission' }, oldOrigin)).toBe(false);
+    expect(mayDisplayOriginReplies({ post: { id: 'root' } }, oldOrigin)).toBe(true);
+    expect(mayDisplayOriginReplies({ post: { id: 'root' } }, { ...oldOrigin, isError: true })).toBe(false);
   });
 });
