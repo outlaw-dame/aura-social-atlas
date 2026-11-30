@@ -1,6 +1,6 @@
 # Atlas Phase 6 — shared upstream REST and GraphQL request budget
 
-2026-11-30 · stacked draft on Phase 5 PR #340 · **no Railway configuration change, no production migration, no release**
+2026-11-30 · stacked draft on Phase 5 PR #340 · **additive migration applied to Supabase staging only; no Railway configuration change, no production migration, no release**
 
 ## Why
 
@@ -8,7 +8,7 @@ Fedizen (Bonfire's Mastodon-compatible API) enforces an HTTP request budget by o
 
 ## Implementation
 
-The additive SQL migration `supabase/migrations/20261130145000_fedizen_shared_budget.sql` creates one **service-role-only** table with **at most two keys** (`rest`, `graphql`). No account IDs, token hashes, API paths, post data, IP addresses or request bodies are stored. Every authorized claim is one timestamp in a bounded 60-second array (up to 54), and each pool has a database-clock Retry-After cooldown.
+The additive SQL migration `supabase/migrations/20261130135419_fedizen_shared_budget.sql` creates one **service-role-only** table with **at most two keys** (`rest`, `graphql`). No account IDs, token hashes, API paths, post data, IP addresses or request bodies are stored. Every authorized claim is one timestamp in a bounded 60-second array (up to 54), and each pool has a database-clock Retry-After cooldown.
 
 `atlas_fedizen_budget_claim(pool, class, limit)` is **atomic**: an INSERT-on-conflict for the two known rows, `SELECT ... FOR UPDATE`, a database-clock timestamp after the lock, prune of records older than 60s, then an in-transaction admission/count update. Budget classes:
 - `priority`: up to the full conservative 54/minute, including strict moderation and mutations
@@ -30,7 +30,7 @@ Integration is at the actual send boundary:
 The disposable Postgres acceptance in CI must apply this migration **twice** and prove REST/GraphQL pool separation, class reserves, 429 cooldown, invalid argument refusal, service-role-only execution, and **eight concurrent independent PostgreSQL connections racing for the same 54 slots**. It must count actual accepted responses separately—not just the final ledger array length—to catch lost-update over-admission. Existing TypeScript/security/Chromium/production build/Device Lab/gateway suites still run.
 
 Before staging activation:
-1. Apply additive migration **only to atlas-fedizen-staging** after all PG CI and review pass; align repository migration version with Supabase's recorded history if needed.
+1. **Completed:** applied additive migration only to `atlas-fedizen-staging`; confirmed recorded version `20261130135419`, RLS, no anonymous/authenticated table or RPC privileges, service-role-only execution and empty ledger. No Railway rollout.
 2. Canary with one Railway web replica and one small disposable companion process to prove cross-process contention. Do not direct an unbounded load test at Fedizen: use only synthetic SQL admissions for saturation.
 3. Verify ordinary Home/For You/Local, strict block/mute checks, REST writes/media, public GraphQL, owner private GraphQL and signed-out surfaces. Critical requests must remain responsive within the provider's actual limit.
 4. Measure upstream 429 rates **and** Atlas-side `budget`/capacity refusals, shared DB RPC latency, database CPU/connections/WAL, first-safe-content timing, per-screen REST/GraphQL counts. Fail if request bursts move from provider to local refusals with an unresponsive interface.
