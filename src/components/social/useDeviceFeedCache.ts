@@ -14,7 +14,7 @@ import { discardKeptFeed } from '@/lib/kept-feeds';
 // the hook independent of framework transport's generated callback overloads.
 type VerifiedStatus = {
   connected: boolean; handle: string | null; cacheGeneration: string | null;
-  canWrite?: boolean; nativeReadEnabled?: boolean;
+  canWrite?: boolean; nativeReadEnabled?: boolean; conditionalLocalEnabled?: boolean;
 };
 
 type Done = { uid: string; epoch: number; status: VerifiedStatus | null; restored: boolean; fenceVersion: number | null };
