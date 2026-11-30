@@ -74,6 +74,8 @@ export function useDeviceFeedReady(uid: string | undefined, feed: DeviceFeed): {
       // Each writer carries the durable fence generation observed during this
       // authenticated hydration. A different tab can rotate it at any time.
       const fenceVersion = handle ? await readDeviceCacheFence(uid) : null;
+      if (!active || epoch !== deviceCacheEpoch(uid)) return;
+      qc.setQueryData(['atlas-device-fence', uid], fenceVersion);
       const snapshot = handle && fenceVersion !== null
         ? await readDeviceFeed<{ posts: unknown[]; error?: unknown }>(uid, feed, handle) : null;
       if (!active || epoch !== deviceCacheEpoch(uid)) return;
