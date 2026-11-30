@@ -142,7 +142,10 @@ export function useThread(statusId: string | null, _seed?: FedizenPost) {
 
   const current = view && view.id === statusId && view.ownerId === id &&
     view.epoch === cacheEpoch && view.readerId === readerId &&
-    view.source === q.data && !!q.data?.post ? view : null;
+    // TanStack may retain the last successful data when a refetch throws.
+    // An error cannot re-authorize that old reply body just because the
+    // object identity has not changed.
+    !q.isError && view.source === q.data && !!q.data?.post ? view : null;
   // No tapped-post seed, cross-feed cache search or retained thread can
   // authorize a status before the current Fedizen reader has answered.
   const focus = current?.data.post;
@@ -159,9 +162,10 @@ export function useThread(statusId: string | null, _seed?: FedizenPost) {
       !q.data?.error, staleTime: 0, retry: false, refetchOnWindowFocus: true,
     refetchInterval: 5 * 60_000, refetchIntervalInBackground: false,
   });
-  const originExtra = useMemo(() => (origin && current && fromOrigin.data?.replies.length
+  const originExtra = useMemo(() => (origin && current && !fromOrigin.isError &&
+    fromOrigin.data?.replies.length
     ? repliesFedizenLacks(origin, current.data.post, [current.data.post, ...current.data.ancestors, ...current.data.descendants], fromOrigin.data.replies)
-    : NO_POSTS), [origin?.host, origin?.id, current?.data, fromOrigin.data]); // eslint-disable-line react-hooks/exhaustive-deps
+    : NO_POSTS), [origin?.host, origin?.id, current?.data, fromOrigin.data, fromOrigin.isError]); // eslint-disable-line react-hooks/exhaustive-deps
   const thread = useMemo(() => (focus ? buildThread(focus, current?.data.ancestors ?? [], [...(current?.data.descendants ?? []), ...originExtra], { sort, isMe }) : null), [focus, current?.data, originExtra, sort, isMe]);
   return {
     thread, loading: q.isLoading, refreshing: q.isFetching && !q.isLoading,
