@@ -30,6 +30,18 @@ type DurableFence = { uid: string; clearedAt: number };
 // write from the old generation is denied, including writes waiting for IDB to open.
 const epochs = new Map<string, number>();
 const clearing = new Map<string, Promise<void>>();
+const epochListeners = new Map<string, Set<() => void>>();
+/** React subscribers synchronously stop using a previous Fedizen owner after a clear. */
+export function subscribeDeviceCacheEpoch(uid: string, listener: () => void): () => void {
+  if (!uid) return () => {};
+  const set = epochListeners.get(uid) ?? new Set<() => void>();
+  set.add(listener);
+  epochListeners.set(uid, set);
+  return () => {
+    set.delete(listener);
+    if (!set.size && epochListeners.get(uid) === set) epochListeners.delete(uid);
+  };
+}
 const epochOf = (uid: string) => epochs.get(uid) ?? 0;
 /** Capture when scheduling work that must not survive a disconnect or sign-out. */
 export const deviceCacheEpoch = (uid: string) => epochOf(uid);
@@ -125,6 +137,7 @@ export async function readDeviceFeed<T extends FeedAnswer>(uid: string, feed: De
         fence.onsuccess = () => { result.clearedAt = (fence.result as DurableFence | undefined)?.clearedAt ?? 0; set(result); };
       }, { value: null, clearedAt: 0 });
     if (generation !== epochOf(uid) || !found.value || found.value.ownerHandle !== ownerHandle ||
+      (feed === 'home' && (found.value.data as { accountHandle?: unknown }).accountHandle !== ownerHandle) ||
       !passesDurableFence(found.value.savedAt, found.clearedAt) ||
       !cacheAgeValid(found.value.savedAt, now, DEVICE_FEED_MAX_AGE_MS) ||
       !cacheableFeedSnapshot(feed, found.value.data)) return null;
@@ -158,6 +171,7 @@ export async function readIndexedPost<P>(uid: string, statusId: string, ownerHan
 export async function writeDeviceFeed<T extends FeedAnswer>(uid: string, feed: DeviceFeed,
   ownerHandle: string, data: T, savedAt = Date.now(), expectedEpoch = epochOf(uid)): Promise<boolean> {
   if (!uid || !ownerHandle || expectedEpoch !== epochOf(uid) ||
+      (feed === 'home' && (data as { accountHandle?: unknown }).accountHandle !== ownerHandle) ||
       !cacheAgeValid(savedAt, Date.now(), DEVICE_FEED_MAX_AGE_MS) || !cacheableFeedSnapshot(feed, data)) return false;
   const generation = expectedEpoch;
   try {
@@ -215,6 +229,7 @@ export async function writeDeviceFeed<T extends FeedAnswer>(uid: string, feed: D
 export function clearDeviceFeedCache(uid: string): Promise<void> {
   if (!uid) return Promise.resolve();
   epochs.set(uid, epochOf(uid) + 1);
+  for (const listener of epochListeners.get(uid) ?? []) listener();
   const old = clearing.get(uid);
   const p = (async () => {
     try {
