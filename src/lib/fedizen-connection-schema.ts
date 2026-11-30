@@ -16,3 +16,15 @@ export function missingOptionalFedizenConnectionColumn(error: {
   const missing = /(?:does not exist|not found|could not find|unknown column|schema cache)/i.test(description);
   return named && missing;
 }
+
+/** Only a specifically missing legacy OAuth scopes field may select the
+ * pre-migration registration shape. Other schema or permissions errors fail. */
+export function missingOptionalOauthScopesColumn(error: {
+  code?: string; message?: string; details?: string | null; hint?: string | null;
+} | null | undefined): boolean {
+  if (!error || (error.code !== '42703' && error.code !== 'PGRST204')) return false;
+  const detail = [error.message, error.details, error.hint]
+    .filter((v): v is string => typeof v === 'string').join(' ');
+  return /\bscopes\b/i.test(detail) &&
+    /(?:does not exist|not found|could not find|unknown column|schema cache)/i.test(detail);
+}
