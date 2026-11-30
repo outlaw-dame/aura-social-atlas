@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import {
-  cacheAgeValid, cacheableFeedSnapshot, clearDeviceFeedCache, deviceCacheEpoch, passesDurableFence,
+  cacheAgeValid, cacheableFeedSnapshot, clearDeviceFeedCache, deviceCacheEpoch, matchesDurableFence, passesDurableFence,
   DEVICE_FEED_MAX_AGE_MS, DEVICE_FEED_FRESH_MS, DEVICE_POST_LIMIT,
   readDeviceFeed, readIndexedPost, writeDeviceFeed,
 } from '../src/lib/device-feed-cache';
@@ -53,6 +53,20 @@ describe('indexed device feed admission', () => {
     expect(passesDurableFence(999, 1_000)).toBe(false);
     expect(passesDurableFence(NaN, 999)).toBe(false);
     expect(passesDurableFence(1_000, Infinity)).toBe(false);
+  });
+
+  test('new timestamps cannot resurrect a pre-disconnect cache witness', () => {
+    // A second tab has cleared the owner. Even a stale tab's recently edited
+    // query data has the old generation and MUST fail admission.
+    const priorFence = 1799999999000;
+    const afterClearFence = 1800000000000;
+    const updatedAfterClear = 1800000000100;
+    expect(passesDurableFence(updatedAfterClear, afterClearFence)).toBe(true);
+    expect(matchesDurableFence(priorFence, afterClearFence)).toBe(false);
+    expect(matchesDurableFence(afterClearFence, afterClearFence)).toBe(true);
+    expect(matchesDurableFence(null, afterClearFence)).toBe(false);
+    expect(matchesDurableFence(NaN, afterClearFence)).toBe(false);
+    expect(matchesDurableFence(-1, -1)).toBe(false);
   });
 
   test('oversized, cyclic and non-feed payloads do not enter storage', () => {
