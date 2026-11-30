@@ -76,7 +76,7 @@ export function cacheableFeedSnapshot<T extends { posts?: unknown[]; error?: unk
   // Never persist that incomplete result as a fresh answer.
   const missing = (data as { missing?: unknown }).missing;
   if (Array.isArray(missing) && missing.length > 0) return false;
-  try { return JSON.stringify(data).length <= FEED_MAX_BYTES[feed]; }
+  try { return new TextEncoder().encode(JSON.stringify(data)).byteLength <= FEED_MAX_BYTES[feed]; }
   catch { return false; }
 }
 
@@ -142,7 +142,7 @@ export async function writeDeviceFeed<T extends FeedAnswer>(uid: string, feed: D
           if (typeof id !== 'string' || !id || id.length > 512 || seen.has(id) || !Array.isArray(p.paragraphs)) continue;
           seen.add(id);
           try {
-            if (JSON.stringify(p).length <= POST_MAX_BYTES) {
+            if (new TextEncoder().encode(JSON.stringify(p)).byteLength <= POST_MAX_BYTES) {
               postStore.put({ uid, statusId: id, ownerHandle, savedAt, post: candidate });
             }
           } catch { /* an unserializable post is never indexed */ }
