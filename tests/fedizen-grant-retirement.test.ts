@@ -4,7 +4,7 @@ import {
   accountKey, grantSha256, isUsableAccountGrant, retireAccountGrant,
   validateAccountGrant, activateAccountGrantAfterConnect, resetRateLimitState,
 } from '../src/lib/fedizen-rate-limit';
-import { beginConnectionChange, hasOwnerGrantCapacity, rememberOwnerGrant, tokenFor, fedizenGet, fedizenSend } from '../src/lib/fedizen.server';
+import { beginConnectionChange, hasOwnerGrantCapacity, rememberOwnerGrant, tokenFor, fedizenGet, fedizenSend, fedizenUpload } from '../src/lib/fedizen.server';
 import { BonfireGraphQLError, requestBonfireGraphQL } from '../src/lib/bonfire-graphql.server';
 
 const originalFetch = globalThis.fetch;
@@ -40,6 +40,59 @@ describe('old grant retirement after Fedizen disconnect', () => {
     expect((await fedizenGet(oldToken, '/api/v1/statuses/01GRANT')).status).toBe(401);
     expect((await fedizenSend(oldToken, 'POST', '/api/v1/statuses/01GRANT/favourite')).status).toBe(401);
     expect(networkCalls).toBe(0);
+  });
+
+  test('a late-start retired media upload never dispatches the bearer or returns an id', async () => {
+    const token = 'upload-retired-owner-token';
+    let networkCalls = 0;
+    globalThis.fetch = mock(async () => {
+      networkCalls++;
+      return new Response(JSON.stringify({ id: '01GRANT' }), { status: 200 });
+    }) as typeof fetch;
+    retireAccountGrant(await accountKey(token));
+    const out = await fedizenUpload(token, new Blob(['a'], { type: 'image/png' }), 'a.png', '', 1024);
+    expect(out).toEqual({ status: 401 });
+    expect(networkCalls).toBe(0);
+  });
+
+  test('an in-flight REST write cannot publish an owner reply after disconnect', async () => {
+    const token = 'running-write-owner-token';
+    let started!: () => void, release!: () => void;
+    const began = new Promise<void>(r => { started = r; });
+    const gate = new Promise<void>(r => { release = r; });
+    let calls = 0;
+    globalThis.fetch = mock(async () => {
+      calls++;
+      started();
+      await gate;
+      return new Response(JSON.stringify({ id: '01GRANT', favourited: true }), { status: 200 });
+    }) as typeof fetch;
+    const pending = fedizenSend(token, 'POST', '/api/v1/statuses/01GRANT/favourite');
+    await began;
+    retireAccountGrant(await accountKey(token));
+    release();
+    expect(await pending).toEqual({ status: 401, data: null });
+    expect(calls).toBe(1); // a mutation is never retried after an ambiguous commit
+  });
+
+  test('an in-flight media upload cannot return an attachment id after disconnect', async () => {
+    const token = 'running-media-owner-token';
+    let started!: () => void, release!: () => void;
+    const began = new Promise<void>(r => { started = r; });
+    const gate = new Promise<void>(r => { release = r; });
+    let calls = 0;
+    globalThis.fetch = mock(async () => {
+      calls++;
+      started();
+      await gate;
+      return new Response(JSON.stringify({ id: '01GRANT', preview_url: 'https://media.example/item' }), { status: 200 });
+    }) as typeof fetch;
+    const pending = fedizenUpload(token, new Blob(['a'], { type: 'image/png' }), 'a.png', 'alt', 1024);
+    await began;
+    retireAccountGrant(await accountKey(token));
+    release();
+    expect(await pending).toEqual({ status: 401 });
+    expect(calls).toBe(1);
   });
 
   test('a previously captured token remains refused after a different grant is validated', async () => {
