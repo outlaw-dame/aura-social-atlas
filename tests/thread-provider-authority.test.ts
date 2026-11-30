@@ -45,7 +45,7 @@ describe('thread provider authorization and replay boundaries', () => {
     expect(s).toContain('selectThreadFrame(view, {');
     // Similarly, a failed origin moderation refresh must not fall back to
     // old remote-origin replies on that same provider-authorized root.
-    expect(s).toContain('origin && current && !fromOrigin.isError');
+    expect(s).toContain('mayDisplayOriginReplies(q.data, { isError: fromOrigin.isError, replies: fromOrigin.data?.replies })');
     expect(s).toContain('source: NonNullable<typeof q.data>');
     expect(s).toContain('source: live, data: r.shown');
   });
