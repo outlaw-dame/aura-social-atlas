@@ -143,6 +143,7 @@ export const FEED_PROBLEM = {
   'needs-permission': 'Reconnect Fedizen so Atlas can read this feed.',
   expired: 'Fedizen ended Atlas’s access. Connect again to keep reading.',
   unavailable: 'Fedizen couldn’t send this feed right now.',
+  'authorization-unverified': 'Atlas couldn’t verify your current Fedizen access. Earlier cached posts have been hidden. Retry shortly.',
   'not-found': 'This circle no longer exists on Fedizen.',
   'rate-limited': 'Fedizen asked Atlas to slow down for a moment. This feed will try again shortly.',
 } as const;
