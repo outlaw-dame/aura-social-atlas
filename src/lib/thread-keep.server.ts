@@ -15,12 +15,26 @@ const kept = new Map<string, Entry<unknown>>();
 
 const keyOf = (account: string, statusId: string) => `${account}\u0000${statusId}`;
 
-export async function keepConversation<T>(token: string, statusId: string, value: T): Promise<void> {
+/** Taken before the conversation is read: what it is kept under, so a write while it is read or enriched voids it. */
+export type ConversationPin = { account: string; epoch: object };
+export async function pinConversation(token: string): Promise<ConversationPin> {
   const account = await accountKey(token);
-  const key = keyOf(account, statusId);
+  return { account, epoch: accountReadEpoch(account) };
+}
+
+/** Keeps a conversation read whole, unless the account wrote anything (or lost its grant) since it was pinned. */
+export function keepConversation<T>(pin: ConversationPin, statusId: string, value: T): boolean {
+  if (!isUsableAccountGrant(pin.account) || !isCurrentReadEpoch(pin.account, pin.epoch)) return false;
+  const key = keyOf(pin.account, statusId);
   kept.delete(key);
-  kept.set(key, { at: Date.now(), epoch: accountReadEpoch(account), value });
+  kept.set(key, { at: Date.now(), epoch: pin.epoch, value });
   while (kept.size > MAX) kept.delete(kept.keys().next().value!);
+  return true;
+}
+
+/** Fedizen said the post is gone (or not this reader's to see): its kept copy is dropped, never shown again. */
+export async function forgetConversation(token: string, statusId: string): Promise<void> {
+  kept.delete(keyOf(await accountKey(token), statusId));
 }
 
 /** The kept copy and how old it is, when it may still be shown to this account. */

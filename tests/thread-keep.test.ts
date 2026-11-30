@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, mock, test } from 'bun:test';
-import { _resetKeptConversations, keepConversation, keptConversation } from '../src/lib/thread-keep.server';
+import { _resetKeptConversations, forgetConversation, keepConversation, keptConversation, pinConversation } from '../src/lib/thread-keep.server';
+const keep = async (token: string, id: string, v: unknown) => keepConversation(await pinConversation(token), id, v);
 import { accountKey, forgetAccountReads, resetRateLimitState, retireAccountGrant } from '../src/lib/fedizen-rate-limit';
 import { FedizenInstanceBudget } from '../src/lib/fedizen-instance-budget';
 
@@ -9,29 +10,46 @@ beforeEach(() => { resetRateLimitState(); _resetKeptConversations(); });
 
 describe('the last conversation each account read whole', () => {
   test('is there for the same account and post, with its age', async () => {
-    await keepConversation('token-a', '01P', convo('hello'));
+    await keep('token-a', '01P', convo('hello'));
     const k = await keptConversation<ReturnType<typeof convo>>('token-a', '01P');
     expect(k?.value.descendants).toHaveLength(1);
     expect(k!.ageMs).toBeGreaterThanOrEqual(0);
   });
 
   test('is never another account\'s, nor another post\'s', async () => {
-    await keepConversation('token-a', '01P', convo('private to a'));
+    await keep('token-a', '01P', convo('private to a'));
     expect(await keptConversation('token-b', '01P')).toBeNull();
     expect(await keptConversation('token-a', '01OTHER')).toBeNull();
   });
 
   test('is not shown once the account changed anything (a block, a like), nor after its grant is retired', async () => {
-    await keepConversation('token-a', '01P', convo('before the block'));
+    await keep('token-a', '01P', convo('before the block'));
     forgetAccountReads(await accountKey('token-a'));
     expect(await keptConversation('token-a', '01P')).toBeNull();
-    await keepConversation('token-b', '01P', convo('before the disconnect'));
+    await keep('token-b', '01P', convo('before the disconnect'));
     retireAccountGrant(await accountKey('token-b'));
     expect(await keptConversation('token-b', '01P')).toBeNull();
   });
 
+  test('is not kept at all when the account wrote something while it was being read or enriched', async () => {
+    const pin = await pinConversation('token-a');
+    // A block lands between the reads and the keep.
+    forgetAccountReads(await accountKey('token-a'));
+    expect(keepConversation(pin, '01P', convo('from before the block'))).toBe(false);
+    expect(await keptConversation('token-a', '01P')).toBeNull();
+  });
+
+  test('is dropped when Fedizen says the post is gone, so a later failure can\'t bring it back', async () => {
+    await keep('token-a', '01P', convo('deleted since'));
+    await forgetConversation('token-a', '01P');
+    expect(await keptConversation('token-a', '01P')).toBeNull();
+    const server = (await import('node:fs')).readFileSync('src/lib/fedizen.functions.ts', 'utf8');
+    expect(server).toMatch(/one\?\.status === 404\) \{\n\s+\/\/[^\n]*\n\s+await keep\.forgetConversation\(c\.token, data\.statusId\);/);
+    expect(server).toContain('const pin = await keep.pinConversation(c.token);');
+  });
+
   test('is kept 15 minutes, no longer', async () => {
-    await keepConversation('token-a', '01P', convo('old'));
+    await keep('token-a', '01P', convo('old'));
     const realNow = Date.now;
     try {
       Date.now = () => realNow() + 14 * 60_000;

@@ -1194,6 +1194,8 @@ export const getFedizenThread = createServerFn({ method: 'GET' }).middleware([re
     // Opening a conversation is what the reader is waiting on: it may use the whole of Atlas's minute with Fedizen
     // and wait for room (fedizen-instance-budget.ts). Checking an open one for new replies is ordinary work.
     const opts = data.refresh ? {} : { foreground: true };
+    // Pinned before reading: a block or like while this is read or enriched means it is not kept (thread-keep.server.ts).
+    const pin = await keep.pinConversation(c.token);
     const [one, ctx] = await Promise.all([
       fedizenGet(c.token, `/api/v1/statuses/${data.statusId}`, opts).catch(() => null),
       fedizenGet(c.token, `/api/v1/statuses/${data.statusId}/context`, opts).catch(() => null),
@@ -1207,9 +1209,14 @@ export const getFedizenThread = createServerFn({ method: 'GET' }).middleware([re
       const k = error === 'not-found' ? null : await keep.keptConversation<{ post: FedizenPost; ancestors: FedizenPost[]; descendants: FedizenPost[]; capped?: true }>(c.token, data.statusId);
       return { ...(k ? k.value : empty), error, ...(isSlow ? { slow: true as const } : {}), ...(k ? { stale: { ageMs: k.ageMs } } : {}), ...(retryInMs ? { retryInMs } : {}) };
     };
-    if (!one || one.status !== 200) return fallback(!one ? 'unavailable' : one.status === 404 ? 'not-found' : problem(one.status), slow(one));
+    if (one?.status === 404) {
+      // Fedizen says it's gone: so is the kept copy, so a later slow or refused read can't bring it back.
+      await keep.forgetConversation(c.token, data.statusId);
+      return { ...empty, error: 'not-found' as const };
+    }
+    if (!one || one.status !== 200) return fallback(!one ? 'unavailable' : problem(one.status), slow(one));
     const [post] = fromStatuses(one.data as never);
-    if (!post) return { ...empty, error: 'not-found' };
+    if (!post) { await keep.forgetConversation(c.token, data.statusId); return { ...empty, error: 'not-found' }; }
     if (ctx?.status !== 200) {
       // The post alone still opens when its conversation can't be read; the kept replies come with it when there are.
       const k = await keep.keptConversation<{ post: FedizenPost; ancestors: FedizenPost[]; descendants: FedizenPost[]; capped?: true }>(c.token, data.statusId);
@@ -1223,7 +1230,7 @@ export const getFedizenThread = createServerFn({ method: 'GET' }).middleware([re
     const { CONTEXT_REPLY_LIMIT } = await import('./thread-limits');
     const capped = raw.descendants.length >= CONTEXT_REPLY_LIMIT;
     const whole = { post: all[0]!, ancestors: all.slice(1, 1 + n), descendants: all.slice(1 + n), ...(capped ? { capped: true as const } : {}) };
-    await keep.keepConversation(c.token, data.statusId, whole);
+    keep.keepConversation(pin, data.statusId, whole);
     return whole;
   });
 
