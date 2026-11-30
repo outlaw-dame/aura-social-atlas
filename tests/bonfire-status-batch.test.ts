@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, mock, test } from 'bun:test';
-import { STATUS_BATCH_MAX, readStatusBatch, statusBatchDocument, statusFromBatchNode } from '../src/lib/bonfire-status-batch.server';
+import { STATUS_BATCH_MAX, _resetPublicStatuses, publicAmong, readStatusBatch, statusBatchDocument, statusFromBatchNode } from '../src/lib/bonfire-status-batch.server';
 import { BonfireGraphQLError, requestBonfireGraphQL } from '../src/lib/bonfire-graphql.server';
 import { FEDIZEN_INSTANCE_BUDGET, fedizenGraphqlBudget, fedizenInstanceBudget } from '../src/lib/fedizen-instance-budget';
 import { resetRateLimitState } from '../src/lib/fedizen-rate-limit';
@@ -16,17 +16,23 @@ const node = (id: string, extra: object = {}) => ({
 });
 const notFound = (alias: string) => ({ code: 'not_found', message: ' Not Found.', status: 404, path: [alias] });
 /** A fetch standing in for Fedizen's GraphQL endpoint; records what was asked. */
-const graphql = (answer: (vars: Record<string, string>) => unknown) => {
+const graphql = (answer: (vars: Record<string, string>) => unknown, guest: (vars: Record<string, string>) => unknown = () => ({ data: {} })) => {
   const asked: { query: string; variables: Record<string, string>; auth: string | null }[] = [];
+  const guests: Record<string, string>[] = [];
   const fetchImpl = (async (_url: RequestInfo | URL, init?: RequestInit) => {
     const body = JSON.parse(String(init?.body));
-    asked.push({ query: body.query, variables: body.variables, auth: new Headers(init?.headers).get('authorization') });
+    const auth = new Headers(init?.headers).get('authorization');
+    // The signed-out "can anyone read these" check is answered apart, and kept out of `asked` (see `guests`).
+    if (!auth) { guests.push(body.variables); return new Response(JSON.stringify(guest(body.variables)), { headers: { 'content-type': 'application/json' } }); }
+    asked.push({ query: body.query, variables: body.variables, auth });
     return new Response(JSON.stringify(answer(body.variables)), { headers: { 'content-type': 'application/json' } });
   }) as typeof fetch;
-  return { asked, fetchImpl };
+  return { asked, guests, fetchImpl };
 };
+/** What a helper's result passes on as request seams. */
+const seams = (g: { fetchImpl: typeof fetch }) => ({ fetchImpl: g.fetchImpl });
 
-beforeEach(() => resetRateLimitState());
+beforeEach(() => { resetRateLimitState(); _resetPublicStatuses(); });
 
 describe('the document', () => {
   test('one alias per post, ids only as variables, and me in the same request', () => {
@@ -55,7 +61,9 @@ describe('a page of posts in one request', () => {
     // The ids are nowhere in the document itself.
     expect(g.asked[0]!.query).not.toContain('01POST');
     expect(found?.size).toBe(12);
-    expect(fedizenGraphqlBudget.snapshot().inWindow).toBe(1);
+    // One for the posts, one signed out for which of them anyone can read; none of the Mastodon API's.
+    expect(g.guests).toHaveLength(1);
+    expect(fedizenGraphqlBudget.snapshot().inWindow).toBe(2);
     expect(fedizenInstanceBudget.snapshot().inWindow).toBe(0);
   });
 
@@ -81,6 +89,28 @@ describe('a page of posts in one request', () => {
     const s = statusFromBatchNode('01A', node('01A', { canonicalUri: 'https://mastodon.social/users/cy/statuses/1', subject: { __typename: 'User', id: '01C', character: { username: 'cy@mastodon.social', canonicalUri: 'https://mastodon.social/users/cy' }, profile: { name: 'Cy' } } }) as never)!;
     expect((s.account as { acct: string }).acct).toBe('cy@mastodon.social');
     expect(s.url).toBe('https://mastodon.social/users/cy/statuses/1');
+  });
+
+  test('the audience: a post a guest can read is marked unlisted (so cloud translation may be offered); any other has none', async () => {
+    const all = (vars: Record<string, string>) => ({ data: { me: me(), ...Object.fromEntries(Object.keys(vars).map(k => [`s${k.slice(2)}`, node(vars[k]!)])) } });
+    const g = graphql(all, () => ({ data: { s0: { id: '01OPEN', objectId: '01OPEN' }, s1: null }, errors: [notFound('s1')] }));
+    const found = (await readStatusBatch('token-a', 'ann', ['01OPEN', '01CLOSED'], seams(g)))!;
+    expect(found.get('01OPEN')!.visibility).toBe('unlisted');
+    expect(found.get('01CLOSED')!.visibility).toBeUndefined();
+    // Public knowledge is kept: the next reader's page doesn't ask again, and gets the same answer.
+    const again = (await readStatusBatch('token-b', 'ben', ['01OPEN', '01CLOSED'], seams({ fetchImpl: graphql(vars => ({ data: { me: me('ben'), ...Object.fromEntries(Object.keys(vars).map(k => [`s${k.slice(2)}`, node(vars[k]!)])) } })).fetchImpl })))!;
+    expect(again.get('01OPEN')!.visibility).toBe('unlisted');
+    expect(g.guests).toHaveLength(1);
+  });
+
+  test('when that check fails, no post claims an audience, and the posts are still read', async () => {
+    const g = graphql(vars => ({ data: { me: me(), s0: node(vars.id0!) } }), () => ({ errors: [{ message: 'boom' }] }));
+    const found = (await readStatusBatch('token-a', 'ann', ['01A'], seams(g)))!;
+    expect(found.get('01A')).toMatchObject({ statusId: '01A' });
+    expect(found.get('01A')!.visibility).toBeUndefined();
+    // A guest's answer naming another post proves nothing about the one asked for.
+    _resetPublicStatuses();
+    expect([...(await publicAmong(['01A'], seams(graphql(() => ({}), () => ({ data: { s0: { id: '01OTHER', objectId: '01OTHER' } } })))))]).toEqual([]);
   });
 
   test('a post Fedizen won\'t show this reader is simply absent; the others are kept', async () => {
@@ -124,7 +154,7 @@ describe('a page of posts in one request', () => {
 });
 
 describe('the GraphQL transport', () => {
-  const ok = { document: '{ s0: status(id:"x") { id } }', operation: 'query' as const, validate: (d: unknown) => d };
+  const ok = { document: '{ s0: status(id:"x") { id } }', operation: 'query' as const, accessToken: 'token-a', validate: (d: unknown) => d };
   test('a partial answer is refused unless asked for, and only for not-found', async () => {
     const g = graphql(() => ({ data: { s0: null }, errors: [notFound('s0')] }));
     await expect(requestBonfireGraphQL({ ...ok, ...g })).rejects.toMatchObject({ kind: 'graphql' });

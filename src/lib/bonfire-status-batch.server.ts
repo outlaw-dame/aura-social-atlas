@@ -21,7 +21,7 @@ import { fromStatuses, type FedizenPost } from './fedizen-feed';
  * What GraphQL carries: author, text, title, content warning (Bonfire marks a post sensitive exactly when it has
  * one: Mappers.Status), media with descriptions, counts, the reader's like/boost/bookmark, and what it replies to.
  * What only the Mastodon API adds (from batch loaders outside GraphQL): link preview card, poll, mentions, hashtags,
- * custom emoji, language and audience. So this is for places that show a post compactly (the post a reply answers);
+ * custom emoji and language; the audience only as far as publicAmong can tell. So this is for places that show a post compactly (the post a reply answers);
  * a full card still reads the Mastodon API.
  */
 export const STATUS_BATCH_MAX = 12;
@@ -112,6 +112,53 @@ export function statusFromBatchNode(id: string, node: Node): Record<string, unkn
 type Seams = Pick<BonfireGraphQLRequest<unknown>, 'fetchImpl' | 'waitImpl' | 'signal'>;
 
 /**
+ * Which of these posts anyone can read. GraphQL doesn't say a post's audience, and without one a post is treated as
+ * private (cloud translation is only for public and unlisted posts: translation/plan.ts). So the same ids are asked
+ * for signed out, where Bonfire shows only what a guest may see: one that answers is public or unlisted. Public
+ * knowledge, so it is shared by every reader and kept 10 minutes; a failed check says nothing (no audience, the safe
+ * side). One more GraphQL request per page at most, none when the ids were checked lately.
+ */
+const PUBLIC_MS = 10 * 60_000, PUBLIC_MAX = 4000;
+const seenPublic = new Map<string, { until: number; open: boolean }>();
+export const _resetPublicStatuses = () => seenPublic.clear();
+export const statusPublicDocument = (n: number): string => {
+  if (!Number.isInteger(n) || n < 1 || n > STATUS_BATCH_MAX) throw new Error('Unsupported status batch size.');
+  const idx = Array.from({ length: n }, (_, i) => i);
+  return `query AtlasStatusPublic(${idx.map(i => `$id${i}:ID!`).join(',')}) { ${idx.map(i => `s${i}: status(id:$id${i}) { id objectId }`).join(' ')} }`;
+};
+export async function publicAmong(ids: string[], seams: Seams = {}): Promise<Set<string>> {
+  const now = Date.now(), open = new Set<string>();
+  const ask = ids.filter(id => {
+    const hit = seenPublic.get(id);
+    if (!hit || hit.until <= now) return true;
+    if (hit.open) open.add(id);
+    return false;
+  }).slice(0, STATUS_BATCH_MAX);
+  if (!ask.length) return open;
+  try {
+    const shown = await requestBonfireGraphQL({
+      ...seams,
+      document: statusPublicDocument(ask.length),
+      operation: 'query',
+      variables: Object.fromEntries(ask.map((id, i) => [`id${i}`, id])),
+      tolerateNotFound: true,
+      validate: data => {
+        const d = z.record(z.string(), z.unknown()).parse(data);
+        return ask.map((id, i) => { const n = z.object({ id: z.string(), objectId: text(64) }).nullish().parse(d[`s${i}`]); return !!n && n.id === id; });
+      },
+    });
+    ask.forEach((id, i) => {
+      seenPublic.set(id, { until: now + PUBLIC_MS, open: shown[i]! });
+      if (shown[i]) open.add(id);
+    });
+    while (seenPublic.size > PUBLIC_MAX) seenPublic.delete(seenPublic.keys().next().value!);
+  } catch (e) {
+    if (!(e instanceof BonfireGraphQLError) && !(e instanceof z.ZodError)) throw e;
+  }
+  return open;
+}
+
+/**
  * Reads up to STATUS_BATCH_MAX posts in one GraphQL request as the account `linkedHandle`. The map holds the posts
  * Fedizen showed this reader; an id it didn't show (gone, or not theirs to see) is simply absent, as with the
  * Mastodon API's 404; one it showed that isn't a plain post (a poll, a boost) is there as `null`, for the caller to
@@ -123,7 +170,7 @@ export async function readStatusBatch(accessToken: string, linkedHandle: string 
   if (!wanted.length) return new Map();
   if (!linkedHandle) return null;
   try {
-    const answer = await requestBonfireGraphQL({
+    const [answer, open] = await Promise.all([requestBonfireGraphQL({
       ...seams,
       document: statusBatchDocument(wanted.length),
       operation: 'query',
@@ -134,7 +181,7 @@ export async function readStatusBatch(accessToken: string, linkedHandle: string 
         const d = z.record(z.string(), z.unknown()).parse(data);
         return { me: meSchema.parse(d.me), nodes: wanted.map((_, i) => (d[`s${i}`] == null ? null : nodeSchema.parse(d[`s${i}`]))) };
       },
-    });
+    }), publicAmong(wanted, seams)]);
     // The answer is used only when it is this account's own view: the same check as every owner GraphQL read.
     if (!matchesLinkedFedizenHandle(linkedHandle, answer.me?.user?.character?.username)) return null;
     const found = new Map<string, FedizenPost | null>();
@@ -142,7 +189,8 @@ export async function readStatusBatch(accessToken: string, linkedHandle: string 
       const node = answer.nodes[i];
       if (!node) return;
       const status = statusFromBatchNode(id, node);
-      found.set(id, (status ? fromStatuses([status] as never)[0] : undefined) ?? null);
+      // A post a guest can read is public or unlisted; which of the two GraphQL can't say, so the narrower is claimed.
+      found.set(id, (status ? fromStatuses([{ ...status, ...(open.has(id) ? { visibility: 'unlisted' } : {}) }] as never)[0] : undefined) ?? null);
     });
     return found;
   } catch (e) {
