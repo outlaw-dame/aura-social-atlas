@@ -62,3 +62,15 @@ query could also remain across a changed authorization epoch.
 - This is intentionally NOT described as a cross-replica authorization
   witness. A durable provider-issued revision/lease remains a release
   dependency under issue #344.
+
+## Tombstone data minimization
+
+A previously rendered reply may disappear from a complete current provider
+conversation because its author was blocked, muted, deleted or its audience
+changed. The original tombstone implementation retained old author, handle,
+profile URL, timestamp and the full nested `replyTo.post` object. All such
+fields must be removed from placeholder objects. Preserve only the opaque
+post ID and optional bare parent status ID required for thread topology;
+a neutral placeholder label substitutes for the original author. This
+minimization applies to both current deletions and legacy placeholders that
+could remain in a retained client view.
