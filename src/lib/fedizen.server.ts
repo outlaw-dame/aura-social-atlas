@@ -286,7 +286,7 @@ export async function finishConnect(userId: string, code: string, state: string)
   // Lock this owner's grant before any storage lookup or upsert. Previous
   // handlers may hold an old bearer even after their 15-second cache entry
   // expired. They must not dispatch while we replace the connection.
-  const endChange = beginConnectionChange(userId);
+  const endChange = beginConnectionChange(userId, true);
   try {
     await forgetConnection(userId);
     const previousGrant = await connectionFor(db, userId);
@@ -301,7 +301,8 @@ export async function finishConnect(userId: string, code: string, state: string)
     // owner-consented OAuth exchange and durable DB upsert.
     const nextKey = await accountKey(grant.access_token);
     activateAccountGrantAfterConnect(nextKey);
-    rememberOwnerGrant(userId, nextKey);
+    // Capacity was reserved before the DB upsert; no valid grant is evicted.
+    if (!rememberOwnerGrant(userId, nextKey)) throw new Error('Fedizen connection capacity exceeded.');
     return { ok: true as const };
   } finally {
     endChange();
@@ -333,40 +334,47 @@ const connections = new Map<string, ConnectionEntry>();
  * Connection changes are serialized per owner in this process, not across
  * owners. Preserve the last observed bearer hash beyond the 15-second
  * Supabase cache TTL: a late-start handler can still hold the old token.
- * The bounded ledger retires evicted hashes (fail closed, never raw tokens).
+ * Never evict an existing ACTIVE owner merely to admit another user. When
+ * capacity is reached, reject new owner admission (fail closed) until the
+ * process is rescaled with a distributed authority/lease implementation.
  */
 const changingConnections = new Set<string>();
 const ownerGrantKeys = new Map<string, string>();
 const OWNER_GRANT_LIMIT = 5_000;
+export function hasOwnerGrantCapacity(keys: ReadonlyMap<string, string>, userId: string, limit = OWNER_GRANT_LIMIT): boolean {
+  return keys.has(userId) || keys.size < limit;
+}
 /** Server-only owner-grant ledger; exported for deterministic race tests. */
-export function rememberOwnerGrant(userId: string, key: string): void {
+export function rememberOwnerGrant(userId: string, key: string): boolean {
+  if (!hasOwnerGrantCapacity(ownerGrantKeys, userId)) return false;
   const old = ownerGrantKeys.get(userId);
   if (old && old !== key) retireAccountGrant(old);
   ownerGrantKeys.delete(userId);
   ownerGrantKeys.set(userId, key);
-  while (ownerGrantKeys.size > OWNER_GRANT_LIMIT) {
-    const oldest = ownerGrantKeys.keys().next().value!;
-    const retiredKey = ownerGrantKeys.get(oldest)!;
-    ownerGrantKeys.delete(oldest);
-    retireAccountGrant(retiredKey);
-  }
+  return true;
 }
 /** Server-only local transaction fence; never called with browser-owned identity. */
-export function beginConnectionChange(userId: string): () => void {
+export function beginConnectionChange(userId: string, reserveNewOwner = false): () => void {
   if (changingConnections.has(userId)) throw new Error('Fedizen connection change already in progress.');
+  if (reserveNewOwner && !hasOwnerGrantCapacity(ownerGrantKeys, userId)) {
+    throw new Error('Fedizen connection capacity exceeded.');
+  }
   changingConnections.add(userId);
-  // Synchronous, before the first await or an 8-second remote revocation.
+  // Reserve a slot through OAuth's DB upsert; a concurrent owner may not
+  // exhaust capacity after consent but before the grant is tracked.
+  if (reserveNewOwner && !ownerGrantKeys.has(userId)) ownerGrantKeys.set(userId, '');
   const knownKey = ownerGrantKeys.get(userId);
   if (knownKey) retireAccountGrant(knownKey);
   connections.delete(userId);
   forgetModeration(userId);
   return () => {
+    if (ownerGrantKeys.get(userId) === '') ownerGrantKeys.delete(userId);
     connections.delete(userId);
     changingConnections.delete(userId);
   };
 }
 export async function tokenFor(userId: string) {
-  if (changingConnections.has(userId)) return null;
+  if (changingConnections.has(userId) || !hasOwnerGrantCapacity(ownerGrantKeys, userId)) return null;
   const hit = connections.get(userId);
   if (hit && hit.until > Date.now()) {
     const cached = await hit.value;
@@ -383,8 +391,7 @@ export async function tokenFor(userId: string) {
       // A stale DB response, even when its row still exists because deletion
       // failed, cannot unretire a bearer without a fresh OAuth reconnect.
       if (changingConnections.has(userId) || connections.get(userId) !== entry) return null;
-      if (!validateAccountGrant(key)) return null;
-      rememberOwnerGrant(userId, key);
+      if (!validateAccountGrant(key) || !rememberOwnerGrant(userId, key)) return null;
     }
     entry.resolved = conn;
     return conn;
