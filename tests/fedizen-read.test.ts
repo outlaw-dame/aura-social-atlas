@@ -12,7 +12,11 @@ describe('Fedizen read-side failure isolation', () => {
     [401, 200, 'expired'],
     [200, 401, 'expired'],
     [503, 200, 'unavailable'],
-    [200, 403, 'unavailable'],
+    [200, 403, 'needs-permission'],
+    [403, 200, 'needs-permission'],
+    [503, 403, 'needs-permission'],
+    [403, 429, 'needs-permission'],
+    [401, 403, 'expired'],
     [200, 502, 'unavailable'],
     [401, 502, 'expired'],
   ] as const)('combined statuses %i and %i => %s', (home, notes, expected) => {
