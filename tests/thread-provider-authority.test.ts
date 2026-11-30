@@ -28,7 +28,7 @@ describe('thread provider authorization and replay boundaries', () => {
     expect(s).toContain('deviceCacheEpoch(id) !== dispatchedEpoch');
     expect(s).toContain('selectThreadFrame(view, {');
     expect(s).toContain('ownerId: id, statusId, epoch: cacheEpoch, readerId, data: q.data');
-    expect(s).toContain('isError: q.isError, deleted,');
+    expect(s).toContain('isError: q.isError, deleted, arrivalAt: q.dataUpdatedAt,');
     expect(s).toContain('const focus = current?.data.post');
     expect(s).not.toContain('findCachedPost(');
   });
