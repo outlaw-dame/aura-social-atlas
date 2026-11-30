@@ -16,6 +16,8 @@ describe('thread provider authorization and replay boundaries', () => {
     expect(s).not.toContain('pinConversation');
     expect(s).not.toContain('stale:');
     expect(s).toContain('const startedAtEpoch = epoch.accountReadEpoch(account)');
+    expect(s).toContain('captureOwnerGrantWitness(context.userId, c.token)');
+    expect(s).toContain('isCurrentOwnerGrantWitness(grantWitness)');
     expect(s).toContain('epoch.isCurrentReadEpoch(account, startedAtEpoch)');
     expect(s).toContain("if (!mayPublish()) return { ...empty, error: 'unavailable' as const }");
   });
