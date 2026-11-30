@@ -208,23 +208,24 @@ export function useFedizen() {
       setActionBusy(true);
       setActionError(null);
       try {
-        await drop({ data: { expectedAtlasUserId: id } });
-        // A Fedizen disconnect invalidates ALL owner-bound queries, not just
-        // Home/For You. This includes Local, messages, notification groups,
-        // profiles, block/mute lists, account actions and native GraphQL pages.
-        // Never leave a stale private response accessible under the same Atlas uid.
+        // Fence local and cross-tab reads BEFORE the remote revoke call, which
+        // can take seconds. Otherwise other tabs may show old private cards
+        // while Fedizen/Supabase is already rotating the owner's grant.
+        purgedDisconnected.current = id;
+        const diskClear = clearDeviceFeedCache(id); // synchronous epoch bump
+        broadcastDeviceCacheClear(id);
+        clearHomeCache(id); clearKeptFeeds(id);
         const mine = { predicate: (q: { queryKey: readonly unknown[] }) => q.queryKey.includes(id) };
         await qc.cancelQueries(mine);
         qc.removeQueries(mine);
+        // A failed remote revocation must not undo a local privacy fence.
+        // The app can fetch afresh if the connection remains usable.
+        await drop({ data: { expectedAtlasUserId: id } });
+        await diskClear;
         const disconnected: FedizenHome = {
           connected: false, accountHandle: null, posts: [], notices: [],
         };
-        purgedDisconnected.current = id;
         qc.setQueryData(key, disconnected);
-        clearHomeCache(id); clearKeptFeeds(id);
-        // Never reuse the previous Fedizen identity after disconnect/reconnect.
-        await clearDeviceFeedCache(id);
-        broadcastDeviceCacheClear(id);
       } catch {
         setActionError({ userId: id, message: 'Could not disconnect Fedizen. Please try again.' });
       } finally {
