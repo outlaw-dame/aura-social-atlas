@@ -14,6 +14,24 @@ export type Database = {
   }
   public: {
     Tables: {
+      atlas_fedizen_shared_budget: {
+        Row: {
+          kind: string
+          sent_at: string[]
+          cooling_until: string
+        }
+        Insert: {
+          kind: string
+          sent_at?: string[]
+          cooling_until?: string
+        }
+        Update: {
+          kind?: string
+          sent_at?: string[]
+          cooling_until?: string
+        }
+        Relationships: []
+      }
       atlas_ai_keys: {
         Row: {
           ciphertext: string
@@ -411,6 +429,14 @@ export type Database = {
       atlas_disconnect_fedizen_grant: {
         Args: { p_user_id: string; p_grant_sha256: string }
         Returns: boolean
+      }
+      atlas_fedizen_budget_claim: {
+        Args: { p_kind: string; p_class: string; p_limit?: number }
+        Returns: { admitted: boolean; wait_ms: number }[]
+      }
+      atlas_fedizen_budget_cooldown: {
+        Args: { p_kind: string; p_wait_ms: number }
+        Returns: undefined
       }
     }
     Enums: {

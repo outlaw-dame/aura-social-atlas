@@ -1,6 +1,7 @@
 import { forgetMicrocache, microcached, reuseFor } from './fedizen-microcache';
 import { FEDIZEN_READ_BUDGET, fedizenReadBudget } from './fedizen-read-budget';
 import { fedizenInstanceBudget } from './fedizen-instance-budget';
+import { claimSharedFedizenBudget, shareFedizenCooldown } from './shared-fedizen-budget.server';
 import { fedizenReadMetrics, type LocalReadRefusal } from './fedizen-read-telemetry';
 import { BREAKER, mayAskFedizen, noteFedizenAnswered, noteFedizenTimeout, noteFedizenUnreached, reopenFedizenReads, fedizenPaused } from './fedizen-breaker';
 import { noteFedizenFetch as noteFetch } from './fedizen-request-stages.server';
@@ -78,6 +79,10 @@ export async function registerFedizenOAuthApp(
   redirectUri: string,
   fetcher: typeof fetch = fetch,
 ): Promise<{ client_id: string; client_secret: string }> {
+  // Registration hits /api/v1/apps and shares Fedizen's REST egress limit,
+  // even though it has no owner bearer yet. Never bypass verified mode.
+  const budget = await claimSharedFedizenBudget('rest', 'priority');
+  if (budget !== 'admitted') throw new FedizenConnectError('registration-http', budget === 'full' ? 429 : 503);
   let response: Response;
   try {
     response = await fetcher(`${FEDIZEN}/api/v1/apps`, {
@@ -95,6 +100,12 @@ export async function registerFedizenOAuthApp(
     throw new FedizenConnectError('registration-network', undefined, transportDetail(e));
   }
   if (!response.ok) {
+    if (response.status === 429) {
+      const { retryAfterMs } = await import('./fedizen-rate-limit');
+      const ms = retryAfterMs(response.headers.get('retry-after'));
+      fedizenInstanceBudget.noteLimited(ms);
+      await shareFedizenCooldown('rest', ms);
+    }
     await response.body?.cancel().catch(() => {});
     throw new FedizenConnectError('registration-http', response.status);
   }
@@ -978,7 +989,9 @@ export async function fedizenGet(token: string, path: string, opts: { requireCom
         // While reads are paused (fedizen-breaker.ts) nothing is sent, so nothing is spent: otherwise the pause's
         // refused reads would fill the minute and keep the probe and the reads after it from going out.
         if (fedizenPaused()) return { status: 503, data: [], failure: 'unreachable' as const };
-        const reservation = await fedizenInstanceBudget.reserve(strictModeration || opts.foreground ? 'priority' : opts.background ? 'background' : isStatus ? 'detail' : 'ordinary');
+        const readClass = strictModeration || opts.foreground ? 'priority'
+          : opts.background ? 'background' : isStatus ? 'detail' : 'ordinary';
+        const reservation = await fedizenInstanceBudget.reserve(readClass);
         if (!reservation) {
           return { status: 429, data: [], failure: 'refused' as const, localRefusal: 'budget' as const };
         }
@@ -993,8 +1006,21 @@ export async function fedizenGet(token: string, path: string, opts: { requireCom
             return { status: 429, data: [], failure: 'refused' as const, localRefusal: 'cooldown' as const };
           }
           if (fedizenPaused()) return { status: 503, data: [], failure: 'unreachable' as const };
-          // Keep the slot only for an actual dispatch. A refused queued read
-          // must not use another account's scarce requests-per-minute quota.
+          // After local fairness admission, claim ONE global REST slot from
+          // Postgres. A missing/failed coordinator cannot be bypassed by a
+          // second Railway replica when verified mode is active.
+          const shared = await claimSharedFedizenBudget('rest', readClass);
+          if (shared !== 'admitted') return shared === 'full'
+            ? { status: 429, data: [], failure: 'refused' as const, localRefusal: 'budget' as const }
+            : { status: 503, data: [], failure: 'unreachable' as const, localRefusal: 'capacity' as const };
+          // The DB claim can finish after a disconnect or an upstream 429.
+          // Spending a conservative DB slot is safer than dispatching an old
+          // grant; local slot is still cancelled if no fetch is sent.
+          if (!isUsableAccountGrant(account) || !isCurrentReadEpoch(account, callerEpoch))
+            return { status: 503, data: [], failure: 'unreachable' as const, localRefusal: 'stale' as const };
+          if (waitLeft(account) > 0 || fedizenInstanceBudget.isCoolingDown())
+            return { status: 429, data: [], failure: 'refused' as const, localRefusal: 'cooldown' as const };
+          if (fedizenPaused()) return { status: 503, data: [], failure: 'unreachable' as const };
           reservation.commit();
           return await sendRead(token, path, account, read, isStatus, opts);
         } finally {
@@ -1087,6 +1113,7 @@ async function sendRead(token: string, path: string, account: string, read: (typ
     if (response.status === 429) {
       const ms = noteRateLimited(account, response.headers.get('retry-after'));
       fedizenInstanceBudget.noteLimited(ms);
+      await shareFedizenCooldown('rest', ms);
       console.warn('Fedizen rate limited', { route: readRoute(path), waitSeconds: Math.round(ms / 1000) });
     } else console.warn('Fedizen read refused', { route: readRoute(path), status: response.status });
     return { status: response.status, data: [], failure: 'refused' };
@@ -1253,7 +1280,12 @@ export async function fedizenSend(token: string, method: 'POST' | 'PUT' | 'DELET
     return { status: !isUsableAccountGrant(account) || !isCurrentGrantEpoch(account, grantEpoch) ? 401 : 429, data: null };
   }
   if (!isUsableAccountGrant(account) || !isCurrentGrantEpoch(account, grantEpoch)) return { status: 401, data: null };
-  // Whatever this account changes, its earlier reads may no longer be true (its own like, boost or reply).
+  // A mutation remains single-attempt: if the distributed budget is full
+  // or unavailable, do NOT dispatch or retry an uncertain owner write.
+  const shared = await claimSharedFedizenBudget('rest', 'priority');
+  if (shared !== 'admitted') return { status: shared === 'full' ? 429 : 503, data: null };
+  if (!isUsableAccountGrant(account) || !isCurrentGrantEpoch(account, grantEpoch)) return { status: 401, data: null };
+  // Whatever this account changes, its earlier reads may no longer be true.
   forgetAccountReads(account);
   fedizenInstanceBudget.spend(); // Count an admitted owner mutation before dispatch, never retry it
   let response: Response;
@@ -1274,7 +1306,11 @@ export async function fedizenSend(token: string, method: 'POST' | 'PUT' | 'DELET
   // A 429 is instance-wide transport feedback, not owner payload. Record it
   // even when this grant was retired during the in-flight write, so other
   // owners cannot dispatch into Fedizen's Retry-After. Record exactly once.
-  if (response.status === 429) fedizenInstanceBudget.noteLimited(noteRateLimited(account, response.headers.get('retry-after')));
+  if (response.status === 429) {
+    const ms = noteRateLimited(account, response.headers.get('retry-after'));
+    fedizenInstanceBudget.noteLimited(ms);
+    await shareFedizenCooldown('rest', ms);
+  }
   forgetAccountReads(account); // and again once the write is done, in case a read landed in between
   // The upstream mutation may have committed, but its owner disconnected
   // while the response was pending. Discard the entire reply before parsing.
@@ -1324,6 +1360,9 @@ export async function fedizenUpload(token: string, file: Blob, name: string, des
     return { status: !isUsableAccountGrant(account) || !isCurrentGrantEpoch(account, grantEpoch) ? 401 : 429 };
   }
   if (!isUsableAccountGrant(account) || !isCurrentGrantEpoch(account, grantEpoch)) return { status: 401 };
+  const shared = await claimSharedFedizenBudget('rest', 'priority');
+  if (shared !== 'admitted') return { status: shared === 'full' ? 429 : 503 };
+  if (!isUsableAccountGrant(account) || !isCurrentGrantEpoch(account, grantEpoch)) return { status: 401 };
   fedizenInstanceBudget.spend(); // Count the accepted media upload before outbound dispatch
   let response: Response;
   try {
@@ -1341,7 +1380,11 @@ export async function fedizenUpload(token: string, file: Blob, name: string, des
   }
   // A retired upload's body remains forbidden, but its upstream 429 still
   // requires a shared cooldown for every active Atlas owner.
-  if (response.status === 429) fedizenInstanceBudget.noteLimited(noteRateLimited(account, response.headers.get('retry-after')));
+  if (response.status === 429) {
+    const ms = noteRateLimited(account, response.headers.get('retry-after'));
+    fedizenInstanceBudget.noteLimited(ms);
+    await shareFedizenCooldown('rest', ms);
+  }
   if (!isUsableAccountGrant(account) || !isCurrentGrantEpoch(account, grantEpoch)) {
     await response.body?.cancel().catch(() => {});
     return { status: 401 };

@@ -156,6 +156,65 @@ jobs:
           done
           docker run --rm -i --network host -e PGPASSWORD postgres:16-alpine \
             psql "${args[@]}" < ../tests/postgres/device-cache-grant.sql
+      - name: Verify atomic shared REST and GraphQL budget in real concurrent PostgreSQL
+        env:
+          PGPASSWORD: gateway_ci_password
+        run: |
+          set -euo pipefail
+          args=(--host=127.0.0.1 --username=gateway_ci --dbname=gateway_integration -v ON_ERROR_STOP=1)
+          docker run --rm -i --network host -e PGPASSWORD postgres:16-alpine \
+            psql "${args[@]}" <<'SQL'
+          DO $roles$
+          BEGIN
+            IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname='anon') THEN CREATE ROLE anon NOLOGIN; END IF;
+            IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname='authenticated') THEN CREATE ROLE authenticated NOLOGIN; END IF;
+            IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname='service_role') THEN CREATE ROLE service_role NOLOGIN BYPASSRLS; END IF;
+          END $roles$;
+          SQL
+          for replay in 1 2; do
+            docker run --rm -i --network host -e PGPASSWORD postgres:16-alpine \
+              psql "${args[@]}" < ../supabase/migrations/20261130135419_fedizen_shared_budget.sql
+          done
+          docker run --rm -i --network host -e PGPASSWORD postgres:16-alpine \
+            psql "${args[@]}" < ../tests/postgres/fedizen-shared-budget.sql
+
+          # Eight independent client connections race on the SAME budget row.
+          # Count each actual accepted claim in a separate table; merely
+          # inspecting array length could miss a lost-update over-admission.
+          docker run --rm --network host -e PGPASSWORD postgres:16-alpine \
+            psql "${args[@]}" -c '
+              TRUNCATE public.atlas_fedizen_shared_budget;
+              CREATE TABLE public.atlas_ci_budget_receipts (accepted boolean NOT NULL);'
+          statement="$(cat <<'SQL'
+          DO $race$
+          DECLARE i integer; ok boolean;
+          BEGIN
+            FOR i IN 1..16 LOOP
+              SELECT admitted INTO ok FROM public.atlas_fedizen_budget_claim('rest', 'priority', 54);
+              IF ok THEN INSERT INTO public.atlas_ci_budget_receipts (accepted) VALUES (true); END IF;
+            END LOOP;
+          END $race$;
+          SQL
+          )"
+          pids=()
+          for worker in {1..8}; do
+            docker run --rm --network host -e PGPASSWORD postgres:16-alpine \
+              psql "${args[@]}" -c "$statement" &
+            pids+=("$!")
+          done
+          for pid in "${pids[@]}"; do wait "$pid"; done
+          docker run --rm --network host -e PGPASSWORD postgres:16-alpine \
+            psql "${args[@]}" -c '
+              DO $check$
+              BEGIN
+                IF (SELECT count(*) FROM public.atlas_ci_budget_receipts) <> 54 THEN
+                  RAISE EXCEPTION $msg$Concurrent budget admitted other than 54 of 128 requests$msg$;
+                END IF;
+                IF (SELECT cardinality(sent_at) FROM public.atlas_fedizen_shared_budget WHERE kind=$kind$rest$kind$) <> 54 THEN
+                  RAISE EXCEPTION $msg$Concurrent budget ledger differs from accepted receipts$msg$;
+                END IF;
+                RAISE NOTICE $msg$PASS: 8 concurrent connections admitted exactly 54/128 REST claims$msg$;
+              END $check$;'
       - name: Verify pg_dump / pg_restore with real signing keys against disposable databases
         env:
           PGPASSWORD: gateway_ci_password
