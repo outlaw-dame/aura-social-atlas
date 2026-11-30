@@ -5,7 +5,7 @@ import { BREAKER, mayAskFedizen, noteFedizenAnswered, noteFedizenTimeout, noteFe
 import { noteFedizenFetch as noteFetch } from './fedizen-request-stages.server';
 import { FEDIZEN_USER_AGENT, transportDetail, type FedizenTransportFailure } from './fedizen-http';
 import { FEDIZEN, FEDIZEN_API_SCOPE } from './fedizen-feed';
-import { accountKey, accountReadEpoch, isCurrentReadEpoch, isUsableAccountGrant, retireAccountGrant, validateAccountGrant, activateAccountGrantAfterConnect, grantSha256, cachedStatus, forgetAccountReads, holdForLimit, keepStatus, noteRateLimited, waitLeft } from './fedizen-rate-limit';
+import { accountKey, accountReadEpoch, accountGrantEpoch, isCurrentReadEpoch, isCurrentGrantEpoch, isUsableAccountGrant, retireAccountGrant, validateAccountGrant, activateAccountGrantAfterConnect, grantSha256, cachedStatus, forgetAccountReads, holdForLimit, keepStatus, noteRateLimited, waitLeft } from './fedizen-rate-limit';
 import { forgetModeration } from './moderation-cache.server';
 import { z } from 'zod';
 
@@ -1145,8 +1145,11 @@ export async function fedizenSend(token: string, method: 'POST' | 'PUT' | 'DELET
   if (payload && !payload.success) throw new Error('Unsupported Fedizen write body.');
   const account = await accountKey(token);
   if (!isUsableAccountGrant(account)) return { status: 401, data: null };
-  if (!(await holdForLimit(account))) return { status: 429, data: null };
-  if (!isUsableAccountGrant(account)) return { status: 401, data: null };
+  const grantEpoch = accountGrantEpoch(account);
+  if (!(await holdForLimit(account))) {
+    return { status: !isUsableAccountGrant(account) || !isCurrentGrantEpoch(account, grantEpoch) ? 401 : 429, data: null };
+  }
+  if (!isUsableAccountGrant(account) || !isCurrentGrantEpoch(account, grantEpoch)) return { status: 401, data: null };
   // Whatever this account changes, its earlier reads may no longer be true (its own like, boost or reply).
   forgetAccountReads(account);
   let response: Response;
@@ -1160,29 +1163,29 @@ export async function fedizenSend(token: string, method: 'POST' | 'PUT' | 'DELET
       cache: 'no-store',
     });
   } catch (e) {
-    if (!isUsableAccountGrant(account)) return { status: 401, data: null };
+    if (!isUsableAccountGrant(account) || !isCurrentGrantEpoch(account, grantEpoch)) return { status: 401, data: null };
     console.error('Fedizen write unreachable', { why: transportDetail(e) });
     return { status: 503, data: null };
   }
   forgetAccountReads(account); // and again once the write is done, in case a read landed in between
   // The upstream mutation may have committed, but its owner disconnected
   // while the response was pending. Discard the entire reply before parsing.
-  if (!isUsableAccountGrant(account)) {
+  if (!isUsableAccountGrant(account) || !isCurrentGrantEpoch(account, grantEpoch)) {
     await response.body?.cancel().catch(() => {});
     return { status: 401, data: null };
   }
   if (!response.ok) {
     await response.body?.cancel().catch(() => {});
-    if (!isUsableAccountGrant(account)) return { status: 401, data: null };
+    if (!isUsableAccountGrant(account) || !isCurrentGrantEpoch(account, grantEpoch)) return { status: 401, data: null };
     if (response.status === 429) noteRateLimited(account, response.headers.get('retry-after'));
     return { status: response.status, data: null };
   }
   try {
     const parsed = writeReply.safeParse(await readBoundedFedizenJson(response, 65536));
-    if (!isUsableAccountGrant(account)) return { status: 401, data: null };
+    if (!isUsableAccountGrant(account) || !isCurrentGrantEpoch(account, grantEpoch)) return { status: 401, data: null };
     return { status: response.status, data: parsed.success ? parsed.data : null };
   } catch {
-    if (!isUsableAccountGrant(account)) return { status: 401, data: null };
+    if (!isUsableAccountGrant(account) || !isCurrentGrantEpoch(account, grantEpoch)) return { status: 401, data: null };
     // A 2xx with an empty or unreadable body (DELETE answers {}): the write happened, so report success without state.
     return { status: response.status, data: null };
   }
@@ -1209,8 +1212,11 @@ export async function fedizenUpload(token: string, file: Blob, name: string, des
   if (description.trim()) form.set('description', description.trim());
   const account = await accountKey(token);
   if (!isUsableAccountGrant(account)) return { status: 401 };
-  if (!(await holdForLimit(account))) return { status: 429 };
-  if (!isUsableAccountGrant(account)) return { status: 401 };
+  const grantEpoch = accountGrantEpoch(account);
+  if (!(await holdForLimit(account))) {
+    return { status: !isUsableAccountGrant(account) || !isCurrentGrantEpoch(account, grantEpoch) ? 401 : 429 };
+  }
+  if (!isUsableAccountGrant(account) || !isCurrentGrantEpoch(account, grantEpoch)) return { status: 401 };
   let response: Response;
   try {
     response = await fetch(`${FEDIZEN}/api/v2/media`, {
@@ -1223,25 +1229,25 @@ export async function fedizenUpload(token: string, file: Blob, name: string, des
       cache: 'no-store',
     });
   } catch {
-    return { status: isUsableAccountGrant(account) ? 503 : 401 };
+    return { status: (isUsableAccountGrant(account) && isCurrentGrantEpoch(account, grantEpoch)) ? 503 : 401 };
   }
-  if (!isUsableAccountGrant(account)) {
+  if (!isUsableAccountGrant(account) || !isCurrentGrantEpoch(account, grantEpoch)) {
     await response.body?.cancel().catch(() => {});
     return { status: 401 };
   }
   if (!response.ok) {
     await response.body?.cancel().catch(() => {});
-    if (!isUsableAccountGrant(account)) return { status: 401 };
+    if (!isUsableAccountGrant(account) || !isCurrentGrantEpoch(account, grantEpoch)) return { status: 401 };
     if (response.status === 429) noteRateLimited(account, response.headers.get('retry-after'));
     return { status: response.status };
   }
   try {
     const m = uploadedSchema.safeParse(await readBoundedFedizenJson(response, 65536));
-    if (!isUsableAccountGrant(account)) return { status: 401 };
+    if (!isUsableAccountGrant(account) || !isCurrentGrantEpoch(account, grantEpoch)) return { status: 401 };
     if (!m.success) return { status: 502 };
     const preview = m.data.preview_url && /^https:\/\//.test(m.data.preview_url) ? m.data.preview_url : undefined;
     return { status: response.status, id: m.data.id, ...(preview ? { preview } : {}) };
   } catch {
-    return { status: isUsableAccountGrant(account) ? 502 : 401 };
+    return { status: (isUsableAccountGrant(account) && isCurrentGrantEpoch(account, grantEpoch)) ? 502 : 401 };
   }
 }
