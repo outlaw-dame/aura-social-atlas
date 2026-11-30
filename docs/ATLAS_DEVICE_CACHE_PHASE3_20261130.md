@@ -9,7 +9,7 @@ This phase introduces a **random database-backed cache partition version**, not 
 
 ## Implementation
 
-- Migration: `supabase/migrations/20261130125000_fedizen_device_cache_generation.sql` adds `cache_generation uuid NOT NULL DEFAULT gen_random_uuid()` to `fedizen_connections`. A row trigger rotates the value when bearer/scope/handle changes. Explicit renewal rotates it **even with the same strings**; the usual signed-in OAuth flow saves the nonce before the result becomes available.
+- Migration: `supabase/migrations/20261130131540_fedizen_device_cache_generation.sql` adds `cache_generation uuid NOT NULL DEFAULT gen_random_uuid()` to `fedizen_connections`. A row trigger rotates the value when bearer/scope/handle changes. Explicit renewal rotates it **even with the same strings**; the usual signed-in OAuth flow saves the nonce before the result becomes available.
 - Server status: `getFedizenDeviceCacheStatus` requires the Supabase-authenticated owner, has no browser-supplied user ID, and reads the CURRENT row in the database instead of `tokenFor`'s 15-second process cache. The status returns only handle, ability flags and the opaque version—never a raw bearer or bearer fingerprint.
 - Migration unavailability or DB error **fails closed for browser persistence**. Normal Fedizen functions continue working through their existing authenticated paths; the browser does not treat an old localStorage/IndexedDB copy as authorized.
 - `readDeviceFeed`, `readIndexedPost` and `writeDeviceFeed` require the exact grant generation. Old v1/v2 rows that lack it are ignored, rather than migrated into a new grant. Both grant version and durable on-disk deletion fence must match on every write.
