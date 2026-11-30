@@ -51,7 +51,7 @@ describe('distributed Fedizen transport budget', () => {
   });
 
   test('database ledger stores no user secrets and limits REST and GraphQL independently', () => {
-    const sql = readFileSync('supabase/migrations/20261130145000_fedizen_shared_budget.sql', 'utf8');
+    const sql = readFileSync('supabase/migrations/20261130135419_fedizen_shared_budget.sql', 'utf8');
     expect(sql).toContain("kind IN ('rest', 'graphql')");
     expect(sql).toContain('SELECT b.sent_at, b.cooling_until');
     expect(sql).toContain('FOR UPDATE');
