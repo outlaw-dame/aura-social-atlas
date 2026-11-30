@@ -137,10 +137,29 @@ export function retireAccountGrant(account: string): void {
     requireValidatedGrant = true;
   }
 }
-/** Call only after a fresh, owner-scoped DB connection lookup succeeds. */
-export function validateAccountGrant(account: string): void {
-  const wasRetired = retiredGrants.delete(account);
-  if (wasRetired) forgetAccountReads(account);
+/**
+ * A DB lookup establishes that a non-retired grant is still connected. It
+ * cannot resurrect a locally retired bearer: after a failed delete, the old
+ * DB row may still exist, and a lookup racing disconnect can observe it.
+ * Only successful owner-consented OAuth reconnect may clear retirement.
+ */
+export function validateAccountGrant(account: string): boolean {
+  if (retiredGrants.has(account)) return false;
+  // Once bounded retirement history has overflowed, a previously retired
+  // hash could have been evicted. Fail closed for unknown keys rather than
+  // reactivating it through a stale DB row.
+  if (requireValidatedGrant && !validatedGrants.has(account)) return false;
+  validatedGrants.delete(account);
+  validatedGrants.add(account);
+  while (validatedGrants.size > ACCOUNT_LIMIT) validatedGrants.delete(validatedGrants.values().next().value!);
+  return true;
+}
+
+/** Call only after the owner completes a fresh OAuth grant and DB upsert. */
+export function activateAccountGrantAfterConnect(account: string): void {
+  retiredGrants.delete(account);
+  // Also clears in-flight reads for any older bearer with the same hash.
+  forgetAccountReads(account);
   validatedGrants.delete(account);
   validatedGrants.add(account);
   while (validatedGrants.size > ACCOUNT_LIMIT) validatedGrants.delete(validatedGrants.values().next().value!);
