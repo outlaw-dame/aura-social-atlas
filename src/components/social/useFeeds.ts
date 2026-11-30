@@ -52,7 +52,7 @@ function useDeviceFeedReady(id: string | undefined, feed: KeptFeed):
     }).catch(() => { if (active) setDone({ id, ownerHandle: null }); });
     return () => { active = false; };
   }, [id, feed, qc]);
-  return { ready: !!id && done?.id === id, ownerHandle: done?.id === id ? done.ownerHandle : null };
+  return { ready: !!id && done?.id === id, ownerHandle: done && done.id === id ? done.ownerHandle : null };
 }
 
 /** For You, read through the person's Fedizen connection. */
@@ -68,7 +68,7 @@ export function useForYou(enabled: boolean) {
     staleTime: q => (q.state.data?.error ? 0 : DEVICE_FEED_FRESH_MS),
     // A restored first page cannot fetch its older cursor while marked kept. Revalidate at expiry
     // even if the reader stays on this tab without focusing/remounting it.
-    refetchInterval: q => q.state.data?.kept
+    refetchInterval: q => (q.state.data as { kept?: boolean } | undefined)?.kept
       ? Math.max(1_000, q.state.dataUpdatedAt + DEVICE_FEED_FRESH_MS - Date.now()) : false,
   });
   useKeep(id, 'foryou', device.ownerHandle, q.data, q.dataUpdatedAt);
@@ -269,7 +269,7 @@ export function useLocalFeed() {
     queryKey: ['fedizen-local', id],
     queryFn: () => read({ data: { expectedAtlasUserId: id! } }),
     enabled: !!id && device.ready, staleTime: q => (q.state.data?.error ? 0 : DEVICE_FEED_FRESH_MS),
-    refetchInterval: q => q.state.data?.kept
+    refetchInterval: q => (q.state.data as { kept?: boolean } | undefined)?.kept
       ? Math.max(1_000, q.state.dataUpdatedAt + DEVICE_FEED_FRESH_MS - Date.now()) : false,
   });
   useKeep(id, 'local', device.ownerHandle, q.data, q.dataUpdatedAt);
