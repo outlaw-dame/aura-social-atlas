@@ -48,7 +48,7 @@ export function useDeviceFeedReady(uid: string | undefined, feed: DeviceFeed): {
     else discardKeptFeed(uid, feed);
     const key = [feed === 'home' ? 'fedizen-home' : feed === 'foryou' ? 'fedizen-foryou' : 'fedizen-local', uid];
     void qc.fetchQuery({
-      queryKey: ['fedizen-cache-identity', uid],
+      queryKey: ['fedizen-status', uid],
       queryFn: () => statusRef.current(),
       // Always check server grant state on a new hydrate, not a cached identity
       // from an earlier OAuth connection. Concurrent fetches still join.
@@ -63,7 +63,7 @@ export function useDeviceFeedReady(uid: string | undefined, feed: DeviceFeed): {
         // First cancel every stale account-bound response; never let an old
         // in-flight query settle after the new identity was verified.
         const mine = { predicate: (q: { queryKey: readonly unknown[] }) => q.queryKey.includes(uid) &&
-          q.queryKey[0] !== 'fedizen-cache-identity' };
+          q.queryKey[0] !== 'fedizen-status' };
         await qc.cancelQueries(mine);
         qc.removeQueries(mine);
       }
