@@ -40,34 +40,16 @@ async function hydratedHome(
 }
 
 /**
- * Native GraphQL and its REST hydration must be one owner-authorized batch,
- * not a series of private requests whose response outlives a grant revoked
- * by another Railway process. This helper is server-only and invoked only
- * after requireSupabaseAuth and assertFedizenSessionIntent.
- *
- * tokenFor is a bounded process-local convenience, NOT the durable witness.
- * With the verified Phase 10 flag, authorizedOwnerReadBatch checks the
- * canonical owner row before the first native Me query and again after
- * every awaited GraphQL/REST/enrichment step and local moderation epoch.
+ * Dynamically import the privileged server-only owner gate. This module is
+ * also imported by the browser for the native-read flag helper; never expose
+ * tokenFor, access_token, or a raw owner-grant RPC to client bundles.
  */
-type NativeAuthorizedBatch<T> =
-  | { kind: 'ok'; value: T }
-  | { kind: 'disconnected' }
-  | { kind: 'unavailable' };
-
 async function nativeAuthorizedOwnerBatch<T>(
   ownerId: string,
   read: () => Promise<T>,
-): Promise<NativeAuthorizedBatch<T>> {
-  const [{ tokenFor }, { authorizedOwnerReadBatch }] = await Promise.all([
-    import('./fedizen.server'), import('./durable-owner-grant.server'),
-  ]);
-  const grant = await tokenFor(ownerId);
-  if (!grant) return { kind: 'disconnected' };
-  const checked = await authorizedOwnerReadBatch(ownerId, grant.access_token, read);
-  return checked.authorized
-    ? { kind: 'ok', value: checked.value }
-    : { kind: 'unavailable' };
+): Promise<import('./bonfire-native-owner-authority.server').NativeAuthorizedBatch<T>> {
+  const authority = await import('./bonfire-native-owner-authority.server');
+  return authority.nativeAuthorizedOwnerBatch(ownerId, read);
 }
 
 /**
