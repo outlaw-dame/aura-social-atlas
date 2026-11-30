@@ -20,7 +20,7 @@ describe('thread provider authorization and replay boundaries', () => {
     expect(s).toContain('isCurrentOwnerGrantWitness(grantWitness)');
     expect(s).toContain('epoch.isCurrentReadEpoch(account, startedAtEpoch)');
     expect(s).toContain("if (!mayPublish() || !(await isCurrentOwnerGrantWitness(grantWitness)))");
-    expect((s.match(/isCurrentOwnerGrantWitness\\(grantWitness\\)/g) ?? []).length).toBe(2);
+    expect((s.match(/isCurrentOwnerGrantWitness\(grantWitness\)/g) ?? []).length).toBe(2);
   });
 
   test('a new viewer mount or account/epoch must reauthorize before rendering a post seed', () => {
