@@ -52,7 +52,7 @@ describe('browser feed cache is bound to the exact current OAuth grant', () => {
     const finish = server.slice(start, end);
     expect(finish).toContain('const cacheGeneration = crypto.randomUUID()');
     expect(finish).toContain('cache_generation: cacheGeneration');
-    const migration = file('supabase/migrations/20261130125000_fedizen_device_cache_generation.sql');
+    const migration = file('supabase/migrations/20261130131540_fedizen_device_cache_generation.sql');
     expect(migration).toContain('ADD COLUMN IF NOT EXISTS cache_generation uuid NOT NULL DEFAULT gen_random_uuid()');
     expect(migration).toContain('BEFORE UPDATE ON public.fedizen_connections');
     expect(migration).toContain('NEW.scope IS DISTINCT FROM OLD.scope');
