@@ -11,6 +11,7 @@ import { mergeNativeBonfirePages, nativeCardsToRead, nextNativeHomeCursor, recon
 import { isEmbeddedPreview } from '@/lib/bonfire-auth';
 import { broadcastDeviceCacheClear } from '@/lib/device-cache-signals';
 import { useDeviceFeedReady } from './useDeviceFeedCache';
+import { revokeOwnerDeviceFeeds } from '@/lib/device-cache-policy';
 
 /** Personal, server-authorized Fedizen feed; cached only under the Atlas user ID. */
 export function useFedizen() {
@@ -46,11 +47,12 @@ export function useFedizen() {
       return answer;
     },
     enabled: !!id && device.ready,
-    // Home cannot be eternally fresh: remote Fedizen moderation/deletion can
-    // change without Atlas making a mutation. This is a bounded best-effort
-    // recheck, NOT a substitute for provider-issued policy revisions.
+    // Home cannot be eternally fresh. The VISIBLE Home view's current-head
+    // check is the one authoritative focus revalidation: a separate automatic
+    // query refetch here can replace the first page before that check detects
+    // removed posts, leaving old native/older-cursor pages visible.
     staleTime: 30_000,
-    refetchOnWindowFocus: true,
+    refetchOnWindowFocus: false,
   });
   // Store only a complete, current, owner-matching server answer, not the
   // restored copy or the server's fallback during upstream failure.
@@ -189,7 +191,12 @@ export function useFedizen() {
     actionBusy,
     embedded,
     queryError: q.isError,
-    retry: () => { void q.refetch(); if (shouldRequestNativeBonfireHome(!!id && device.ready, safeHome)) void nativeQuery.refetch(); },
+    retry: () => {
+      if (!id) return;
+      // An explicit refresh starts from an empty owner-fenced cache rather
+      // than letting a new first page coexist with stale native/older pages.
+      void revokeOwnerDeviceFeeds(qc, id);
+    },
     connect: async () => {
       if (!id || pending.current) return;
       pending.current = true;
