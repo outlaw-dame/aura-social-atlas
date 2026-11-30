@@ -25,7 +25,8 @@ const MAX_ENTRIES = 400;
 
 /** How long a 200 for this path may be reused: 0 = join reads in flight only. */
 export function reuseFor(path: string): number {
-  if (/^\/api\/v1\/statuses\/[^/?]+\/context$/.test(path)) return 0;
+  // Status bodies have no externally invalidated revision witness.
+  if (/^\/api\/v1\/statuses\/[^/?]+(?:\/context)?$/.test(path)) return 0;
   if (path === '/api/v2/instance') return LONG_MS;
   return MICRO_MS;
 }
