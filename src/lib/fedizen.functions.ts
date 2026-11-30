@@ -64,6 +64,8 @@ export const getFedizenDeviceCacheStatus = createServerFn({ method: 'GET' })
       cacheGeneration: c.generation,
       canWrite: c.connected && hasScope(c.scope, 'write'),
       nativeReadEnabled: c.connected && process.env['ATLAS_BONFIRE_NATIVE_GRAPHQL_READS'] === 'verified',
+      /** Feature negotiated by authenticated server status, never by trusting a browser flag. */
+      conditionalLocalEnabled: c.connected && process.env['ATLAS_LOCAL_SYNC_MODE'] === 'verified',
     };
   });
 
