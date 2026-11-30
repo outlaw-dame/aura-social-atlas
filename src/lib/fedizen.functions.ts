@@ -369,11 +369,13 @@ const cursorInput = z.string().min(1).max(512);
  * previews' creators are found within `budget` on the first page and a shorter one on older pages, which the reader
  * hasn't reached yet and shouldn't wait on.
  */
-async function timelinePage(token: string, path: string, max: string | undefined): Promise<{ status: number; posts: FedizenPost[]; next?: string }> {
+async function timelinePage(token: string, path: string, max: string | undefined,
+  freshProvider = false): Promise<{ status: number; posts: FedizenPost[]; next?: string }> {
   const { fedizenGet, PAGE_CURSOR } = await import('./fedizen.server');
   const cursor = max ? encodeURIComponent(max) : undefined;
   if (cursor && !PAGE_CURSOR.test(cursor)) return { status: 400, posts: [] };
-  const r = await fedizenGet(token, `${path}${cursor ? `&max_id=${cursor}` : ''}`).catch(() => null);
+  const r = await fedizenGet(token, `${path}${cursor ? `&max_id=${cursor}` : ''}`,
+    freshProvider ? { freshProvider: true } : {}).catch(() => null);
   if (!r || r.status !== 200) return { status: r?.status ?? 0, posts: [] };
   return { status: 200, posts: await withArticleAuthors(fromStatuses(r.data as never), cursor ? 800 : 2000, token), ...(r.next ? { next: r.next } : {}) };
 }
@@ -882,7 +884,7 @@ export const getFedizenLocal = createServerFn({ method: 'GET' }).middleware([req
     const { deviceCacheConnection } = await import('./fedizen.server');
     const first = mayCheck ? await deviceCacheConnection(context.userId).catch(() => null) : null;
     const currentKey = mayCheck ? await (await import('./fedizen-rate-limit')).accountKey(c.token) : null;
-    const r = await timelinePage(c.token, '/api/v1/timelines/local?limit=20', data.max);
+    const r = await timelinePage(c.token, '/api/v1/timelines/local?limit=20', data.max, mayCheck);
     if (r.status !== 200) return { posts: [], error: r.status ? problem(r.status) : 'unavailable' };
     const full = { posts: r.posts, ...(r.next ? { next: r.next } : {}) };
     if (data.cached && first && currentKey === first.grantKey &&
