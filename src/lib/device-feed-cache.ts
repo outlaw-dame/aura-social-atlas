@@ -74,6 +74,14 @@ async function settled<T>(db: IDBDatabase, stores: string[], mode: IDBTransactio
 export function cacheableFeedSnapshot<T extends { posts?: unknown[]; error?: unknown; kept?: unknown }>(
   feed: DeviceFeed, data: T): boolean {
   if (!data || typeof data !== 'object' || data.error || data.kept || !Array.isArray(data.posts) || !data.posts.length) return false;
+  // A stale/corrupt browser record is not trusted merely because it has a
+  // plausible array. Fedizen's normalized feed cards always carry these fields.
+  if (!data.posts.every(candidate => {
+    if (!candidate || typeof candidate !== 'object') return false;
+    const p = candidate as { id?: unknown; paragraphs?: unknown };
+    return typeof p.id === 'string' && p.id.length > 0 && p.id.length <= 512 &&
+      Array.isArray(p.paragraphs) && p.paragraphs.every(part => typeof part === 'string');
+  })) return false;
   // For You may return a degraded but non-error page when any source was refused.
   // Never persist that incomplete result as a fresh answer.
   const missing = (data as { missing?: unknown }).missing;
