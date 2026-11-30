@@ -43,3 +43,9 @@ Mastodon's documented block/mute lists are paginated identity APIs, **not** a ve
 3. Baselines and candidate metrics: cold/warm first safe paint, total REST/GraphQL provider calls per minute, provider 429 vs Atlas local refusal, RPC latency, request coalescing, Home first-page reconciliation/eviction frequency, reading position under high arrival rate.
 4. Browser tests: Chrome, Firefox, WebKit/iOS. Avoid claiming cross-replica coverage from single-process Playwright or PostgreSQL unit tests.
 5. Do not merge until reviewed and accepted; both `ATLAS_FEDIZEN_SHARED_BUDGET` and `ATLAS_LOCAL_SYNC_MODE` remain off by default; staging Railway still runs `main` and one replica.
+
+## Additional in-flight denial and pending-edit hardening
+
+- A definitive owner authorization denial now takes precedence over an unrelated Home Query object update that happened during the network request. The denial is ignored only after the active Atlas owner or device-cache authorization epoch actually changes. This removes the query-reference race that could leave denied cards visible. A transient rate limit/outage still does not revoke a previously authorized page.
+- A successful provider current-head check also refreshes matching **pending** ("N new posts") post bodies, not only the visible first page. This keeps external edits/visibility data current before the user reveals the waiting cards, without inserting other unseen posts.
+- Unit coverage directly exercises denial generation matching, transport error handling, and waiting-card edit refresh. Exact-head CI must be repeated after these changes; the older success on `93407006...` cannot be reused as acceptance for the new commit.
