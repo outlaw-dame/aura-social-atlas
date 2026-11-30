@@ -405,7 +405,10 @@ export type Database = {
       [_ in never]: never
     }
     Functions: {
-      [_ in never]: never
+      atlas_disconnect_fedizen_grant: {
+        Args: { p_user_id: string; p_grant_sha256: string }
+        Returns: boolean
+      }
     }
     Enums: {
       [_ in never]: never
