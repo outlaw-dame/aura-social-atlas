@@ -37,7 +37,12 @@ export function useForYou(enabled: boolean) {
   });
   useKeep(id, 'foryou', device.ownerHandle, device.fenceVersion, q.data, q.dataUpdatedAt,
     lastServerResult.current);
-  return q;
+  // A disabled TanStack query can still expose its PREVIOUS cached data.
+  // Never render it while the new Fedizen identity is unresolved. A failed
+  // status lookup permits only this mount's fresh server-authorized answer.
+  const visible = device.ready &&
+    (!!device.ownerHandle || (!!q.data && q.data === lastServerResult.current));
+  return visible ? q : { ...q, data: undefined, isLoading: !!id };
 }
 
 /** Keeps a feed's first page on this device once it came back whole (not a copy read back, not an error). */
@@ -246,7 +251,10 @@ export function useLocalFeed() {
   });
   useKeep(id, 'local', device.ownerHandle, device.fenceVersion, q.data, q.dataUpdatedAt,
     lastServerResult.current);
-  const older = useOlderPages(['fedizen-local', id], q.data?.posts ?? EMPTY, q.data?.next, (max: string) => read({ data: { expectedAtlasUserId: id!, max } }), !!id && !!q.data && !q.data.error && !(q.data as { kept?: true }).kept);
-  return { q, older, connected: !!id && !!q.data && !q.data.error };
+  const visible = device.ready &&
+    (!!device.ownerHandle || (!!q.data && q.data === lastServerResult.current));
+  const safe = visible ? q : { ...q, data: undefined, isLoading: !!id };
+  const older = useOlderPages(['fedizen-local', id], safe.data?.posts ?? EMPTY, safe.data?.next, (max: string) => read({ data: { expectedAtlasUserId: id!, max } }), !!id && !!safe.data && !safe.data.error && !(safe.data as { kept?: true }).kept);
+  return { q: safe, older, connected: !!id && !!safe.data && !safe.data.error };
 }
 const EMPTY: FedizenPost[] = [];
