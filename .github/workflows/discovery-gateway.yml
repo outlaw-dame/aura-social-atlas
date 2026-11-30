@@ -213,10 +213,9 @@ jobs:
           browser="$(command -v google-chrome || command -v chromium || command -v chromium-browser)"
           test -n "$browser"
           fixture="$(mktemp -d)"
-          profile="$(mktemp -d)"
           cleanup() {
             if [ -n "${server:-}" ]; then kill "$server" >/dev/null 2>&1 || true; fi
-            rm -rf "$fixture" "$profile"
+            rm -rf "$fixture"
           }
           trap cleanup EXIT
           bun build src/lib/device-feed-cache.ts src/lib/device-cache-signals.ts \
@@ -233,20 +232,8 @@ jobs:
             sleep 0.2
           done
           test "$ready" -eq 1
-          timeout 60s "$browser" --headless=new --no-sandbox \
-            --disable-gpu --disable-dev-shm-usage --disable-background-timer-throttling \
-            --user-data-dir="$profile" --virtual-time-budget=18000 --dump-dom \
-            http://127.0.0.1:4123/device-cache-matrix.html \
-            >"$fixture/browser-dom.txt" 2>"$fixture/browser-stderr.txt" || {
-              tail -80 "$fixture/browser-stderr.txt"
-              exit 1
-            }
-          if ! grep -q 'data-result="PASS"' "$fixture/browser-dom.txt"; then
-            grep -oE 'FAIL: [^<]+' "$fixture/browser-dom.txt" || true
-            tail -50 "$fixture/browser-stderr.txt"
-            exit 1
-          fi
-          grep -oE 'PASS: [^<]+' "$fixture/browser-dom.txt" | head -1
+          bun scripts/verify-device-cache-chromium.mjs "$browser" \
+            http://127.0.0.1:4123/device-cache-matrix.html
       - name: Build Atlas client
         run: bun run build
       - name: Device Lab sample data still matches the app's server functions
