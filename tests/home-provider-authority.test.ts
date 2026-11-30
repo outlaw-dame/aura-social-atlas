@@ -103,6 +103,27 @@ describe('provider-authoritative Home first-page reconciliation', () => {
     expect(transport).toContain("opts.freshProvider ? 0 : reuseFor(path)");
   });
 
+  test('pending preview and its author faces are never shared across Atlas owner or moderation epoch', () => {
+    const hook = code('src/components/social/useHomeTimeline.ts');
+    expect(hook).toContain('useSyncExternalStore(subscribeEpoch, readEpoch, () => 0)');
+    expect(hook).toContain('waitingState.ownerId === id && waitingState.epoch === cacheEpoch');
+    expect(hook).toContain('previous.ownerId === id && previous.epoch === cacheEpoch');
+    expect(hook).toContain('deviceCacheEpoch(id) !== cacheEpoch');
+    expect(hook).toContain('activeUser.current !== id');
+    expect(hook).toContain('state.current = { posts, pending, slowMode, enabled }');
+  });
+
+  test('a concurrent 401 on notifications cannot leak a partial 200 Home body', () => {
+    const server = code('src/lib/fedizen.functions.ts');
+    const home = server.slice(server.indexOf('export const getFedizenHome = '),
+      server.indexOf('export const getGroupedNotifications = '));
+    expect(home).toContain("if (error === 'expired') return {");
+    expect(home).toContain('posts: [], notices: [], error,');
+    const latest = server.slice(server.indexOf('export const getFedizenHomeLatest'),
+      server.indexOf('/** Feed enrichment lives'));
+    expect(latest).toContain("if (n?.status === 401) return { posts: [], error: 'expired' }");
+  });
+
   test('post removals revoke all owner feed families, including native Home and older cursor pages', () => {
     const hook = code('src/components/social/useHomeTimeline.ts');
     expect(hook).toContain('homeHeadHasMissingEntries([...waiting.posts, ...cached.posts], r.posts)');
