@@ -13,6 +13,7 @@ import { fullAcct } from '@/lib/fedizen-feed';
 import { LIVE_NOTICE_EVENT, LIVE_POST_EVENT } from './LiveUpdates';
 import { deletedPosts } from './useOwnPosts';
 import { deviceCacheEpoch, subscribeDeviceCacheEpoch } from '@/lib/device-feed-cache';
+import { mayRenderThreadBody } from '@/lib/thread-render-authority';
 
 const SORT_KEY = 'atlas.thread.sort';
 function savedSort(): ReplySort {
@@ -140,12 +141,10 @@ export function useThread(statusId: string | null, _seed?: FedizenPost) {
     return () => { clearTimeout(timer); window.removeEventListener(LIVE_POST_EVENT, onPost); window.removeEventListener(LIVE_NOTICE_EVENT, soon); };
   }, [statusId, refetch]);
 
-  const current = view && view.id === statusId && view.ownerId === id &&
-    view.epoch === cacheEpoch && view.readerId === readerId &&
-    // TanStack may retain the last successful data when a refetch throws.
-    // An error cannot re-authorize that old reply body just because the
-    // object identity has not changed.
-    !q.isError && view.source === q.data && !!q.data?.post ? view : null;
+  const current = mayRenderThreadBody(view, {
+    ownerId: id, statusId, epoch: cacheEpoch, readerId, data: q.data,
+    isError: q.isError,
+  }) ? view : null;
   // No tapped-post seed, cross-feed cache search or retained thread can
   // authorize a status before the current Fedizen reader has answered.
   const focus = current?.data.post;
