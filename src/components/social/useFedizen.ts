@@ -79,9 +79,14 @@ export function useFedizen() {
   }, [id, device.ready, device.status, qc]);
   // Hide old in-memory Home while verifying the owner. If the identity changed,
   // never reveal the previous Fedizen account's cards during revalidation.
-  const safeHome = device.ready && device.status && q.data &&
-    (q.data.connected === false || (device.status.connected &&
-      q.data.accountHandle === device.ownerHandle)) ? q.data : undefined;
+  const safeHome = device.ready && q.data &&
+    (q.data.connected === false ||
+      (device.status?.connected && q.data.accountHandle === device.ownerHandle) ||
+      // If the separate identity lookup failed, the hydration gate first
+      // removed ALL old Home data. This is a newly fetched server response,
+      // not a browser snapshot or an assumed authorization.
+      (!device.status && q.data.connected && !q.data.savedAt &&
+        !(q.data as FedizenHome & { kept?: boolean }).kept)) ? q.data : undefined;
   const nativeKey = ['bonfire-native-home', id] as const;
   const nativeQuery = useInfiniteQuery({
     queryKey: nativeKey,
