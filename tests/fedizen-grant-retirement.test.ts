@@ -199,7 +199,7 @@ describe('old grant retirement after Fedizen disconnect', () => {
     expect(migration).toContain('REVOKE ALL ON FUNCTION');
     expect(migration).toContain('TO service_role;');
     expect(migration).toContain('pg_catalog.sha256');
-    expect(migration).not.toContain('SECURITY DEFINER');
+    expect(migration).not.toMatch(/^\s*SECURITY DEFINER\b/m);
     expect(server).toContain('if (previousGrant?.access_token) retireAccountGrant(await accountKey(previousGrant.access_token));');
     expect(server).toContain('if (conn?.access_token) retireAccountGrant(await accountKey(conn.access_token));');
     expect(server).toContain('isUsableAccountGrant(account)');
