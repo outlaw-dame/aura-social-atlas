@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Atlas simulated second tab</title></head>
+<body>
+<script>
+  // Test storage-event fallback in a fresh browsing context. This is not
+  // production feature detection or a browser flag.
+  if (location.search.includes('storage-only')) window.BroadcastChannel = undefined;
+</script>
+<script type="module">
+import { deviceCacheEpoch, readDeviceCacheFence, writeDeviceFeed } from './device-feed-cache.js';
+import { subscribeDeviceCacheClears } from './device-cache-signals.js';
+let signals = 0;
+const unsubscribe = subscribeDeviceCacheClears(() => { signals++; });
+window.addEventListener('pagehide', unsubscribe);
+window.cacheChild = {
+  signalCount: () => signals,
+  witness: async uid => ({
+    epoch: deviceCacheEpoch(uid),
+    fence: await readDeviceCacheFence(uid),
+  }),
+  lateWrite: (uid, ownerHandle, epoch, oldFence) =>
+    writeDeviceFeed(uid, 'local', ownerHandle, {
+      posts: [{ id: 'old-from-other-tab', statusId: 'old-from-other-tab', paragraphs: ['stale'] }],
+    }, Date.now(), epoch, oldFence),
+};
+</script></body></html>
