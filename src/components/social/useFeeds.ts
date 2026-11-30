@@ -1,5 +1,5 @@
 import type { KeptFeed } from '@/lib/kept-feeds';
-import { DEVICE_FEED_FRESH_MS, deviceCacheEpoch, writeDeviceFeed } from '@/lib/device-feed-cache';
+import { DEVICE_FEED_FRESH_MS, deviceCacheEpoch, readDeviceCacheFence, writeDeviceFeed } from '@/lib/device-feed-cache';
 import { useEffect, useRef, useSyncExternalStore } from 'react';
 import { useQueries, useQuery, useQueryClient, type InfiniteData } from '@tanstack/react-query';
 import { useServerFn } from '@tanstack/react-start';
@@ -249,9 +249,13 @@ export function useLocalFeed() {
       if (!id) throw new Error('Atlas user is not signed in.');
       const queryKey = ['fedizen-local', id];
       const epoch = deviceCacheEpoch(id);
-      const saved = qc.getQueryData<{
-        posts: FedizenPost[]; next?: string; error?: unknown; kept?: boolean
-      }>(queryKey);
+      // The last IndexedDB page is provisional, not placed in the renderable
+      // React Query cache. Local only can propose its exact digest; the server
+      // MUST fetch a fresh provider page before acknowledging a match.
+      const saved = device.candidate?.data as
+        | { posts: FedizenPost[]; next?: string; kept: true; error?: unknown }
+        | undefined;
+      const previousVisible = qc.getQueryData(queryKey);
       // Only a database-grant-verified, persisted PUBLIC first page may be
       // proposed. Neither a stale in-memory response nor a client-provided
       // digest can bypass Fedizen: the server independently fetches the page.
@@ -264,11 +268,15 @@ export function useLocalFeed() {
         expectedAtlasUserId: id, ...(cached ? { cached } : {}),
       } });
       if (response.unchanged) {
-        const current = qc.getQueryData<typeof saved>(queryKey);
-        // A moderation change, reconnect, sign-out or another in-flight
-        // query can replace or delete the old page while Fedizen was read.
-        // Failing this check is a real cache MISS, never a successful read.
-        if (!cached || !saved || current !== saved || epoch !== deviceCacheEpoch(id) ||
+        const current = qc.getQueryData(queryKey);
+        // An asynchronous moderation change, reconnect or other query may
+        // replace data while Fedizen reads. A suspended tab can miss the
+        // broadcast, so independently recheck the durable IndexedDB fence
+        // AFTER the provider response, not just the JS process epoch.
+        const fence = await readDeviceCacheFence(id);
+        if (!cached || !saved || current !== previousVisible ||
+            epoch !== deviceCacheEpoch(id) || device.fenceVersion === null ||
+            fence !== device.fenceVersion ||
             (await localPageDigest(saved)) !== cached.digest) {
           throw new Error('Verified Local snapshot changed during refresh.');
         }
