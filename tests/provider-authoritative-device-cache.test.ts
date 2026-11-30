@@ -76,6 +76,16 @@ describe('provider-authoritative, provisional device cache', () => {
     expect(local).not.toContain("const saved = qc.getQueryData<");
   });
 
+  test('server-confirmed first-page cache write witnesses survive TanStack structural sharing', () => {
+    const home = text('src/components/social/useFedizen.ts');
+    const feeds = text('src/components/social/useFeeds.ts');
+    expect(home).toContain('structuralSharing: false');
+    expect((feeds.match(/structuralSharing: false/g) ?? []).length).toBe(2);
+    expect(home).toContain('loading: !!id && !q.isError');
+    expect(feeds).toContain('isLoading: !!id && enabled && !q.isError');
+    expect(feeds).toContain('isLoading: !!id && !q.isError');
+  });
+
   test('Local conditional authorization must really reach the provider, not reuse a process microcache hit', () => {
     const server = text('src/lib/fedizen.functions.ts');
     const local = server.slice(server.indexOf('export const getFedizenLocal = '),
