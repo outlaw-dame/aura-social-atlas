@@ -51,3 +51,5 @@ Mastodon's documented block/mute lists are paginated identity APIs, **not** a ve
 - Unit coverage directly exercises denial generation matching, transport error handling, and waiting-card edit refresh. Exact-head CI must be repeated after these changes; the older success on `93407006...` cannot be reused as acceptance for the new commit.
 
 - A further response-boundary correction gives the concurrent notifications 401 precedence over Home 429/503 in `getFedizenHomeLatest`. A temporary Home failure must never shadow definitive grant revocation on the other endpoint; regression coverage checks the order. The full first-page read already performs a combined error classification.
+
+- **Pagination authorization hardening:** an older REST Home-page 401/403 now revokes the full owner feed family and device snapshots; the existing infinite-query error path alone used to retain previously rendered older pages. A late older-page response from a changed owner/device epoch is discarded. Transient older-page rate limits and outages preserve prior explicitly authorized content but never reauthorize a saved disk snapshot.
