@@ -153,3 +153,15 @@ and REST fallback bodies before a fresh REST Home read. During native Home
 sessions, a bounded 30-second gated focus/visibility/online return checks
 current REST Home authorization without adding an independent steady
 poll. All such reads still count against shared Fedizen admission.
+
+## Reviewer P2: active-feed query eviction
+
+Removing an active TanStack query does not guarantee its mounted observer
+loses previously authorized bodies, and subsequent invalidation misses the
+removed query. The owner revocation fence now **resets active feed-derived
+queries** to empty and leaves them attached for fresh provider reads; it
+**removes only inactive entries**. Disk epoch fencing and cross-tab signals
+still happen before the first await. The regression mounts a genuine Saved
+QueryObserver and verifies old body removal and active refetch eligibility.
+Reset work is not awaited past the immediate state clearing, so slow Fedizen
+cannot hold a block/edit mutation's completion.
