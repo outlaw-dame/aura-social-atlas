@@ -412,6 +412,14 @@ export type Database = {
         Args: { p_user_id: string; p_grant_sha256: string }
         Returns: boolean
       }
+      atlas_fedizen_budget_claim: {
+        Args: { p_kind: string; p_class: string; p_limit?: number }
+        Returns: { admitted: boolean; wait_ms: number }[]
+      }
+      atlas_fedizen_budget_cooldown: {
+        Args: { p_kind: string; p_wait_ms: number }
+        Returns: undefined
+      }
     }
     Enums: {
       [_ in never]: never
