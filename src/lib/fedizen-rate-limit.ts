@@ -127,12 +127,33 @@ const readEpochs = new Map<string, object>();
  */
 const retiredGrants = new Set<string>();
 const validatedGrants = new Set<string>();
+/**
+ * Unlike read epochs, these change ONLY when a grant is retired or freshly
+ * activated by a successful OAuth reconnect. A write or GraphQL result that
+ * started under the old grant must be denied even if Fedizen reissues the
+ * same bearer string on reconnect. Eviction fails a pending witness closed.
+ */
+const grantEpochs = new Map<string, object>();
+function rotateGrantEpoch(account: string): object {
+  const epoch = {};
+  grantEpochs.delete(account);
+  grantEpochs.set(account, epoch);
+  while (grantEpochs.size > ACCOUNT_LIMIT) grantEpochs.delete(grantEpochs.keys().next().value!);
+  return epoch;
+}
+export function accountGrantEpoch(account: string): object {
+  return grantEpochs.get(account) ?? rotateGrantEpoch(account);
+}
+export function isCurrentGrantEpoch(account: string, epoch: object): boolean {
+  return grantEpochs.get(account) === epoch;
+}
 let requireValidatedGrant = false;
 export function isUsableAccountGrant(account: string): boolean {
   return !retiredGrants.has(account) &&
     (!requireValidatedGrant || validatedGrants.has(account));
 }
 export function retireAccountGrant(account: string): void {
+  rotateGrantEpoch(account);
   forgetAccountReads(account);
   validatedGrants.delete(account);
   retiredGrants.delete(account);
@@ -162,6 +183,7 @@ export function validateAccountGrant(account: string): boolean {
 
 /** Call only after the owner completes a fresh OAuth grant and DB upsert. */
 export function activateAccountGrantAfterConnect(account: string): void {
+  rotateGrantEpoch(account);
   retiredGrants.delete(account);
   // Also clears in-flight reads for any older bearer with the same hash.
   forgetAccountReads(account);
@@ -213,6 +235,6 @@ export function forgetAccountReads(account: string): void {
 
 /** Test seam. */
 export function resetRateLimitState(): void {
-  waitUntil.clear(); statuses.clear(); readEpochs.clear(); retiredGrants.clear(); validatedGrants.clear(); requireValidatedGrant = false; recent.length = 0; sharedUntil = 0;
+  waitUntil.clear(); statuses.clear(); readEpochs.clear(); grantEpochs.clear(); retiredGrants.clear(); validatedGrants.clear(); requireValidatedGrant = false; recent.length = 0; sharedUntil = 0;
   _resetMicrocache();
 }
