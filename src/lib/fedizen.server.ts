@@ -909,22 +909,28 @@ export async function fedizenGet(token: string, path: string, opts: { requireCom
         // While reads are paused (fedizen-breaker.ts) nothing is sent, so nothing is spent: otherwise the pause's
         // refused reads would fill the minute and keep the probe and the reads after it from going out.
         if (fedizenPaused()) return { status: 503, data: [], failure: 'unreachable' as const };
-        if (!(await fedizenInstanceBudget.admit(strictModeration ? 'priority' : isStatus ? 'detail' : 'ordinary'))) {
+        const reservation = await fedizenInstanceBudget.reserve(strictModeration ? 'priority' : isStatus ? 'detail' : 'ordinary');
+        if (!reservation) {
           return { status: 429, data: [], failure: 'refused' as const, localRefusal: 'budget' as const };
         }
-        // A write, disconnect or same-bearer OAuth reconnect can run while admission waits.
-        // Recheck the ORIGINAL caller generation immediately before dispatch; an old
-        // handler must not spend an upstream request under a newly activated grant.
-        if (!isUsableAccountGrant(account) || !isCurrentReadEpoch(account, callerEpoch)) {
-          return { status: 503, data: [], failure: 'unreachable' as const, localRefusal: 'stale' as const };
+        try {
+          // A write, disconnect or same-bearer OAuth reconnect can run while
+          // admission waits. The ORIGINAL caller epoch must still be current.
+          if (!isUsableAccountGrant(account) || !isCurrentReadEpoch(account, callerEpoch)) {
+            return { status: 503, data: [], failure: 'unreachable' as const, localRefusal: 'stale' as const };
+          }
+          // A concurrent upstream 429 can arrive while this read is waiting.
+          if (waitLeft(account) > 0 || fedizenInstanceBudget.isCoolingDown()) {
+            return { status: 429, data: [], failure: 'refused' as const, localRefusal: 'cooldown' as const };
+          }
+          if (fedizenPaused()) return { status: 503, data: [], failure: 'unreachable' as const };
+          // Keep the slot only for an actual dispatch. A refused queued read
+          // must not use another account's scarce requests-per-minute quota.
+          reservation.commit();
+          return await sendRead(token, path, account, read, isStatus, opts);
+        } finally {
+          reservation.cancel(); // no-op once a dispatched fetch committed it
         }
-        // Another in-flight owner may have received an instance-wide 429 while
-        // we yielded in admit(). Neither cooldown nor breaker is permission to send.
-        if (waitLeft(account) > 0 || fedizenInstanceBudget.isCoolingDown()) {
-          return { status: 429, data: [], failure: 'refused' as const, localRefusal: 'cooldown' as const };
-        }
-        if (fedizenPaused()) return { status: 503, data: [], failure: 'unreachable' as const };
-        return sendRead(token, path, account, read, isStatus, opts);
       },
       () => {
         // Distinguish provider-side 429s from Atlas rejecting a request
