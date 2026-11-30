@@ -59,3 +59,8 @@ Mastodon's documented block/mute lists are paginated identity APIs, **not** a ve
 - Any 401 or 403 on **either** concurrent Home or notifications request now takes precedence over a transient error on the other. The 403 category is `needs-permission` rather than a generic outage. The initial response and ongoing Home Latest both return zero posts for definitive denial.
 - REST Home's native-read capability is withheld after **any** provider read error; native rendering and cached native continuation are additionally gated on `!rest.error`, so old GraphQL cards cannot become a fallback when the latest REST authorization is unavailable. Desktop/mobile UI offers reconnection on `needs-permission`.
 - Combined-status and native-presentation regressions exercise 401/403 priority over 429/503 and verify old native pages cannot leak through failed REST authority. This is a conservative availability tradeoff; permission-specific 403s require reconnect rather than stale feed re-use.
+
+### Native detail render-time authorization scope
+
+- Hydrated native details are partitioned by Atlas owner, OAuth grant generation, durable device fence and in-process invalidation epoch, and the native detail query cache uses that same scope. An earlier owner/grant's detail body is **not selectable during render**, before React effects run, even if both cards reuse the same statusRef.
+- Native detail endpoint denial/feature withdrawal triggers the owner feed revocation fence; transient network failure does not. The detail response carries its scope, and late query results cannot be merged into another scope. Regression tests cover all four scope dimensions.
