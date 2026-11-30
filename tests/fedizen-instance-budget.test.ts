@@ -52,6 +52,37 @@ describe("Atlas's share of Fedizen's 60 requests a minute", () => {
     expect(b.take('ordinary', T0 + 1)).toBeGreaterThan(0);
   });
 
+  test('canceling provisional slots is idempotent and never refunds a committed fetch', async () => {
+    const b = new FedizenInstanceBudget({ ...limits, perWindow: 2, priorityReserve: 0, detailShare: 1 });
+    const first = await b.reserve('ordinary');
+    const second = await b.reserve('ordinary');
+    expect(first).not.toBeNull();
+    expect(second).not.toBeNull();
+    expect(b.snapshot().inWindow).toBe(2);
+    first!.cancel();
+    first!.cancel();
+    expect(b.snapshot().inWindow).toBe(1);
+    second!.commit();
+    second!.cancel();
+    expect(b.snapshot().inWindow).toBe(1);
+    const third = await b.reserve('ordinary');
+    expect(third).not.toBeNull();
+    expect(b.snapshot().inWindow).toBe(2);
+    third!.cancel();
+    expect(b.snapshot().inWindow).toBe(1);
+  });
+
+  test('refunding a provisional request does not lift a Fedizen 429 hold', async () => {
+    const b = new FedizenInstanceBudget(limits);
+    const reservation = await b.reserve('priority');
+    expect(reservation).not.toBeNull();
+    b.noteLimited(30_000);
+    reservation!.cancel();
+    expect(b.snapshot().inWindow).toBe(0);
+    expect(b.snapshot().blockedMs).toBeGreaterThan(0);
+    expect(await b.admit('detail')).toBe(false);
+  });
+
   test('a 429 from Fedizen stops every class until its Retry-After passes', () => {
     const b = new FedizenInstanceBudget(limits);
     b.noteLimited(20_000, T0);
