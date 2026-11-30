@@ -29,6 +29,10 @@ describe('browser feed cache is bound to the exact current OAuth grant', () => {
     const route = funcs.slice(start, end);
     expect(route).toContain('middleware([requireSupabaseAuth])');
     expect(route).toContain('deviceCacheConnection(context.userId)');
+    expect(route).toContain('expectedAtlasUserId');
+    expect(route).toContain('assertFedizenSessionIntent(data.expectedAtlasUserId, context.userId)');
+    const hook = file('src/components/social/useDeviceFeedCache.ts');
+    expect(hook).toContain('statusRef.current({ data: { expectedAtlasUserId: uid } })');
     expect(route).not.toContain('access_token');
     expect(route).not.toContain('tokenFor(');
 
