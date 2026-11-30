@@ -121,10 +121,8 @@ export const disconnectFedizen = createServerFn({ method: 'POST' }).middleware([
   assertFedizenSessionIntent(data.expectedAtlasUserId, context.userId);
   const { disconnect } = await import('./fedizen.server');
   const { revoked } = await disconnect(context.userId);
-  // Clear the old Fedizen identity's follow exclusions and relay counts as
-  // well as its Home snapshot; the Atlas user may connect another identity.
+  // Clear the old Fedizen identity's follow exclusions and relay counts.
   (await import('./fedibuzz-follows.server')).forgetRelayFollows(context.userId);
-  (await import('./home-keep.server')).forgetHome(context.userId);
   return { ok: true, revoked };
 });
 
@@ -170,18 +168,14 @@ export const getFedizenHome = createServerFn({ method: 'GET' }).middleware([requ
   if (!t) return { connected: false, accountHandle: null, nativeReadEnabled: false, posts: [], notices: [] };
   const [home, notes] = await Promise.all([fedizenGet(t.access_token, '/api/v1/timelines/home?limit=20'), fedizenGet(t.access_token, '/api/v1/notifications?limit=20')]);
   const error = fedizenReadError(home.status, notes.status);
-  const { keepHome, keptHome } = await import('./home-keep.server');
-  // Fedizen didn't answer Home (it isn't a refusal of access): the Home read last time, marked with when.
-  if (home.status !== 200 && error === 'unavailable') {
-    const kept = keptHome(context.userId);
-    if (kept) return { connected: true, accountHandle: t.account_handle, canWrite: hasScope(t.scope, 'write'), nativeReadEnabled: process.env['ATLAS_BONFIRE_NATIVE_GRAPHQL_READS'] === 'verified', posts: kept.posts, notices: kept.notices, ...(kept.next ? { next: kept.next } : {}), savedAt: kept.at };
-  }
-  // Posts' extras and notices' faces at the same time (each has its own time budget).
+  // Do not serve an old Home on upstream failure: the OAuth grant can stay
+  // unchanged while the user blocks an account directly in Fedizen or a post
+  // becomes private/deleted. A stale server copy has no policy revision.
+  // Posts' extras and notices' faces still run in their bounded budgets.
   const [posts, notices] = await Promise.all([
     withArticleAuthors(fromStatuses(home.data as never), 2000, t.access_token),
     withActorAvatars(fromNotifications(notes.data as never)),
   ]);
-  if (home.status === 200) keepHome(context.userId, { posts, notices, ...(home.next ? { next: home.next } : {}) });
   return {
     connected: true,
     accountHandle: t.account_handle,
