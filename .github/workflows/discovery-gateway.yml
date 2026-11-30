@@ -141,6 +141,21 @@ jobs:
         run: bun build interop/railway-relay.ts --target=bun --outdir=/tmp/atlas-interop-relay-build
       - name: Gateway unit and PostgreSQL integration tests
         run: bun test src
+      - name: Verify Fedizen device-cache OAuth generation in real PostgreSQL
+        env:
+          PGPASSWORD: gateway_ci_password
+        run: |
+          set -euo pipefail
+          args=(--host=127.0.0.1 --username=gateway_ci --dbname=gateway_integration -v ON_ERROR_STOP=1)
+          docker run --rm --network host -e PGPASSWORD postgres:16-alpine \
+            psql "${args[@]}" -c \
+            'CREATE TABLE public.fedizen_connections (user_id uuid PRIMARY KEY, access_token text NOT NULL, scope text NOT NULL, account_handle text NOT NULL)'
+          for replay in 1 2; do
+            docker run --rm -i --network host -e PGPASSWORD postgres:16-alpine \
+              psql "${args[@]}" < ../supabase/migrations/20261130125000_fedizen_device_cache_generation.sql
+          done
+          docker run --rm -i --network host -e PGPASSWORD postgres:16-alpine \
+            psql "${args[@]}" < ../tests/postgres/device-cache-grant.sql
       - name: Verify pg_dump / pg_restore with real signing keys against disposable databases
         env:
           PGPASSWORD: gateway_ci_password
