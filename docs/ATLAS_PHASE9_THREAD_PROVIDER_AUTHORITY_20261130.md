@@ -1,0 +1,53 @@
+# Atlas Phase 9 — provider-authorized conversation reader
+
+**Date**: 2026-11-30. **Candidate**: draft stacked on PR #343. **Status**: not merged, not deployed.
+
+## Defect
+
+The previous thread reader displayed a tapped seed or a post copied from any other
+cached feed **before Fedizen authorized the current read**. When the current
+provider GET failed, the server could return an owner/grant-scoped full
+conversation from a 15-minute process-local cache. Its grant epoch did not
+observe another user's post deletion, audience change, external block/mute or
+the current viewer's direct changes in Fedizen. React kept an older rendered
+thread when subsequent provider reads returned no root. An old native or origin
+query could also remain across a changed authorization epoch.
+
+## Changes
+
+- Remove the private 15-minute retained conversation body and the cross-feed
+  optimistic post seed; no old root, ancestor or descendant is an authorization
+  witness during 429/503 or an unknown 401/403.
+- Each component mount obtains a unique reader scope, and every requested
+  owner/cache-epoch change has a distinct TanStack query key. A late response
+  from a prior owner or revoked cache epoch is ignored.
+- A definitive denial on either root or context request yields no post body.
+  A fresh root with a transient context outage may display the **newly
+  authorized root only**, without stale previous replies. No old rendered
+  thread survives a failed root read.
+- Remote-origin reply queries use the exact reader and owner epoch partition
+  and cannot render while the current provider thread is incomplete.
+- Preserve the existing rate-budgeted foreground vs passive polling, bounded
+  retry delays, request singleflight, and scrolling/arrived indicators on
+  complete successful provider reads; remove stale-process fallback only.
+- Remove unused old thread-body cache and cross-feed cache-search helper.
+  Preserve independently useful budget tests in their own file.
+
+## Deliberate limitations and release gates
+
+- This stops **replay of stale bodies when a new authorization fails**, not
+  every possible change between two successful provider reads. If a remote
+  author deletes a reply immediately after a 200 and before the next 45-second
+  refresh, Fedizen exposes no complete revision/push witness to inform Atlas.
+  The provider-side contract in issue #344 is required for strict immediate
+  revocation and complete conversation-wide/older-window coverage.
+- Browser first safe paint may become slower because a previously cached
+  seed can no longer paint before a real provider answer. Compare warm/cold
+  safe-content paint, not blank-layout speed, on the consented candidate.
+- Any rate-limited or unavailable read now visibly withholds private thread
+  bodies rather than pretending to be current. Never bypass the shared
+  Fedizen 54/minute budget to conceal this state.
+- Exact-head CI, independent review, real two-account Fedizen acceptance,
+  Firefox/WebKit/iOS, process restart/multi-replica behavior, and a controlled
+  canary must precede merge/deployment. A passing synthetic test alone is
+  not authorization or a substitute for the provider change.
