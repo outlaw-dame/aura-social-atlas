@@ -52,8 +52,8 @@ export async function claimSharedFedizenBudget(
   try {
     const { supabaseAdmin } = await import('@/integrations/supabase/client.server');
     const { data, error } = await supabaseAdmin.rpc('atlas_fedizen_budget_claim', {
-      p_kind: pool, p_class: cls, p_limit: FEDIZEN_INSTANCE_BUDGET.perWindow,
-    }).single();
+      p_kind: pool, p_class: cls, p_limit: Math.min(54, FEDIZEN_INSTANCE_BUDGET.perWindow),
+    }).abortSignal(AbortSignal.timeout(3500)).single();
     if (error) { logUnavailable('claim'); return 'unavailable'; }
     const result = parseSharedClaim(data);
     if (result === 'unavailable') logUnavailable('claim');
@@ -71,7 +71,7 @@ export async function shareFedizenCooldown(pool: TransportPool, ms: number): Pro
     const { supabaseAdmin } = await import('@/integrations/supabase/client.server');
     const { error } = await supabaseAdmin.rpc('atlas_fedizen_budget_cooldown', {
       p_kind: pool, p_wait_ms: Math.min(120_000, Math.max(1, Math.ceil(ms))),
-    });
+    }).abortSignal(AbortSignal.timeout(3500));
     if (error) logUnavailable('cooldown');
   } catch { logUnavailable('cooldown'); }
 }
