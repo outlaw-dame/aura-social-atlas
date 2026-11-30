@@ -72,6 +72,10 @@ async function settled<T>(db: IDBDatabase, stores: string[], mode: IDBTransactio
 function acceptable<T extends { posts?: unknown[]; error?: unknown; kept?: unknown }>(
   feed: DeviceFeed, data: T): boolean {
   if (!data || typeof data !== 'object' || data.error || data.kept || !Array.isArray(data.posts) || !data.posts.length) return false;
+  // For You may return a degraded but non-error page when any source was refused.
+  // Never persist that incomplete result as a fresh answer.
+  const missing = (data as { missing?: unknown }).missing;
+  if (Array.isArray(missing) && missing.length > 0) return false;
   try { return JSON.stringify(data).length <= FEED_MAX_BYTES[feed]; }
   catch { return false; }
 }
@@ -127,7 +131,8 @@ export async function writeDeviceFeed<T extends FeedAnswer>(uid: string, feed: D
       const feedStore = tx.objectStore(FEEDS), postStore = tx.objectStore(POSTS);
       const prev = feedStore.get([uid, feed]);
       prev.onsuccess = () => {
-        if (generation !== epochOf(uid) || ((prev.result as Snapshot<T> | undefined)?.savedAt ?? 0) > savedAt) return;
+        const existing = prev.result as Snapshot<T> | undefined;
+        if (generation !== epochOf(uid) || (existing?.ownerHandle === ownerHandle && (existing.savedAt > savedAt))) return;
         feedStore.put({ uid, feed, ownerHandle, savedAt, data } satisfies Snapshot<T>);
         const seen = new Set<string>();
         for (const candidate of data.posts.slice(0, FEED_POST_LIMIT)) {
