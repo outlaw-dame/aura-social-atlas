@@ -109,7 +109,12 @@ describe('verified social identity presentation', () => {
 
   test('disconnect cancels and clears the verified identity cache before showing another account', () => {
     const source = readFileSync('src/components/social/useFedizen.ts', 'utf8');
-    expect(source).toContain("qc.cancelQueries({ queryKey: ['fedizen-viewer', id], exact: true })");
-    expect(source).toContain("qc.setQueryData(['fedizen-viewer', id], { connected: false, viewer: null })");
+    const disconnect = source.slice(source.indexOf('disconnect: async () =>'));
+    expect(disconnect).toContain('await qc.cancelQueries(mine)');
+    expect(disconnect).toContain('qc.removeQueries(mine)');
+    expect(disconnect).toContain('broadcastDeviceCacheClear(id)');
+    // The new owner-wide purge also removes the verified viewer rather than
+    // leaving other private account queries behind.
+    expect(disconnect.indexOf('clearDeviceFeedCache(id)')).toBeLessThan(disconnect.indexOf('await drop('));
   });
 });
