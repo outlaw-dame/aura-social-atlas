@@ -85,8 +85,9 @@ export const hubDeps = {
     const { tokenFor, fedizenGet } = await import('./fedizen.server');
     const t = await tokenFor(userId);
     if (!t) return null;
-    // The same read as a tab's check (getFedizenHomeLatest), so the server's micro-cache joins them.
-    const r = await fedizenGet(t.access_token, '/api/v1/timelines/home?limit=20');
+    // The same fresh-provider read as getFedizenHomeLatest: in-flight requests
+    // still coalesce, but a retained 3-second page never certifies current moderation.
+    const r = await fedizenGet(t.access_token, '/api/v1/timelines/home?limit=20', { freshProvider: true });
     return r.status === 200 ? fromStatuses(r.data as never) : null;
   },
   /**
