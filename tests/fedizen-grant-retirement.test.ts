@@ -188,7 +188,7 @@ describe('old grant retirement after Fedizen disconnect', () => {
   test('owner connection and GraphQL paths wire retirement to final authorized state', () => {
     const server = readFileSync('src/lib/fedizen.server.ts', 'utf8');
     const graphql = readFileSync('src/lib/bonfire-graphql.server.ts', 'utf8');
-    expect(server).toContain('if (!validateAccountGrant(key)) return null;');
+    expect(server).toContain('if (!validateAccountGrant(key) || !rememberOwnerGrant(userId, key)) return null;');
     expect(server).toContain('activateAccountGrantAfterConnect(nextKey);');
     expect(server).toContain('const endChange = beginConnectionChange(userId);');
     expect(server).toContain("await db.rpc('atlas_disconnect_fedizen_grant',");
