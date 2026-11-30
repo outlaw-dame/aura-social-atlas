@@ -39,9 +39,14 @@ export function retryAfterMs(header: string | null | undefined, now: number = Da
 }
 
 /** A short, non-reversible name for an account's token (SHA-256, first 16 bytes, hex). */
-export async function accountKey(token: string): Promise<string> {
+/** Full non-reversible bearer fingerprint for atomic DB revocation checks. */
+export async function grantSha256(token: string): Promise<string> {
   const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(token));
-  return Array.from(new Uint8Array(digest).slice(0, 16), b => b.toString(16).padStart(2, '0')).join('');
+  return Array.from(new Uint8Array(digest), b => b.toString(16).padStart(2, '0')).join('');
+}
+/** Short process-local key; full SHA-256 is used for durable DB equality. */
+export async function accountKey(token: string): Promise<string> {
+  return (await grantSha256(token)).slice(0, 32);
 }
 
 const waitUntil = new Map<string, number>();
