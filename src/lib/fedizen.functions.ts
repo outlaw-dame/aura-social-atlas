@@ -347,8 +347,11 @@ export const getFedizenHomeLatest = createServerFn({ method: 'GET' }).middleware
       fedizenGet(t.access_token, '/api/v1/timelines/home?limit=20', { freshProvider: true }).catch(() => null),
       fedizenGet(t.access_token, '/api/v1/notifications?limit=20').catch(() => null),
     ]);
-    if (!r || r.status !== 200) return { posts: [], error: r ? problem(r.status) : 'unavailable' };
+    // A definitive grant denial on either concurrently requested endpoint
+    // takes precedence over a transient failure on the other. In particular,
+    // Home 429/503 + notifications 401 must never leave old Home cards visible.
     if (n?.status === 401) return { posts: [], error: 'expired' };
+    if (!r || r.status !== 200) return { posts: [], error: r ? problem(r.status) : 'unavailable' };
     const [posts, notices] = await Promise.all([
       withArticleAuthors(fromStatuses(r.data as never), 1200, t.access_token),
       n?.status === 200 ? withActorAvatars(fromNotifications(n.data as never), 800) : Promise.resolve(null),
