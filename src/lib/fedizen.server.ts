@@ -10,6 +10,7 @@ import { FEDIZEN, FEDIZEN_API_SCOPE } from './fedizen-feed';
 import { accountKey, accountReadEpoch, accountGrantEpoch, isCurrentReadEpoch, isCurrentGrantEpoch, isUsableAccountGrant, retireAccountGrant, validateAccountGrant, activateAccountGrantAfterConnect, grantSha256, forgetAccountReads, holdForLimit, noteRateLimited, waitLeft } from './fedizen-rate-limit';
 import { forgetModeration } from './moderation-cache.server';
 import { z } from 'zod';
+import { missingOptionalFedizenConnectionColumn } from './fedizen-connection-schema';
 
 const b64url = (buf: ArrayBuffer | Uint8Array) => btoa(String.fromCharCode(...new Uint8Array(buf))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 const random = (n = 32) => b64url(crypto.getRandomValues(new Uint8Array(n)));
@@ -311,15 +312,15 @@ export async function finishConnect(userId: string, code: string, state: string)
     const cacheGeneration = crypto.randomUUID();
     let { error: saveError } = await db.from('fedizen_connections')
       .upsert({ ...row, client_id: app.client_id, cache_generation: cacheGeneration });
-    if (saveError?.code === '42703') {
+    if (missingOptionalFedizenConnectionColumn(saveError)) {
       ({ error: saveError } = await db.from('fedizen_connections')
         .upsert({ ...row, cache_generation: cacheGeneration }));
     }
-    if (saveError?.code === '42703') {
+    if (missingOptionalFedizenConnectionColumn(saveError)) {
       ({ error: saveError } = await db.from('fedizen_connections')
         .upsert({ ...row, client_id: app.client_id }));
     }
-    if (saveError?.code === '42703') {
+    if (missingOptionalFedizenConnectionColumn(saveError)) {
       ({ error: saveError } = await db.from('fedizen_connections').upsert(row));
     }
     await forgetConnection(userId);
