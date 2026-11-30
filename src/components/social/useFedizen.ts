@@ -122,7 +122,17 @@ export function useFedizen() {
     queryFn: async ({ pageParam }) => {
       if (!id) throw new Error('Atlas user is not signed in.');
       if (pageParam === null) {
-        return nativeHome({ data: { expectedAtlasUserId: id } });
+        const epoch = deviceCacheEpoch(id);
+        const response = await nativeHome({ data: { expectedAtlasUserId: id } });
+        if (response.status === 'authorization-unverified' && deviceCacheEpoch(id) === epoch) {
+          // A DB witness failure is not a transient GraphQL outage. Stop
+          // presenting prior private pages BEFORE Query publishes the result.
+          qc.setQueryData<FedizenHome | undefined>(key, previous =>
+            reconcileNativeContinuationStatus(previous, response.status));
+          setBlockedNative({ uid: id, generation: device.grantGeneration });
+          await revokeOwnerDeviceFeeds(qc, id);
+        }
+        return response;
       }
       const page = await nativeContinuation({
         data: { expectedAtlasUserId: id, after: pageParam },
@@ -132,7 +142,12 @@ export function useFedizen() {
       // status was fetched shortly before the operator disabled native reads.
       // A merely unavailable page keeps earlier valid posts untouched.
       if (page.status !== 'available') {
-        if (page.status !== 'unavailable') {
+        if (page.status === 'authorization-unverified') {
+          qc.setQueryData<FedizenHome | undefined>(key, previous =>
+            reconcileNativeContinuationStatus(previous, page.status));
+          setBlockedNative({ uid: id, generation: device.grantGeneration });
+          await revokeOwnerDeviceFeeds(qc, id);
+        } else if (page.status !== 'unavailable') {
           qc.setQueryData<FedizenHome | undefined>(key, previous =>
             reconcileNativeContinuationStatus(previous, page.status));
         }
@@ -170,8 +185,11 @@ export function useFedizen() {
       if (!id) throw new Error('Atlas user is not signed in.');
       const r = await nativeDetails({ data: { expectedAtlasUserId: id, statusIds: toRead } });
       if (activeDetailScope.current !== detailScope) return { scope: detailScope, posts: {} };
-      if (r.status === 'disconnected') {
-        // Lost grant: this owner's REST and native bodies are both unsafe.
+      if (r.status === 'disconnected' || r.status === 'authorization-unverified') {
+        // Either a confirmed lost grant or unknown durable owner witness
+        // invalidates previously stored private details and Home cards.
+        if (r.status === 'authorization-unverified')
+          setBlockedNative({ uid: id, generation: device.grantGeneration });
         await revokeOwnerDeviceFeeds(qc, id);
       } else if (r.status !== 'available' && r.status !== 'unavailable') {
         // An optional GraphQL permission/feature denial does NOT establish
@@ -226,9 +244,14 @@ export function useFedizen() {
 
   const onNativeAuthorityFailure = useCallback((status: NativeBonfireSnapshot['status']) => {
     if (!id || status === 'available' || status === 'unavailable') return;
-    if (status === 'disconnected') {
-      // A revoked provider grant invalidates both REST and native Home as
-      // well as older cursor/detail replies in this account.
+    if (status === 'disconnected' || status === 'authorization-unverified') {
+      // A confirmed disconnect OR unverified Atlas owner grant cannot
+      // authorize prior native or REST bodies. Unlike an ordinary provider
+      // 503, do not keep previously cached private posts visible.
+      if (status === 'authorization-unverified')
+        setBlockedNative({ uid: id, generation: device.grantGeneration });
+      qc.setQueryData<FedizenHome | undefined>(key, previous =>
+        reconcileNativeContinuationStatus(previous, status));
       void revokeOwnerDeviceFeeds(qc, id);
       return;
     }
