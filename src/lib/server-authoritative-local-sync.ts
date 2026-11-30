@@ -17,7 +17,8 @@ export const LOCAL_SYNC_DIGEST_RE = /^[0-9a-f]{64}$/;
 export type LocalPage<P> = { posts: P[]; next?: string; error?: unknown; kept?: unknown };
 
 function canonicalLocalPage<P>(page: LocalPage<P>): string | null {
-  if (!cacheableFeedSnapshot('local', page)) return null;
+  const { kept: _localRestorationMarker, ...providerPage } = page;
+  if (!cacheableFeedSnapshot('local', providerPage)) return null;
   if (page.next !== undefined &&
       (typeof page.next !== 'string' || page.next.length > 2048)) return null;
   // Exact complete normalized Local response; ignore *only* the local
