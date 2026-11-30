@@ -20,6 +20,8 @@
  * One process only: with more than one Atlas server, each would spend this much (see the merge-gate document).
  */
 export type BudgetClass = 'priority' | 'ordinary' | 'detail';
+/** A provisional read budget slot: keep it only after an outbound fetch is committed. */
+export type ReadBudgetReservation = { commit(): void; cancel(): void };
 
 const fromEnv = (): number | null => {
   const raw = typeof process !== 'undefined' ? process.env?.ATLAS_FEDIZEN_API_PER_MINUTE : undefined;
@@ -80,21 +82,52 @@ export class FedizenInstanceBudget {
     this.sent.push(now);
   }
 
-  /** Waits for room, up to this class's wait; false when the read should be refused without being sent. */
-  async admit(cls: BudgetClass): Promise<boolean> {
+  /**
+   * A pending read may lose its grant or encounter another owner's 429
+   * AFTER gaining a minute slot. Give the caller a one-shot reservation it
+   * can release without refunding an unrelated request at a different time.
+   * No background timer or retained token/owner data is introduced.
+   */
+  async reserve(cls: BudgetClass): Promise<ReadBudgetReservation | null> {
     const until = Date.now() + this.limits.waitMs[cls];
     for (;;) {
-      const wait = this.take(cls);
-      if (wait === 0) return true;
-      if (Date.now() + wait > until) return false;
+      const at = Date.now();
+      const wait = this.take(cls, at);
+      if (wait === 0) {
+        let pending = true;
+        return {
+          commit: () => { pending = false; },
+          cancel: () => {
+            if (!pending) return;
+            pending = false;
+            // All attempts are timestamp-sorted; equal-millisecond entries
+            // are indistinguishable for minute accounting, so cancel exactly
+            // one such entry. A pruned entry is already uncounted.
+            const index = this.sent.lastIndexOf(at);
+            if (index !== -1) this.sent.splice(index, 1);
+          },
+        };
+      }
+      if (Date.now() + wait > until) return null;
       await new Promise(r => setTimeout(r, wait + 5));
     }
+  }
+
+  /** Compatibility API for callers that commit a request on admission. */
+  async admit(cls: BudgetClass): Promise<boolean> {
+    const reservation = await this.reserve(cls);
+    if (!reservation) return false;
+    reservation.commit();
+    return true;
   }
 
   /** Fedizen answered 429: its limit is one for every reader, so nothing is sent until its Retry-After passes. */
   noteLimited(ms: number, now = Date.now()): void {
     if (Number.isFinite(ms) && ms > 0) this.blockedUntil = Math.max(this.blockedUntil, now + Math.min(ms, 120_000));
   }
+
+  /** A concurrent Fedizen 429 may arrive after a caller's admission wait resolved. */
+  isCoolingDown(now = Date.now()): boolean { return now < this.blockedUntil; }
 
   /** Counts only; nothing about who asked for what. */
   snapshot(now = Date.now()) {

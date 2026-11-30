@@ -164,6 +164,8 @@ describe('the GraphQL transport', () => {
     retireAccountGrant(await accountKey('token-retiring'));
     expect(await pending).toMatchObject({ kind: 'http', status: 401 });
     expect(g.asked).toHaveLength(0);
+    // No request used the place it waited for, so the place is given back: only the 54 that filled the minute remain.
+    expect(fedizenGraphqlBudget.snapshot().inWindow).toBeLessThanOrEqual(FEDIZEN_INSTANCE_BUDGET.perWindow - 1);
   });
 
   test('GraphQL has its own minute: spent, a query is refused here without being sent; a write still goes', async () => {

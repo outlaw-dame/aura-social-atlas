@@ -40,9 +40,14 @@ export function retryAfterMs(header: string | null | undefined, now: number = Da
 }
 
 /** A short, non-reversible name for an account's token (SHA-256, first 16 bytes, hex). */
-export async function accountKey(token: string): Promise<string> {
+/** Full non-reversible bearer fingerprint for atomic DB revocation checks. */
+export async function grantSha256(token: string): Promise<string> {
   const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(token));
-  return Array.from(new Uint8Array(digest).slice(0, 16), b => b.toString(16).padStart(2, '0')).join('');
+  return Array.from(new Uint8Array(digest), b => b.toString(16).padStart(2, '0')).join('');
+}
+/** Short process-local key; full SHA-256 is used for durable DB equality. */
+export async function accountKey(token: string): Promise<string> {
+  return (await grantSha256(token)).slice(0, 32);
 }
 
 const waitUntil = new Map<string, number>();
@@ -123,12 +128,33 @@ const readEpochs = new Map<string, object>();
  */
 const retiredGrants = new Set<string>();
 const validatedGrants = new Set<string>();
+/**
+ * Unlike read epochs, these change ONLY when a grant is retired or freshly
+ * activated by a successful OAuth reconnect. A write or GraphQL result that
+ * started under the old grant must be denied even if Fedizen reissues the
+ * same bearer string on reconnect. Eviction fails a pending witness closed.
+ */
+const grantEpochs = new Map<string, object>();
+function rotateGrantEpoch(account: string): object {
+  const epoch = {};
+  grantEpochs.delete(account);
+  grantEpochs.set(account, epoch);
+  while (grantEpochs.size > ACCOUNT_LIMIT) grantEpochs.delete(grantEpochs.keys().next().value!);
+  return epoch;
+}
+export function accountGrantEpoch(account: string): object {
+  return grantEpochs.get(account) ?? rotateGrantEpoch(account);
+}
+export function isCurrentGrantEpoch(account: string, epoch: object): boolean {
+  return grantEpochs.get(account) === epoch;
+}
 let requireValidatedGrant = false;
 export function isUsableAccountGrant(account: string): boolean {
   return !retiredGrants.has(account) &&
     (!requireValidatedGrant || validatedGrants.has(account));
 }
 export function retireAccountGrant(account: string): void {
+  rotateGrantEpoch(account);
   forgetAccountReads(account);
   validatedGrants.delete(account);
   retiredGrants.delete(account);
@@ -138,10 +164,30 @@ export function retireAccountGrant(account: string): void {
     requireValidatedGrant = true;
   }
 }
-/** Call only after a fresh, owner-scoped DB connection lookup succeeds. */
-export function validateAccountGrant(account: string): void {
-  const wasRetired = retiredGrants.delete(account);
-  if (wasRetired) forgetAccountReads(account);
+/**
+ * A DB lookup establishes that a non-retired grant is still connected. It
+ * cannot resurrect a locally retired bearer: after a failed delete, the old
+ * DB row may still exist, and a lookup racing disconnect can observe it.
+ * Only successful owner-consented OAuth reconnect may clear retirement.
+ */
+export function validateAccountGrant(account: string): boolean {
+  if (retiredGrants.has(account)) return false;
+  // Once bounded retirement history has overflowed, a previously retired
+  // hash could have been evicted. Fail closed for unknown keys rather than
+  // reactivating it through a stale DB row.
+  if (requireValidatedGrant && !validatedGrants.has(account)) return false;
+  validatedGrants.delete(account);
+  validatedGrants.add(account);
+  while (validatedGrants.size > ACCOUNT_LIMIT) validatedGrants.delete(validatedGrants.values().next().value!);
+  return true;
+}
+
+/** Call only after the owner completes a fresh OAuth grant and DB upsert. */
+export function activateAccountGrantAfterConnect(account: string): void {
+  rotateGrantEpoch(account);
+  retiredGrants.delete(account);
+  // Also clears in-flight reads for any older bearer with the same hash.
+  forgetAccountReads(account);
   validatedGrants.delete(account);
   validatedGrants.add(account);
   while (validatedGrants.size > ACCOUNT_LIMIT) validatedGrants.delete(validatedGrants.values().next().value!);
@@ -192,6 +238,6 @@ export function forgetAccountReads(account: string): void {
 export function resetRateLimitState(): void {
   fedizenInstanceBudget.reset();
   fedizenGraphqlBudget.reset();
-  waitUntil.clear(); statuses.clear(); readEpochs.clear(); retiredGrants.clear(); validatedGrants.clear(); requireValidatedGrant = false; recent.length = 0; sharedUntil = 0;
+  waitUntil.clear(); statuses.clear(); readEpochs.clear(); grantEpochs.clear(); retiredGrants.clear(); validatedGrants.clear(); requireValidatedGrant = false; recent.length = 0; sharedUntil = 0;
   _resetMicrocache();
 }
