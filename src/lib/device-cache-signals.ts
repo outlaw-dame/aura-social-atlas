@@ -14,7 +14,6 @@ const sender = typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'fu
   ? crypto.randomUUID() : 'tab-' + Math.random().toString(36).slice(2);
 let serial = 0;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
-const MAX_NOTICE_AGE = 120_000;
 
 /** Accept same-origin, recent, well-formed owner invalidations only. */
 export function validCacheNotice(raw: unknown, now = Date.now()): raw is Notice {
@@ -24,7 +23,9 @@ export function validCacheNotice(raw: unknown, now = Date.now()): raw is Notice 
     typeof n.sender === 'string' && n.sender.length > 0 && n.sender.length <= 80 &&
     Number.isSafeInteger(n.serial) && (n.serial ?? 0) > 0 &&
     typeof n.at === 'number' && Number.isFinite(n.at) && n.at > 0 &&
-    n.at <= now + 5_000 && now - n.at <= MAX_NOTICE_AGE;
+    // A suspended tab can receive an hours-old sign-out notice on resume.
+    // Late clears are ALWAYS safe; rejecting them can expose stale private data.
+    n.at <= now + 5_000;
 }
 
 /** Publishes a change already applied locally; never throws on storage denial. */
