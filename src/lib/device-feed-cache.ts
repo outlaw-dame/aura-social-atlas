@@ -50,6 +50,11 @@ export const cacheAgeValid = (savedAt: number, now: number, ttl: number) =>
 /** Cross-tab authorization tombstone: a late writer must never resurrect an earlier response. */
 export const passesDurableFence = (savedAt: number, clearedAt: number) =>
   Number.isFinite(savedAt) && Number.isFinite(clearedAt) && savedAt > clearedAt;
+/** Compare the full on-disk generation; recency alone cannot make a stale
+ * response valid after another tab changed the grant. */
+export const matchesDurableFence = (expected: number | null, actual: number) =>
+  expected !== null && Number.isFinite(expected) && expected >= 0 &&
+  Number.isFinite(actual) && expected === actual;
 
 function openDatabase(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
@@ -193,7 +198,7 @@ export async function writeDeviceFeed<T extends FeedAnswer>(uid: string, feed: D
   ownerHandle: string, data: T, savedAt = Date.now(), expectedEpoch = epochOf(uid),
   expectedFence: number | null = null): Promise<boolean> {
   if (!uid || !ownerHandle || expectedEpoch !== epochOf(uid) ||
-      expectedFence === null || !Number.isFinite(expectedFence) || expectedFence < 0 ||
+      !matchesDurableFence(expectedFence, expectedFence ?? NaN) ||
       (feed === 'home' && (data as { accountHandle?: unknown }).accountHandle !== ownerHandle) ||
       !cacheAgeValid(savedAt, Date.now(), DEVICE_FEED_MAX_AGE_MS) || !cacheableFeedSnapshot(feed, data)) return false;
   const generation = expectedEpoch;
@@ -207,7 +212,8 @@ export async function writeDeviceFeed<T extends FeedAnswer>(uid: string, feed: D
       const fence = tx.objectStore(FENCES).get(uid);
       fence.onsuccess = () => {
         const clearedAt = (fence.result as DurableFence | undefined)?.clearedAt ?? 0;
-        if (clearedAt !== expectedFence || !passesDurableFence(savedAt, clearedAt) || generation !== epochOf(uid)) return;
+        if (!matchesDurableFence(expectedFence, clearedAt) ||
+          !passesDurableFence(savedAt, clearedAt) || generation !== epochOf(uid)) return;
         const prev = feedStore.get([uid, feed]);
         prev.onsuccess = () => {
         const existing = prev.result as Snapshot<T> | undefined;
