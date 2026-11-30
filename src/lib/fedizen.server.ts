@@ -196,7 +196,15 @@ export function parseFedizenAccount(payload: unknown): string | null {
 }
 
 async function readVerifiedFedizenPayload(token: string, fetcher: typeof fetch): Promise<unknown | null> {
+  // OAuth completion may use a newly issued, not-yet-registered bearer,
+  // so it cannot use the already-active-account REST GET path. It still
+  // spends one local and one distributed REST admission slot.
+  const slot = await fedizenInstanceBudget.reserve('priority');
+  if (!slot) return null;
   try {
+    const shared = await claimSharedFedizenBudget('rest', 'priority');
+    if (shared !== 'admitted' || fedizenInstanceBudget.isCoolingDown()) return null;
+    slot.commit();
     const response = await fetcher(`${FEDIZEN}/api/v1/accounts/verify_credentials`, {
       method: 'GET',
       headers: { authorization: `Bearer ${token}`, accept: 'application/json', 'user-agent': FEDIZEN_USER_AGENT },
@@ -205,13 +213,19 @@ async function readVerifiedFedizenPayload(token: string, fetcher: typeof fetch):
       cache: 'no-store',
     });
     if (!response.ok) {
+      if (response.status === 429) {
+        const { retryAfterMs } = await import('./fedizen-rate-limit');
+        const wait = retryAfterMs(response.headers.get('retry-after'));
+        fedizenInstanceBudget.noteLimited(wait);
+        await shareFedizenCooldown('rest', wait);
+      }
       await response.body?.cancel().catch(() => {});
       return null;
     }
     return await readBoundedFedizenJson(response, 16384);
   } catch {
     return null;
-  }
+  } finally { slot.cancel(); }
 }
 
 /** Verify the delegated grant's own account, preserving the original handle
