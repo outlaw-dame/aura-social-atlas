@@ -182,3 +182,13 @@ The Local signed-in fallback already remains in its loading state until
 `useDeviceFeedReady` completes; no public request is intentionally added
 during a pending authorized grant or cache read. Candidate first-safe-paint
 and observer-render cost remain staging measurement gates.
+
+## Reviewer P2: PostgREST stale schema cache during consent
+
+A staged database that has not yet refreshed its schema can return
+`PGRST204` when `client_id` or `cache_generation` is absent, whereas
+PostgreSQL may return `42703`. The OAuth upsert now handles both **only
+when the error message names one of those optional fields and indicates a
+missing-column/schema-cache problem**. An unrelated SQL/privilege/schema
+failure remains fatal and does not cause an unsafe retry or a hidden grant
+mutation. Pure tests cover both PostgREST and PostgreSQL shapes.
