@@ -338,7 +338,8 @@ const connections = new Map<string, ConnectionEntry>();
 const changingConnections = new Set<string>();
 const ownerGrantKeys = new Map<string, string>();
 const OWNER_GRANT_LIMIT = 5_000;
-function rememberOwnerGrant(userId: string, key: string): void {
+/** Server-only owner-grant ledger; exported for deterministic race tests. */
+export function rememberOwnerGrant(userId: string, key: string): void {
   const old = ownerGrantKeys.get(userId);
   if (old && old !== key) retireAccountGrant(old);
   ownerGrantKeys.delete(userId);
@@ -350,7 +351,8 @@ function rememberOwnerGrant(userId: string, key: string): void {
     retireAccountGrant(retiredKey);
   }
 }
-function beginConnectionChange(userId: string): () => void {
+/** Server-only local transaction fence; never called with browser-owned identity. */
+export function beginConnectionChange(userId: string): () => void {
   if (changingConnections.has(userId)) throw new Error('Fedizen connection change already in progress.');
   changingConnections.add(userId);
   // Synchronous, before the first await or an 8-second remote revocation.
