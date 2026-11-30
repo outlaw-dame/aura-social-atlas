@@ -100,7 +100,10 @@ export function AtlasAuthProvider({ children }: { children: ReactNode }) {
 
   const signOut = async () => {
     if (session?.user.id) {
-      clearHomeCache(session.user.id); clearKeptFeeds(session.user.id); forgetAccount(queryClient, session.user.id); void clearDeviceFeedCache(session.user.id);
+      clearHomeCache(session.user.id); clearKeptFeeds(session.user.id); forgetAccount(queryClient, session.user.id);
+      // Complete account-scoped disk purge before auth state redirects or this page unloads.
+      // The cache implementation tolerates unavailable/blocked IndexedDB.
+      await clearDeviceFeedCache(session.user.id);
       // The semantic index holds posts this account was shown: it goes with the account (the downloaded model stays).
       const uid = session.user.id;
       void import('@/lib/semantic/index-store').then(m => m.clearIndex(uid)).catch(() => {});
