@@ -7,8 +7,9 @@
  *   when Fedizen doesn't say) without being sent;
  * - Atlas's server reaches Fedizen from one address, so when several different accounts are limited within a minute,
  *   the limit is likely per address and every account waits;
- * - single-post reads are kept for 30 s per account (repeat loads read each post again), and dropped as soon as that
- *   account writes anything, so its own likes, boosts and replies always show at once.
+ * - individual status *bodies* are never kept after the read: external
+ *   deletions, blocks and audience changes have no local invalidation event.
+ *   Concurrent reads can still share one provider request.
  * Accounts are told apart by a hash of their token; no token is kept here.
  */
 
@@ -22,8 +23,6 @@ const SHARED_WINDOW_MS = 60_000;
 const SHARED_AFTER_ACCOUNTS = 3;
 const RECENT_LIMIT = 512;
 const ACCOUNT_LIMIT = 5_000;
-export const STATUS_CACHE_MS = 30_000;
-const STATUS_CACHE_MAX = 500;
 
 /** How long Fedizen asked Atlas to wait, from its Retry-After header, kept within 1 s and 2 min. */
 export function retryAfterMs(header: string | null | undefined, now: number = Date.now()): number {
@@ -97,8 +96,6 @@ export function noteRateLimited(account: string, retryAfter: string | null | und
   return ms;
 }
 
-type Cached = { at: number; value: unknown };
-const statuses = new Map<string, Cached>();
 /**
  * An outgoing authenticated GET can begin before an owner's mutation and
  * finish afterward. Deleting caches alone is insufficient: that late GET
@@ -207,30 +204,14 @@ export function isCurrentReadEpoch(account: string, epoch: object): boolean {
   return readEpochs.get(account) === epoch;
 }
 
-const cacheKey = (account: string, path: string) => `${account} ${path}`;
-
-/** A post this account read within the last 30 s, if any. */
-export function cachedStatus(account: string, path: string, now: number = Date.now()): unknown | undefined {
-  const key = cacheKey(account, path);
-  const hit = statuses.get(key);
-  if (!hit) return undefined;
-  if (now - hit.at > STATUS_CACHE_MS) { statuses.delete(key); return undefined; }
-  return hit.value;
-}
-
-export function keepStatus(account: string, path: string, value: unknown, now: number = Date.now()): void {
-  if (statuses.size >= STATUS_CACHE_MAX) statuses.delete(statuses.keys().next().value as string);
-  statuses.set(cacheKey(account, path), { at: now, value });
-}
 
 /** This account changed something on Fedizen: what it read before may no longer be true. */
 export function forgetAccountReads(account: string): void {
   // Fence in-flight reads BEFORE clearing previous answers. The completing
   // fetch's caller will fail closed instead of resurrecting old responses.
   newReadEpoch(account);
-  const prefix = `${account} `;
-  for (const key of statuses.keys()) if (key.startsWith(prefix)) statuses.delete(key);
-  // And its micro-cached reads (fedizen-microcache.ts), so its own like, reply or block shows on the next read.
+  // In-flight and retained microcached reads are canceled/forgotten so an
+  // account mutation cannot repopulate pre-mutation content.
   forgetMicrocache(account);
 }
 
@@ -238,6 +219,6 @@ export function forgetAccountReads(account: string): void {
 export function resetRateLimitState(): void {
   fedizenInstanceBudget.reset();
   fedizenGraphqlBudget.reset();
-  waitUntil.clear(); statuses.clear(); readEpochs.clear(); grantEpochs.clear(); retiredGrants.clear(); validatedGrants.clear(); requireValidatedGrant = false; recent.length = 0; sharedUntil = 0;
+  waitUntil.clear(); readEpochs.clear(); grantEpochs.clear(); retiredGrants.clear(); validatedGrants.clear(); requireValidatedGrant = false; recent.length = 0; sharedUntil = 0;
   _resetMicrocache();
 }

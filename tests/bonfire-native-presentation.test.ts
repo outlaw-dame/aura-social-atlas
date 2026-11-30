@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { mergeNativeBonfirePages, nextNativeHomeCursor, reconcileNativeContinuationStatus, selectBonfireHome, shouldRequestNativeBonfireHome } from '../src/lib/bonfire-native-presentation';
+import { mergeNativeBonfirePages, nextNativeHomeCursor, reconcileNativeContinuationStatus, scopedNativeDetails, selectBonfireHome, shouldRequestNativeBonfireHome } from '../src/lib/bonfire-native-presentation';
 import type { FedizenHome } from '../src/lib/fedizen.functions';
 import type { NativeBonfireSnapshot } from '../src/lib/bonfire-private.functions';
 
@@ -63,6 +63,15 @@ describe('Atlas native Bonfire presentation gate', () => {
     expect(selectBonfireHome({ ...rest, nativeReadEnabled: false }, native).source).toBe('rest');
   });
 
+  test('stale native pages must never survive failed REST grant or provider reads', () => {
+    for (const error of ['expired', 'needs-permission', 'unavailable'] as const) {
+      const failed = { ...rest, error, posts: [] };
+      expect(selectBonfireHome(failed, native).source).toBe('rest');
+      expect(selectBonfireHome(failed, native).posts).toEqual([]);
+      expect(mergeNativeBonfirePages(failed, [native])).toBeUndefined();
+    }
+  });
+
   test('native entry does not override REST if linked handle is missing', () => {
     expect(selectBonfireHome(rest, { ...native, restAccountHandle: null }).source).toBe('rest');
     expect(selectBonfireHome({ ...rest, accountHandle: null }, native).source).toBe('rest');
@@ -76,6 +85,8 @@ describe('Native GraphQL rollout avoids unnecessary authenticated requests', () 
     expect(shouldRequestNativeBonfireHome(false, { ...rest, nativeReadEnabled: true })).toBe(false);
     expect(shouldRequestNativeBonfireHome(true, { ...rest, connected: false, nativeReadEnabled: true })).toBe(false);
     expect(shouldRequestNativeBonfireHome(true, { ...rest, nativeReadEnabled: true, error: 'expired' })).toBe(false);
+    expect(shouldRequestNativeBonfireHome(true, { ...rest, nativeReadEnabled: true, error: 'needs-permission' })).toBe(false);
+    expect(shouldRequestNativeBonfireHome(true, { ...rest, nativeReadEnabled: true, error: 'unavailable' })).toBe(false);
     expect(shouldRequestNativeBonfireHome(true, { ...rest, nativeReadEnabled: false })).toBe(false);
   });
 
@@ -278,5 +289,18 @@ describe('Revoked server-side native visibility invalidates cached presentation'
     expect(reconcileNativeContinuationStatus(rest, 'unavailable')).toBe(rest);
     expect(reconcileNativeContinuationStatus(rest, 'available')).toBe(rest);
     expect(reconcileNativeContinuationStatus(undefined, 'disabled')).toBeUndefined();
+  });
+});
+
+// These checks are synchronous: an effect-driven clear after paint is too late.
+describe('Native detail state authorization scoping', () => {
+  test('same actor/status reference from another account or renewed grant cannot reuse old bodies', () => {
+    const cached = { scope: 'owner-a:grant-1:fence-2:epoch-3',
+      posts: { s1: { id: 'secret', paragraphs: ['old body'] } } };
+    expect(scopedNativeDetails(cached, cached.scope)).toBe(cached.posts);
+    expect(scopedNativeDetails(cached, 'owner-b:grant-1:fence-2:epoch-3')).toEqual({});
+    expect(scopedNativeDetails(cached, 'owner-a:grant-2:fence-2:epoch-3')).toEqual({});
+    expect(scopedNativeDetails(cached, 'owner-a:grant-1:fence-3:epoch-3')).toEqual({});
+    expect(scopedNativeDetails(cached, 'owner-a:grant-1:fence-2:epoch-4')).toEqual({});
   });
 });

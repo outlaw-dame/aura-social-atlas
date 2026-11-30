@@ -1,0 +1,71 @@
+name: Atlas device-cache Firefox and WebKit acceptance
+
+on:
+  pull_request:
+    paths:
+      - 'src/lib/device-feed-cache.ts'
+      - 'src/lib/device-cache-signals.ts'
+      - 'src/lib/server-authoritative-local-sync.ts'
+      - 'tests/browser/device-cache-*.html'
+      - 'scripts/verify-device-cache-playwright.mjs'
+      - '.github/workflows/atlas-device-cache-cross-browser.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: atlas-device-cache-browsers-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  browser-cache:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: '1.3.4'
+      - run: bun install --frozen-lockfile --ignore-scripts
+      - name: Install isolated pinned Playwright Firefox and WebKit
+        shell: bash
+        run: |
+          set -euo pipefail
+          pw_dir="${RUNNER_TEMP}/atlas-playwright"
+          mkdir -p "$pw_dir"
+          npm install --prefix "$pw_dir" --no-save --ignore-scripts --no-audit --no-fund playwright@1.65.1
+          node "$pw_dir/node_modules/playwright/cli.js" install --with-deps firefox webkit
+      - name: Exercise real browser cache authority and cross-context fences
+        shell: bash
+        run: |
+          set -euo pipefail
+          fixture="$(mktemp -d)"
+          cleanup() {
+            if [ -n "${server:-}" ]; then kill "$server" >/dev/null 2>&1 || true; fi
+            rm -rf "$fixture"
+          }
+          trap cleanup EXIT
+          bun build src/lib/device-feed-cache.ts src/lib/device-cache-signals.ts \
+            src/lib/server-authoritative-local-sync.ts \
+            --target=browser --outdir="$fixture" --minify
+          cp tests/browser/device-cache-*.html "$fixture/"
+          python3 -m http.server 4124 --bind 127.0.0.1 --directory "$fixture" >/dev/null 2>&1 &
+          server="$!"
+          ready=0
+          for attempt in {1..40}; do
+            if curl -fsS --max-time 1 http://127.0.0.1:4124/device-cache-matrix.html >/dev/null; then
+              ready=1
+              break
+            fi
+            sleep 0.2
+          done
+          test "$ready" -eq 1
+          export ATLAS_PLAYWRIGHT_MODULE="${RUNNER_TEMP}/atlas-playwright/node_modules/playwright/index.mjs"
+          node scripts/verify-device-cache-playwright.mjs \
+            http://127.0.0.1:4124/device-cache-matrix.html

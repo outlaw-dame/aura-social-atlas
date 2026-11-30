@@ -83,7 +83,8 @@ describe('provider-authoritative, provisional device cache', () => {
     expect(local).toContain("timelinePage(c.token, '/api/v1/timelines/local?limit=20', data.max, mayCheck)");
     expect(server).toContain('freshProvider ? { freshProvider: true } : {}');
     const fetch = text('src/lib/fedizen.server.ts');
-    expect(fetch).toContain("opts.freshProvider ? 0 : reuseFor(path)");
+    expect(fetch).toContain("const requiresProviderRead = isStatus || !!opts.freshProvider");
+    expect(fetch).toContain('requiresProviderRead ? 0 : reuseFor(path)');
     expect(fetch).toContain("'provider-fresh '");
     expect(local).toContain('deviceCacheConnection(context.userId)');
     expect(local.indexOf('timelinePage(')).toBeLessThan(local.indexOf('mayReuseFreshLocal({'));
@@ -121,8 +122,14 @@ describe('provider-authoritative, provisional device cache', () => {
     const hook = text('src/components/social/useFedizen.ts');
     expect(hook).not.toContain('savedHome(');
     expect(hook).toContain('staleTime: 30_000');
-    expect(hook).toContain('refetchOnWindowFocus: true');
-    expect(hook).toContain('[id, device.grantGeneration, device.fenceVersion]');
-    expect(hook).toContain('setReadDetails({})');
+    expect(hook).toContain('refetchOnWindowFocus: false');
+    expect(hook).toContain('id, device.grantGeneration, device.fenceVersion, id ? deviceCacheEpoch(id) : null');
+    expect(hook).toContain('const readDetails = scopedNativeDetails(detailState, detailScope)');
+    expect(hook).toContain("['bonfire-native-details', id, detailScope, toRead.join(',')]");
+    expect(hook).toContain('if (!result || result.scope !== detailScope');
+    expect(hook).toContain('if (activeDetailScope.current !== detailScope)');
+    expect(hook).toContain("if (r.status === 'disconnected')");
+    expect(hook).toContain('reconcileNativeContinuationStatus(previous, r.status)');
+    expect(hook).not.toContain('setReadDetails({})');
   });
 });

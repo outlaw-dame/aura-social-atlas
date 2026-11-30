@@ -7,6 +7,7 @@ import { useAtlasAuth } from './AuthState';
 import { useFollowedAmong } from './useIntelligence';
 import { FOLLOW_PROBLEM } from './useFediProfile';
 import { voiceExclusionKey } from '@/lib/voices';
+import { revokeOwnerDeviceFeeds } from '@/lib/device-cache-policy';
 import { fullAcct } from '@/lib/fedizen-feed';
 
 type Person = FediPerson & { id?: string };
@@ -45,7 +46,11 @@ export function useFollowBack(p: Person) {
           : current.filter(v => v !== normalized);
       });
       void qc.invalidateQueries({ queryKey: ['fedizen-followed-handles', ownerId] });
-      void qc.invalidateQueries({ queryKey: ['fedizen-home'] });
+      // A follow/unfollow changes the owner's authorized Home source graph.
+      // Invalidating only the first page preserves older/native pages and
+      // could resurface an unfollowed author's cards. Fence the exact owner,
+      // including a response which completed after another account signed in.
+      void revokeOwnerDeviceFeeds(qc, ownerId);
       void qc.invalidateQueries({ queryKey: ['fedi-follow', ownerId, acct] });
     },
   });

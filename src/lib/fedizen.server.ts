@@ -7,7 +7,7 @@ import { BREAKER, mayAskFedizen, noteFedizenAnswered, noteFedizenTimeout, noteFe
 import { noteFedizenFetch as noteFetch } from './fedizen-request-stages.server';
 import { FEDIZEN_USER_AGENT, transportDetail, type FedizenTransportFailure } from './fedizen-http';
 import { FEDIZEN, FEDIZEN_API_SCOPE } from './fedizen-feed';
-import { accountKey, accountReadEpoch, accountGrantEpoch, isCurrentReadEpoch, isCurrentGrantEpoch, isUsableAccountGrant, retireAccountGrant, validateAccountGrant, activateAccountGrantAfterConnect, grantSha256, cachedStatus, forgetAccountReads, holdForLimit, keepStatus, noteRateLimited, waitLeft } from './fedizen-rate-limit';
+import { accountKey, accountReadEpoch, accountGrantEpoch, isCurrentReadEpoch, isCurrentGrantEpoch, isUsableAccountGrant, retireAccountGrant, validateAccountGrant, activateAccountGrantAfterConnect, grantSha256, forgetAccountReads, holdForLimit, noteRateLimited, waitLeft } from './fedizen-rate-limit';
 import { forgetModeration } from './moderation-cache.server';
 import { z } from 'zod';
 
@@ -953,7 +953,8 @@ type BudgetReadResult = Awaited<ReturnType<typeof sendRead>> & { localRefusal?: 
 export async function fedizenGet(token: string, path: string, opts: { requireCompleteModeration?: boolean; /** Work nobody is looking at (fedizen-instance-budget.ts `background`). */ background?: boolean; /** What the person just asked for and is waiting on (opening a conversation): may use the whole minute and wait longer for room. */ foreground?: boolean; /** A server-authoritative digest comparison needs a new upstream response, not a previously retained 3s answer. */ freshProvider?: boolean } = {}): Promise<{ status: number; data: unknown[]; next?: string; prev?: string; failure?: FedizenReadFailure; issues?: FedizenReadIssue[] }> {
   const read = READS.find(r => r.match.test(path));
   if (!read) throw new Error('Unsupported Fedizen read path.');
-  // Fedizen's rate limit (fedizen-rate-limit.ts): wait it out rather than ask again; a post read moments ago is reused.
+  // Fedizen's rate limit is respected before any provider request; never
+  // treat a stored individual post body as evidence of current visibility.
   void import('./fedizen-request-stages.server').then(m => m.watchFedizenRequests());
   const account = await accountKey(token);
   if (!isUsableAccountGrant(account)) {
@@ -973,15 +974,14 @@ export async function fedizenGet(token: string, path: string, opts: { requireCom
     return { status: 429, data: [], failure: 'refused' };
   }
   const isStatus = STATUS_PATH.test(path);
-  if (isStatus) {
-    const hit = cachedStatus(account, path);
-    if (hit !== undefined) return { status: 200, data: [hit] };
-  }
-
-  // The same read by this account moments ago, or one already on its way, is shared (fedizen-microcache.ts).
+  // A direct status can be deleted, hidden, blocked or made private by
+  // another actor without this account ever changing its grant. Neither the
+  // former 30s status cache nor a retained 3s GET is a visibility witness.
+  // Preserve ONLY in-flight coalescing and the existing global rate budget.
+  const requiresProviderRead = isStatus || !!opts.freshProvider;
   const answer = await microcached<BudgetReadResult>(account,
-    `${opts.freshProvider ? 'provider-fresh ' : ''}${opts.requireCompleteModeration ? 'strict ' : ''}${path}`,
-    opts.freshProvider ? 0 : reuseFor(path), () =>
+    `${requiresProviderRead ? 'provider-fresh ' : ''}${opts.requireCompleteModeration ? 'strict ' : ''}${path}`,
+    requiresProviderRead ? 0 : reuseFor(path), () =>
     fedizenReadBudget.schedule<BudgetReadResult>(
       account,
       strictModeration ? 'moderation' : 'ordinary',
@@ -1072,7 +1072,7 @@ async function sendRead(token: string, path: string, account: string, read: (typ
   if (!isUsableAccountGrant(account)) return { status: 401, data: [], failure: 'refused' };
 
   // Captured at actual dispatch. A late result after a like/block/GraphQL
-  // mutation must never recreate the 30-second per-owner status cache.
+  // mutation must never cross the owner read-epoch boundary.
   const dispatchEpoch = accountReadEpoch(account);
   const started = Date.now();
   noteFetch();
@@ -1146,11 +1146,12 @@ async function sendRead(token: string, path: string, account: string, read: (typ
   if (!isCurrentReadEpoch(account, dispatchEpoch) || !isUsableAccountGrant(account)) {
     return { status: 503, data: [], failure: 'unreachable' };
   }
-  if (isStatus) keepStatus(account, path, parsed.data);
+  // Do not store status bodies after the provider response. An external
+  // delete/visibility change cannot invalidate a process-local snapshot.
   return { status: 200, data: read.single ? [parsed.data] : parsed.data as unknown[], ...pageCursors(response.headers.get('link')) };
 }
 
-/** One post (GET /api/v1/statuses/:id): the read kept briefly per account. */
+/** One post (GET /api/v1/statuses/:id): fresh per call, in-flight joined only. */
 const STATUS_PATH = new RegExp(`^/api/v1/statuses/${ID}$`);
 
 /**

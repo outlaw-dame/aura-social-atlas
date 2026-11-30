@@ -96,8 +96,8 @@ export function MobileFedizenFeed() {
     {!f.signedIn ? <Block strong inset>Sign in to Atlas to see your Fedizen feed. <Link href="/auth" external>Sign in</Link></Block>
       : f.loading ? <Block strong inset>Loading your Fedizen feed…</Block>
       : f.queryError ? <Block strong inset>Atlas couldn’t check your Fedizen connection. <Link onClick={f.retry}>Try again</Link></Block>
-      : !f.data?.connected || f.data.error === 'expired' ? <Block strong inset>
-        <p style={{ marginTop: 0 }}>{f.data?.error === 'expired' ? 'Fedizen ended Atlas’s access. Connect again to keep reading.' : 'Connect your Fedizen account to see your timeline and notifications here, and to join groups and follow people from Atlas.'}</p>
+      : !f.data?.connected || f.data.error === 'expired' || f.data.error === 'needs-permission' ? <Block strong inset>
+        <p style={{ marginTop: 0 }}>{f.data?.error === 'expired' ? 'Fedizen ended Atlas’s access. Connect again to keep reading.' : f.data?.error === 'needs-permission' ? 'Fedizen no longer permits Atlas to read this account. Reconnect to continue.' : 'Connect your Fedizen account to see your timeline and notifications here, and to join groups and follow people from Atlas.'}</p>
         {f.embedded ? <Button fill round external target="_blank" href={`${window.location.origin}/app`}>Open Atlas in a new tab to connect</Button> : <Button fill round onClick={f.connect}>Connect Fedizen</Button>}
         {f.error && <p role="alert" style={{ color: 'var(--f7-theme-color)' }}>{f.error}</p>}
       </Block>
@@ -111,7 +111,7 @@ export function MobileFedizenFeed() {
         {tl.posts.map(p => <div key={p.id} data-post-id={p.id}><MobilePostCard post={p} actions={actions} /></div>)}
         {tl.hasOlder && <MobileOlderFooter sentinel={tl.sentinel} loading={tl.loadingOlder} failed={tl.olderFailed} retry={() => void tl.loadOlder()} />}
       </div>}
-    {(!f.signedIn || (!f.loading && (!f.data?.connected || f.data.error === 'expired'))) && <MobilePublicFedizen />}
+    {(!f.signedIn || (!f.loading && (!f.data?.connected || f.data.error === 'expired' || f.data.error === 'needs-permission'))) && <MobilePublicFedizen />}
     {/* As desktop's Following: Atlas can stop using the Fedizen account (the grant is revoked at Fedizen too). */}
     {f.signedIn && f.data?.connected && <Block className="atlas-disconnect">
       <Link onClick={() => f7.dialog.create({ title: 'Disconnect Fedizen?', text: 'Atlas will stop reading and acting for your Fedizen account until you connect again.', buttons: [{ text: 'Cancel' }, { text: 'Disconnect', color: 'red', strong: true, onClick: () => void f.disconnect() }] }).open()} className={f.actionBusy ? 'disabled' : undefined}>{f.actionBusy ? 'Disconnecting…' : 'Disconnect Fedizen'}</Link>
@@ -170,8 +170,8 @@ export function MobileActivity({ visible = false }: { visible?: boolean }) {
   const f = useFedizen();
   if (!f.signedIn) return <Block strong inset>Sign in to Atlas to see who followed, mentioned or boosted you. <Link href="/auth" external>Sign in</Link></Block>;
   if (f.loading) return <Block strong inset>Loading your activity…</Block>;
-  if (!f.data?.connected || f.data.error === 'expired') return <Block strong inset>
-    <p style={{ marginTop: 0 }}>{f.data?.error === 'expired' ? 'Fedizen ended Atlas’s access. Connect again to see your activity.' : 'Connect your Fedizen account to see your notifications here, and to join groups and follow people from Atlas.'}</p>
+  if (!f.data?.connected || f.data.error === 'expired' || f.data.error === 'needs-permission') return <Block strong inset>
+    <p style={{ marginTop: 0 }}>{f.data?.error === 'expired' ? 'Fedizen ended Atlas’s access. Connect again to see your activity.' : f.data?.error === 'needs-permission' ? 'Fedizen no longer permits Atlas to read your activity. Reconnect to continue.' : 'Connect your Fedizen account to see your notifications here, and to join groups and follow people from Atlas.'}</p>
     {f.embedded ? <Button fill round external target="_blank" href={`${window.location.origin}/app`}>Open Atlas in a new tab to connect</Button> : <Button fill round onClick={f.connect}>Connect Fedizen</Button>}
     {f.error && <p role="alert" style={{ color: 'var(--f7-theme-color)' }}>{f.error}</p>}
   </Block>;
@@ -227,7 +227,7 @@ export function MessagesPopup({ opened, onClose }: { opened: boolean; onClose: (
   const list = m.data?.conversations ?? [];
   const body = !f.signedIn ? <Block strong inset>Sign in to Atlas to read your direct messages. <Link href="/auth" external>Sign in</Link></Block>
     : f.loading || m.loading ? <Block strong inset>Loading your messages…</Block>
-    : !f.data?.connected || f.data.error === 'expired' || m.data?.error === 'expired' ? <Block strong inset>
+    : !f.data?.connected || f.data.error === 'expired' || f.data.error === 'needs-permission' || m.data?.error === 'expired' ? <Block strong inset>
       <p style={{ marginTop: 0 }}>{f.data?.connected ? 'Fedizen ended Atlas’s access. Connect again to read your messages.' : 'Connect your Fedizen account to read your direct messages here.'}</p>
       {f.embedded ? <Button fill round external target="_blank" href={`${window.location.origin}/app`}>Open Atlas in a new tab to connect</Button> : <Button fill round onClick={f.connect}>Connect Fedizen</Button>}
       {f.error && <p role="alert" style={{ color: 'var(--f7-theme-color)' }}>{f.error}</p>}
