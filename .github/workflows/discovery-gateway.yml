@@ -152,7 +152,7 @@ jobs:
             'CREATE TABLE public.fedizen_connections (user_id uuid PRIMARY KEY, access_token text NOT NULL, scope text NOT NULL, account_handle text NOT NULL)'
           for replay in 1 2; do
             docker run --rm -i --network host -e PGPASSWORD postgres:16-alpine \
-              psql "${args[@]}" < ../supabase/migrations/20261130125000_fedizen_device_cache_generation.sql
+              psql "${args[@]}" < ../supabase/migrations/20261130131540_fedizen_device_cache_generation.sql
           done
           docker run --rm -i --network host -e PGPASSWORD postgres:16-alpine \
             psql "${args[@]}" < ../tests/postgres/device-cache-grant.sql
