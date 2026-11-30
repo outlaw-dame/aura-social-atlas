@@ -56,7 +56,9 @@ export function useFedizen() {
       if (purgedDisconnected.current !== id) {
         purgedDisconnected.current = id;
         clearHomeCache(id); clearKeptFeeds(id);
-        void clearDeviceFeedCache(id);
+        // A remote revocation discovered in one tab also invalidates copies
+        // that could otherwise remain visible in another open tab.
+        void clearDeviceFeedCache(id).then(() => broadcastDeviceCacheClear(id));
       }
       return;
     }
@@ -217,6 +219,7 @@ export function useFedizen() {
         const disconnected: FedizenHome = {
           connected: false, accountHandle: null, posts: [], notices: [],
         };
+        purgedDisconnected.current = id;
         qc.setQueryData(key, disconnected);
         clearHomeCache(id); clearKeptFeeds(id);
         // Never reuse the previous Fedizen identity after disconnect/reconnect.
