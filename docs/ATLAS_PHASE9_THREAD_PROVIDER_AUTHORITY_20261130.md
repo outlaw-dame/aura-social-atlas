@@ -140,3 +140,16 @@ owner/grant/reader mismatch, absent root or unverified status withholds content;
 a successful changed response keeps the same mounted conversation subtree.
 Executable tests cover reply deletion, edits, arrival, partial context and
 failed refetches, in addition to the existing TanStack error-with-old-data test.
+
+## Reviewer P1: native Home revocation on return to tab
+
+The native GraphQL page is optional and its "new posts" preview is not a
+complete authorization witness. Previously that hook silently dropped
+disconnected/permission-denied latest responses while the REST Home poll was
+disabled in native mode. The native preview now detects definitive failures
+with owner and device-epoch guards: a disconnected grant revokes all owner
+feeds, while a disabled/native-only permission error withholds old native
+and REST fallback bodies before a fresh REST Home read. During native Home
+sessions, a bounded 30-second gated focus/visibility/online return checks
+current REST Home authorization without adding an independent steady
+poll. All such reads still count against shared Fedizen admission.
