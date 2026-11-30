@@ -1,7 +1,7 @@
 import type { KeptFeed } from '@/lib/kept-feeds';
 import { DEVICE_FEED_FRESH_MS, deviceCacheEpoch, writeDeviceFeed } from '@/lib/device-feed-cache';
 import { useEffect, useRef, useSyncExternalStore } from 'react';
-import { useQueries, useQuery, type InfiniteData } from '@tanstack/react-query';
+import { useQueries, useQuery, useQueryClient, type InfiniteData } from '@tanstack/react-query';
 import { useServerFn } from '@tanstack/react-start';
 import { getCircleFeed, getFedizenLocal, getFedizenTagFeed, getFollowedTags, getForYou, type FedizenHome, type ForYouCursors } from '@/lib/fedizen.functions';
 import { useOlderPages } from './useOlderPages';
@@ -13,6 +13,7 @@ import { followedTagsIn } from '@/lib/hashtags';
 import { BASE_FEEDS, circleFeed, hasNew, markFeedSeen, newestOf, useFeedsSeen, usePinnedCircles, type FeedKind, type ForYouReason } from '@/lib/feed-types';
 import { useAtlasAuth } from './AuthState';
 import { useDeviceFeedReady } from './useDeviceFeedCache';
+import { localPageDigest } from '@/lib/server-authoritative-local-sync';
 
 /** For You, read through the person's Fedizen connection. */
 export function useForYou(enabled: boolean) {
@@ -238,13 +239,43 @@ export function useCircleFeedOlder(circleId: string | null, d: { posts: FedizenP
 export function useLocalFeed() {
   const { user } = useAtlasAuth();
   const read = useServerFn(getFedizenLocal);
+  const qc = useQueryClient();
   const id = user?.id;
   const device = useDeviceFeedReady(id, 'local');
   const lastServerResult = useRef<unknown>(null);
   const q = useQuery({
     queryKey: ['fedizen-local', id],
     queryFn: async () => {
-      const response = await read({ data: { expectedAtlasUserId: id! } });
+      if (!id) throw new Error('Atlas user is not signed in.');
+      const queryKey = ['fedizen-local', id];
+      const epoch = deviceCacheEpoch(id);
+      const saved = qc.getQueryData<{
+        posts: FedizenPost[]; next?: string; error?: unknown; kept?: boolean
+      }>(queryKey);
+      // Only a database-grant-verified, persisted PUBLIC first page may be
+      // proposed. Neither a stale in-memory response nor a client-provided
+      // digest can bypass Fedizen: the server independently fetches the page.
+      const digest = device.status?.conditionalLocalEnabled && device.grantGeneration &&
+        device.fenceVersion !== null && saved?.kept === true
+        ? await localPageDigest(saved) : null;
+      const cached = digest && device.grantGeneration && epoch === deviceCacheEpoch(id)
+        ? { digest, generation: device.grantGeneration } : null;
+      const response = await read({ data: {
+        expectedAtlasUserId: id, ...(cached ? { cached } : {}),
+      } });
+      if (response.unchanged) {
+        const current = qc.getQueryData<typeof saved>(queryKey);
+        // A moderation change, reconnect, sign-out or another in-flight
+        // query can replace or delete the old page while Fedizen was read.
+        // Failing this check is a real cache MISS, never a successful read.
+        if (!cached || !saved || current !== saved || epoch !== deviceCacheEpoch(id) ||
+            (await localPageDigest(saved)) !== cached.digest) {
+          throw new Error('Verified Local snapshot changed during refresh.');
+        }
+        const { kept: _restorationMarker, ...fresh } = saved;
+        lastServerResult.current = fresh;
+        return fresh;
+      }
       lastServerResult.current = response;
       return response;
     },
