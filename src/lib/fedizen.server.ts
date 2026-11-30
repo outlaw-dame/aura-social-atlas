@@ -293,9 +293,24 @@ export async function finishConnect(userId: string, code: string, state: string)
     const previousGrant = await connectionFor(db, userId);
     if (previousGrant?.access_token) retireAccountGrant(await accountKey(previousGrant.access_token));
     const row = { user_id: userId, access_token: grant.access_token, scope: grant.scope, account_handle: handle };
-    // Remember the issuing app so Disconnect can revoke with it (migration 0005); without the column, save as before.
-    let { error: saveError } = await db.from('fedizen_connections').upsert({ ...row, client_id: app.client_id });
-    if (saveError?.code === '42703') ({ error: saveError } = await db.from('fedizen_connections').upsert(row));
+    // A renewed OAuth consent rotates the browser-cache version even when
+    // Fedizen reissues the exact same bearer, handle and scope strings.
+    // Compatibility fallbacks are ONLY for staging before migrations; the
+    // new browser cache refuses to hydrate until cache_generation exists.
+    const cacheGeneration = crypto.randomUUID();
+    let { error: saveError } = await db.from('fedizen_connections')
+      .upsert({ ...row, client_id: app.client_id, cache_generation: cacheGeneration });
+    if (saveError?.code === '42703') {
+      ({ error: saveError } = await db.from('fedizen_connections')
+        .upsert({ ...row, cache_generation: cacheGeneration }));
+    }
+    if (saveError?.code === '42703') {
+      ({ error: saveError } = await db.from('fedizen_connections')
+        .upsert({ ...row, client_id: app.client_id }));
+    }
+    if (saveError?.code === '42703') {
+      ({ error: saveError } = await db.from('fedizen_connections').upsert(row));
+    }
     await forgetConnection(userId);
     if (saveError) throw new Error('Could not save Fedizen connection.');
     // A previously retired hash can be reactivated ONLY by this completed
