@@ -75,10 +75,11 @@ export function useDeviceFeedReady(uid: string | undefined, feed: DeviceFeed): {
       if (snapshot) {
         const prior = qc.getQueryState(key);
         if (!prior?.dataUpdatedAt || prior.dataUpdatedAt < snapshot.savedAt) {
-          // Home shows its original read time when Fedizen cannot answer; this
-          // is NOT a fresh network read and never resets TanStack's age clock.
+          // Keep the original query timestamp. Do not mark a warm Home as
+          // "Fedizen unavailable": savedAt is added only if a later live read
+          // actually fails (savedHome in useFedizen).
           const data = feed === 'home'
-            ? { ...snapshot.data, savedAt: snapshot.savedAt, canWrite: !!status.canWrite,
+            ? { ...snapshot.data, canWrite: !!status.canWrite,
                 nativeReadEnabled: !!status.nativeReadEnabled }
             : snapshot.data;
           qc.setQueryData(key, data, { updatedAt: snapshot.savedAt });
