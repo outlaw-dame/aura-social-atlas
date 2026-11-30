@@ -181,9 +181,13 @@ async function allGroups(): Promise<{ groups: Group[]; complete: boolean } | nul
   return directory;
 }
 
-/* A person's memberships, kept briefly so each For You load doesn't re-check the whole directory. */
-const joinedCache = new Map<string, { at: number; value: { groups: Group[]; complete: boolean } }>();
-const JOINED_TTL = 5 * 60_000, JOINED_MAX = 500;
+/* A person's memberships, kept so each For You load doesn't re-check the whole directory. A partial answer is kept
+   too, for less time: not keeping it meant every load walked the directory again, and on a busy minute each walk was
+   cut short again (fedizen-instance-budget.ts), so it never finished and took the posts' share of the minute. */
+const joinedCache = new Map<string, { at: number; ttl: number; value: { groups: Group[]; complete: boolean } }>();
+const JOINED_TTL = 5 * 60_000, PARTIAL_TTL = 2 * 60_000, JOINED_MAX = 500;
+/** Walks under way, so two loads at once share one. */
+const walking = new Map<string, Promise<{ groups: Group[]; complete: boolean } | null>>();
 
 /**
  * The groups this person has joined. Bonfire's groups index has no member filter, so this walks the whole directory
@@ -192,7 +196,15 @@ const JOINED_TTL = 5 * 60_000, JOINED_MAX = 500;
  */
 export async function joinedGroups(userId: string): Promise<{ groups: Group[]; complete: boolean } | null> {
   const hit = joinedCache.get(userId);
-  if (hit && Date.now() - hit.at < JOINED_TTL) return hit.value;
+  if (hit && Date.now() - hit.at < hit.ttl) return hit.value;
+  const running = walking.get(userId);
+  if (running) return running;
+  const walk = walkMemberships(userId, hit?.value).finally(() => walking.delete(userId));
+  walking.set(userId, walk);
+  return walk;
+}
+
+async function walkMemberships(userId: string, before: { groups: Group[]; complete: boolean } | undefined): Promise<{ groups: Group[]; complete: boolean } | null> {
   const dir = await allGroups();
   if (!dir) return null;
   const batches: Group[][] = [];
@@ -200,22 +212,31 @@ export async function joinedGroups(userId: string): Promise<{ groups: Group[]; c
   const joined: Group[] = [];
   let failed = 0;
   for (let i = 0; i < batches.length; i += 4) {
-    const results = await Promise.all(batches.slice(i, i + 4).map(b => memberships(userId, b.map(g => g.id)).catch(() => null)));
+    // Background work: the checks wait their turn behind the posts on screen (fedizen-instance-budget.ts).
+    const results = await Promise.all(batches.slice(i, i + 4).map(b => memberships(userId, b.map(g => g.id), { background: true }).catch(() => null)));
     results.forEach((m, k) => {
-      if (!m?.ok) { failed++; return; }
+      if (!m?.ok) {
+        failed++;
+        // A batch not checked this time keeps what the last walk found in it, so a cut-short walk doesn't drop groups.
+        const ids = new Set(batches[i + k].map(g => g.id));
+        joined.push(...(before?.groups ?? []).filter(g => ids.has(g.id)));
+        return;
+      }
       joined.push(...batches[i + k].filter(g => m.memberships[g.id] === 'member'));
     });
   }
-  if (batches.length && failed === batches.length) return null;
-  const value = { groups: joined, complete: dir.complete && !failed };
-  if (value.complete) {
-    if (joinedCache.size >= JOINED_MAX) joinedCache.delete(joinedCache.keys().next().value as string);
-    joinedCache.set(userId, { at: Date.now(), value });
+  if (batches.length && failed === batches.length) {
+    // Nothing checked: keep the last answer a little longer rather than walk again on the next load.
+    if (before) joinedCache.set(userId, { at: Date.now(), ttl: PARTIAL_TTL, value: before });
+    return before ?? null;
   }
+  const value = { groups: joined, complete: dir.complete && !failed };
+  if (joinedCache.size >= JOINED_MAX && !joinedCache.has(userId)) joinedCache.delete(joinedCache.keys().next().value as string);
+  joinedCache.set(userId, { at: Date.now(), ttl: value.complete ? JOINED_TTL : PARTIAL_TTL, value });
   return value;
 }
 /** Forget cached memberships (after joining or leaving a group, and in tests). */
-export function forgetJoinedGroups(userId?: string) { if (userId) joinedCache.delete(userId); else { joinedCache.clear(); directory = null; } }
+export function forgetJoinedGroups(userId?: string) { if (userId) { joinedCache.delete(userId); walking.delete(userId); } else { joinedCache.clear(); walking.clear(); directory = null; } }
 
 /** The latest posts across every group Fedizen knows (Bonfire's "All known groups" feed). */
 export async function latestInGroups(): Promise<GroupPost[] | null> {
@@ -230,11 +251,11 @@ export const membershipNet: { token?: (userId: string) => Promise<Conn>; send?: 
 const fz = () => import('./fedizen.server');
 
 /** Your membership of each group, from Fedizen's relationships (members follow their groups). */
-export async function memberships(userId: string, ids: string[]): Promise<{ ok: true; memberships: Record<string, Membership> } | { ok: false; reason: MembershipProblem }> {
+export async function memberships(userId: string, ids: string[], opts: { background?: boolean } = {}): Promise<{ ok: true; memberships: Record<string, Membership> } | { ok: false; reason: MembershipProblem }> {
   const t = await (membershipNet.token ?? (await fz()).tokenFor)(userId);
   if (!t) return { ok: false, reason: 'not-connected' };
   const q = ids.map(id => `id%5B%5D=${encodeURIComponent(id)}`).join('&');
-  const r = await (membershipNet.get ?? (await fz()).fedizenGet)(t.access_token, `/api/v1/accounts/relationships?${q}`);
+  const r = await (membershipNet.get ?? (await fz()).fedizenGet)(t.access_token, `/api/v1/accounts/relationships?${q}`, opts.background ? { background: true } : {});
   if (r.status !== 200) return { ok: false, reason: problemFromStatus(r.status) };
   const out: Record<string, Membership> = {};
   for (const rel of r.data) if (rel && typeof rel === 'object' && typeof (rel as { id?: unknown }).id === 'string') out[(rel as { id: string }).id] = membershipFrom(rel);

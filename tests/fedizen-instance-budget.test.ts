@@ -5,7 +5,7 @@ import { fedizenGet, fedizenSend } from '../src/lib/fedizen.server';
 import { fedizenReadMetrics } from '../src/lib/fedizen-read-telemetry';
 import { _resetBreaker, noteFedizenTimeout } from '../src/lib/fedizen-breaker';
 
-const limits = { perWindow: 54, windowMs: 60_000, priorityReserve: 6, detailShare: 0.6, waitMs: { priority: 40, ordinary: 20, detail: 10 } };
+const limits = { perWindow: 54, windowMs: 60_000, priorityReserve: 6, detailShare: 0.6, waitMs: { priority: 40, ordinary: 20, detail: 10, background: 10 } };
 const T0 = Date.parse('2026-11-30T12:00:30Z'); // mid-minute on purpose: the count doesn't depend on window phase
 
 describe("Atlas's share of Fedizen's 60 requests a minute", () => {
@@ -39,6 +39,12 @@ describe("Atlas's share of Fedizen's 60 requests a minute", () => {
     expect(detail).toBe(32);            // 60% of 54
     expect(detail + ordinary).toBe(48); // all but the reserve
     expect(detail + ordinary + priority).toBe(54);
+    // Background work (membership walks) gets the smallest share.
+    const bg = new FedizenInstanceBudget({ ...limits, backgroundShare: 0.2 });
+    let background = 0;
+    while (bg.take('background', T0) === 0) background++;
+    expect(background).toBe(10);
+    expect(bg.take('ordinary', T0)).toBe(0);
     // The wait named is when room opens: a minute after the oldest request.
     expect(b.take('priority', T0 + 1_000)).toBe(59_000);
     expect(b.take('priority', T0 + 60_000)).toBe(0);
@@ -92,7 +98,7 @@ describe("Atlas's share of Fedizen's 60 requests a minute", () => {
   });
 
   test('admit waits a short while for room, then refuses', async () => {
-    const b = new FedizenInstanceBudget({ ...limits, perWindow: 2, priorityReserve: 0, detailShare: 1, windowMs: 30, waitMs: { priority: 200, ordinary: 200, detail: 200 } });
+    const b = new FedizenInstanceBudget({ ...limits, perWindow: 2, priorityReserve: 0, detailShare: 1, windowMs: 30, waitMs: { priority: 200, ordinary: 200, detail: 200, background: 200 } });
     expect(await b.admit('ordinary')).toBe(true);
     expect(await b.admit('ordinary')).toBe(true);
     const started = Date.now();

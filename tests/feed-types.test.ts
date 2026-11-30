@@ -142,6 +142,60 @@ describe("Popular in your groups", () => {
     forgetJoinedGroups();
     expect(await joinedGroups("u")).toEqual({ groups: [expect.objectContaining({ id: "g0" })], complete: false });
   });
+
+  // Staging, 30 Nov 2026: partial walks weren't kept, so every load walked the whole directory again and its ~40
+  // relationship reads took the minute the posts on screen needed (Reply/Boost/Like and reply parents went missing).
+  const fiftyGroups = () => { net.fetch = (async () => new Response(JSON.stringify({ data: { categories: { pageInfo: { hasNextPage: false }, edges: Array.from({ length: 50 }, (_, i) => ({ id: `g${i}`, name: `G${i}`, type: "group" })) } } }))) as unknown as typeof fetch; };
+
+  test("membership checks are background work, behind the posts on screen", async () => {
+    fiftyGroups();
+    membershipNet.token = async () => ({ access_token: "t", scope: "read" });
+    const opts: unknown[] = [];
+    membershipNet.get = (async (_t: string, _p: string, o: unknown) => { opts.push(o); return { status: 200, data: [] }; }) as never;
+    forgetJoinedGroups();
+    await joinedGroups("u");
+    expect(opts.length).toBe(2);
+    expect(opts.every(o => (o as { background?: boolean }).background === true)).toBe(true);
+  });
+
+  test("a cut-short walk is kept for a while, and keeps what the last walk found in the part it couldn't check", async () => {
+    fiftyGroups();
+    membershipNet.token = async () => ({ access_token: "t", scope: "read" });
+    let calls = 0, fail = false;
+    membershipNet.get = (async (_t: string, path: string) => {
+      calls++;
+      if (fail && path.includes("g45")) return { status: 429, data: [] };
+      return { status: 200, data: [...path.matchAll(/id%5B%5D=(\w+)/g)].map(m => ({ id: m[1], following: m[1] === "g1" || m[1] === "g45" })) };
+    }) as never;
+    forgetJoinedGroups();
+    expect((await joinedGroups("u"))?.groups.map(g => g.id)).toEqual(["g1", "g45"]);
+    // The next walk (after the 5-minute keep) can't check the second batch: g45 is kept from the walk before.
+    forgetJoinedGroups(); fail = true;
+    // Seed "the walk before" again, then age it out so a new walk runs with it as `before`.
+    fail = false; await joinedGroups("u"); fail = true;
+    const realNow = Date.now; Date.now = () => realNow() + 6 * 60_000;
+    try {
+      const before = calls;
+      const partial = await joinedGroups("u");
+      expect(partial?.groups.map(g => g.id).sort()).toEqual(["g1", "g45"]);
+      expect(partial?.complete).toBe(false);
+      // Kept: the next load doesn't walk again.
+      const after = calls;
+      await joinedGroups("u");
+      expect(calls).toBe(after);
+      expect(after - before).toBe(2);
+    } finally { Date.now = realNow; }
+  });
+
+  test("two loads at once share one walk", async () => {
+    fiftyGroups();
+    membershipNet.token = async () => ({ access_token: "t", scope: "read" });
+    let calls = 0;
+    membershipNet.get = (async () => { calls++; await new Promise(r => setTimeout(r, 10)); return { status: 200, data: [] }; }) as never;
+    forgetJoinedGroups();
+    await Promise.all([joinedGroups("u"), joinedGroups("u"), joinedGroups("u")]);
+    expect(calls).toBe(2);
+  });
 });
 
 describe("For You dedupe", () => {
