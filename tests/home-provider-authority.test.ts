@@ -135,6 +135,16 @@ describe('provider-authoritative Home first-page reconciliation', () => {
     expect(passive).toContain("queryKey: ['fedizen-home', uid], enabled: false");
   });
 
+  test('follow and unfollow actions invalidate only the initiating owner, including delayed completion', () => {
+    for (const path of ['src/components/social/useFollowBack.ts', 'src/components/social/useFediProfile.ts']) {
+      const hook = code(path);
+      expect(hook).toContain('onSuccess: (r, { ownerId,');
+      expect(hook).toContain('void revokeOwnerDeviceFeeds(qc, ownerId)');
+      expect(hook).not.toContain("qc.invalidateQueries({ queryKey: ['fedizen-home'] })");
+      expect(hook).toContain("qc.invalidateQueries({ queryKey: ['fedizen-followed-handles', ownerId] })");
+    }
+  });
+
   test('post removals revoke all owner feed families, including native Home and older cursor pages', () => {
     const hook = code('src/components/social/useHomeTimeline.ts');
     expect(hook).toContain('homeHeadHasMissingEntries([...waiting.posts, ...cached.posts], r.posts)');
