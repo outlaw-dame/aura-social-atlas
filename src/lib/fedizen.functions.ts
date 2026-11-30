@@ -152,7 +152,7 @@ export type FedizenHome = {
   /** The cursor for the next (older) page of Home, from Fedizen's Link header. */
   next?: string;
   notices: FedizenNotice[];
-  error?: 'expired' | 'unavailable';
+  error?: 'expired' | 'needs-permission' | 'unavailable';
   /**
    * When these posts were read, if Fedizen didn't answer just now and this is Home as it was then (kept on Atlas's
    * server, home-keep.server.ts, or on this device): the page says how old it is and keeps checking for new posts.
@@ -168,10 +168,9 @@ export const getFedizenHome = createServerFn({ method: 'GET' }).middleware([requ
   if (!t) return { connected: false, accountHandle: null, nativeReadEnabled: false, posts: [], notices: [] };
   const [home, notes] = await Promise.all([fedizenGet(t.access_token, '/api/v1/timelines/home?limit=20', { freshProvider: true }), fedizenGet(t.access_token, '/api/v1/notifications?limit=20')]);
   const error = fedizenReadError(home.status, notes.status);
-  // Even when the timeline returned 200, a concurrent 401 for the same
-  // OAuth grant is a definitive owner authorization failure. A partial
-  // successful response must not carry post bodies past this boundary.
-  if (error === 'expired') return {
+  // Even when Home returned 200, a concurrent notifications 401/403 can
+  // indicate a revoked grant or missing scope. Never pass partial post bodies.
+  if (error === 'expired' || error === 'needs-permission') return {
     connected: true, accountHandle: t.account_handle, nativeReadEnabled: false,
     posts: [], notices: [], error,
   };
@@ -187,7 +186,9 @@ export const getFedizenHome = createServerFn({ method: 'GET' }).middleware([requ
     connected: true,
     accountHandle: t.account_handle,
     canWrite: hasScope(t.scope, 'write'),
-    nativeReadEnabled: process.env['ATLAS_BONFIRE_NATIVE_GRAPHQL_READS'] === 'verified',
+    // An unavailable read is not evidence that a PREVIOUS native page remains
+    // authorized. Do not reactivate stale native query data on REST failure.
+    nativeReadEnabled: !error && process.env['ATLAS_BONFIRE_NATIVE_GRAPHQL_READS'] === 'verified',
     posts,
     notices,
     ...(home.next ? { next: home.next } : {}),
@@ -347,10 +348,12 @@ export const getFedizenHomeLatest = createServerFn({ method: 'GET' }).middleware
       fedizenGet(t.access_token, '/api/v1/timelines/home?limit=20', { freshProvider: true }).catch(() => null),
       fedizenGet(t.access_token, '/api/v1/notifications?limit=20').catch(() => null),
     ]);
-    // A definitive grant denial on either concurrently requested endpoint
-    // takes precedence over a transient failure on the other. In particular,
-    // Home 429/503 + notifications 401 must never leave old Home cards visible.
-    if (n?.status === 401) return { posts: [], error: 'expired' };
+    // A definitive denial (401 or 403) on EITHER concurrently requested
+    // endpoint dominates a transient failure on the other. Never emit a
+    // partial Home response when notifications independently deny the grant.
+    const combinedError = fedizenReadError(r?.status ?? 0, n?.status ?? 0);
+    if (combinedError === 'expired' || combinedError === 'needs-permission')
+      return { posts: [], error: combinedError };
     if (!r || r.status !== 200) return { posts: [], error: r ? problem(r.status) : 'unavailable' };
     const [posts, notices] = await Promise.all([
       withArticleAuthors(fromStatuses(r.data as never), 1200, t.access_token),
