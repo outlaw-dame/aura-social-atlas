@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { useQuery } from '@tanstack/react-query';
 import { useServerFn } from '@tanstack/react-start';
 import { getFedizenThread } from '@/lib/fedizen.functions';
 import { getOriginReplies } from '@/lib/origin-replies.functions';
@@ -141,7 +141,6 @@ export function useThread(statusId: string | null, _seed?: FedizenPost) {
     !!q.data?.post ? view : null;
   // No tapped-post seed, cross-feed cache search or retained thread can
   // authorize a status before the current Fedizen reader has answered.
-  const qc = useQueryClient();
   const focus = current?.data.post;
   // Replies on the post's own server that Fedizen hasn't received (origin-replies.ts), read-only. Added when the thread
   // is built, never into what Fedizen sent, so a later read of Fedizen can't take them for deleted posts.
