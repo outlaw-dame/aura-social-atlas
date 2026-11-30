@@ -128,3 +128,15 @@ This is NOT a complete cross-server authorization witness: a remote post
 can still change between any successful public-origin GET and the viewer's
 next read. The origin API and per-owner moderation checks are separate
 boundaries, and issue #344 remains required for stronger consistency.
+
+## Reviewer P1: preserve reader UI state on successful refresh
+
+Independent Codex review found that comparing a stored response identity before
+React's update effect can momentarily unmount the conversation on every
+successful provider refresh, resetting expanded replies and scroll anchors.
+`selectThreadFrame` now computes the authorized, reconciled thread during
+render when the current provider result changes. Only a real failed query,
+owner/grant/reader mismatch, absent root or unverified status withholds content;
+a successful changed response keeps the same mounted conversation subtree.
+Executable tests cover reply deletion, edits, arrival, partial context and
+failed refetches, in addition to the existing TanStack error-with-old-data test.
