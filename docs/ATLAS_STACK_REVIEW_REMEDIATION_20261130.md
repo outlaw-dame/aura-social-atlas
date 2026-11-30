@@ -39,3 +39,14 @@ Additional self-review identified process-retained 60-second public-origin reply
 6. **Provider P0 contract:** Fedizen [#344](https://github.com/outlaw-dame/aura-social-atlas/issues/344) must expose complete owner-bound content/moderation revision or authorized older-window validation. First-page overlap, token generation, GraphQL `viewerModeration` and new-post previews are insufficient.
 
 **Release disposition:** DRAFT/UNMERGED/NOT DEPLOYED. Feature gates remain OFF. A genuinely independent provider revision and authorized two-account/review/perf acceptance are mandatory before production.
+
+### Group-directory background fairness
+
+The public `listGroups` API remains interactive/ordinary when a user
+opens the directory. Its internal `allGroups` traversal, which can
+enumerate up to 30 pages on behalf of For You/membership discovery, now
+explicitly uses the **background** admission class for every page. This
+prevents long directory walks from consuming the ordinary Home allowance
+under the verified distributed limiter. Pages already fetched concurrently
+still coalesce at the caller; incomplete budgeted walks remain incomplete
+rather than silently treated as complete.
