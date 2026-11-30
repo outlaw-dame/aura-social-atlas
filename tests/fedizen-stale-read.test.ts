@@ -48,9 +48,10 @@ describe('owner-write fencing of in-flight authenticated GETs', () => {
     expect(fresh.status).toBe(200);
     expect((fresh.data[0] as { favourited?: boolean }).favourited).toBe(true);
     expect(reads).toBe(2);
-    // No hidden status-cache resurrection after the first request settles.
+    // No retained status body: a later read must make another provider call,
+    // while an in-flight pre-write response remains fenced.
     expect((await fedizenGet('token-a', '/api/v1/statuses/01STALE')).status).toBe(200);
-    expect(reads).toBe(2);
+    expect(reads).toBe(3);
   });
 
   test('a queued pre-write read never dispatches after its account generation changes', async () => {
