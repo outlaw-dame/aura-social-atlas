@@ -36,7 +36,10 @@ describe('browser feed cache is bound to the exact current OAuth grant', () => {
     const begin = backend.indexOf('export async function deviceCacheConnection(');
     const finish = backend.indexOf('const CONNECTION_MS', begin);
     const read = backend.slice(begin, finish);
-    expect(read).toContain(".select('account_handle, scope, cache_generation')");
+    expect(read).toContain(".select('access_token, account_handle, scope, cache_generation')");
+    expect(read).toContain('!isUsableAccountGrant(key)');
+    expect(read).toContain('changingConnections.has(userId)');
+    expect(read).toContain('ownerGrantKeys.get(userId)');
     expect(read).toContain("eq('user_id', userId)");
     expect(read).not.toContain("tokenFor(");
     expect(read).not.toContain("select('*')");
