@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
-import { homeHeadHasMissingEntries, refreshedHomeHead } from '../src/lib/home-provider-authority';
+import { homeDenialRequiresRevocation, homeHeadHasMissingEntries, refreshedHomeHead } from '../src/lib/home-provider-authority';
 
 const posts = (...ids: string[]) => ids.map(id => ({ id, paragraphs: [id], editedAt: null as string | null }));
 const code = (p: string) => readFileSync(p, 'utf8');
@@ -83,13 +83,32 @@ describe('provider-authoritative Home first-page reconciliation', () => {
     expect(hook).toContain('deviceCacheEpoch(id) !== startedAtEpoch');
   });
 
-  test('a definitive provider denial, unlike temporary outage, fences all account feeds and pending cards', () => {
+  test('definitive denial remains authoritative despite an unrelated cached query update', () => {
+    for (const denial of ['expired', 'not-connected', 'needs-permission']) {
+      // The query object is intentionally NOT an input: a cosmetic query
+      // update in flight cannot override an authorization denial.
+      expect(homeDenialRequiresRevocation(denial, 'owner-a', 'owner-a', 4, 4)).toBe(true);
+      expect(homeDenialRequiresRevocation(denial, 'owner-a', 'owner-b', 4, 4)).toBe(false);
+      expect(homeDenialRequiresRevocation(denial, 'owner-a', 'owner-a', 4, 5)).toBe(false);
+    }
+    for (const transient of ['rate-limited', 'unavailable', null, undefined, 'random']) {
+      expect(homeDenialRequiresRevocation(transient, 'owner-a', 'owner-a', 4, 4)).toBe(false);
+    }
     const hook = code('src/components/social/useHomeTimeline.ts');
-    expect(hook).toContain("r.error === 'expired' || r.error === 'not-connected'");
-    expect(hook).toContain("r.error === 'needs-permission'");
+    expect(hook).toContain('homeDenialRequiresRevocation(');
     expect(hook).toContain('await revokeOwnerDeviceFeeds(qc, id)');
     expect(hook).toContain("setPending({ posts: [], gap: false })");
-    expect(hook).not.toMatch(/r\.error === 'rate-limited'[^\n]*revokeOwnerDeviceFeeds/);
+    expect(hook).not.toMatch(/homeDenialRequiresRevocation\([^)]*firstPageAtDispatch/s);
+  });
+
+  test('provider edits refresh waiting previews without automatically revealing them', () => {
+    const waiting = posts('waiting', 'other');
+    const provider = [{ ...waiting[0], paragraphs: ['edited externally'] }];
+    const updated = refreshedHomeHead(waiting, provider);
+    expect(updated.map(p => p.paragraphs[0])).toEqual(['edited externally', 'other']);
+    const hook = code('src/components/social/useHomeTimeline.ts');
+    expect(hook).toContain('posts: refreshedHomeHead(w.posts, r.posts)');
+    expect(hook).toContain('if (waiting.posts.some(p => latestIds.has(p.id)))');
   });
 
   test('polling uses the existing live request; fresh provider without extra moderation poll', () => {
