@@ -27,6 +27,9 @@ describe('indexed device feed admission', () => {
     expect(cacheableFeedSnapshot('foryou', { ...good, kept: true })).toBe(false);
     expect(cacheableFeedSnapshot('foryou', { ...good, posts: [] })).toBe(false);
     expect(cacheableFeedSnapshot('local', { posts: good.posts })).toBe(true);
+    expect(cacheableFeedSnapshot('local', { posts: [{ id: 'x', paragraphs: 'untrusted data' }] })).toBe(false);
+    expect(cacheableFeedSnapshot('local', { posts: [{ id: 42, paragraphs: ['content'] }] })).toBe(false);
+    expect(cacheableFeedSnapshot('local', { posts: [{ id: 'x', paragraphs: [null] }] })).toBe(false);
   });
 
   test('oversized, cyclic and non-feed payloads do not enter storage', () => {
