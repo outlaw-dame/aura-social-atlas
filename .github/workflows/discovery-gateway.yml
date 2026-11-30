@@ -242,7 +242,7 @@ jobs:
               http://127.0.0.1:4123/device-cache-matrix.html 2>&1)"
             code="$?"
             set -e
-            printf '%s\\n' "$result"
+            printf '%s\n' "$result"
             if [ "$code" -eq 0 ]; then break; fi
             if ! grep -q 'Chromium CDP did not become reachable' <<< "$result"; then
               exit "$code"
