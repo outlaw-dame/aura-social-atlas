@@ -10,7 +10,7 @@ import { FEDIZEN, FEDIZEN_API_SCOPE } from './fedizen-feed';
 import { accountKey, accountReadEpoch, accountGrantEpoch, isCurrentReadEpoch, isCurrentGrantEpoch, isUsableAccountGrant, retireAccountGrant, validateAccountGrant, activateAccountGrantAfterConnect, grantSha256, forgetAccountReads, holdForLimit, noteRateLimited, waitLeft } from './fedizen-rate-limit';
 import { forgetModeration } from './moderation-cache.server';
 import { z } from 'zod';
-import { missingOptionalFedizenConnectionColumn } from './fedizen-connection-schema';
+import { missingOptionalFedizenConnectionColumn, missingOptionalOauthScopesColumn } from './fedizen-connection-schema';
 
 const b64url = (buf: ArrayBuffer | Uint8Array) => btoa(String.fromCharCode(...new Uint8Array(buf))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 const random = (n = 32) => b64url(crypto.getRandomValues(new Uint8Array(n)));
@@ -124,7 +124,7 @@ async function appFor(redirectUri: string) {
   const lookup = await db.from('fedizen_oauth_apps').select('client_id, client_secret, scopes').eq('redirect_uri', redirectUri).maybeSingle();
   // Until migration 0004 adds `scopes` (Postgres 42703, undefined column), keep the existing registration as-is:
   // connecting still works, and group joins ask to reconnect once the column exists.
-  const legacy = lookup.error?.code === '42703';
+  const legacy = missingOptionalOauthScopesColumn(lookup.error);
   const { data, error: lookupError } = legacy
     ? await db.from('fedizen_oauth_apps').select('client_id, client_secret').eq('redirect_uri', redirectUri).maybeSingle()
     : lookup;
