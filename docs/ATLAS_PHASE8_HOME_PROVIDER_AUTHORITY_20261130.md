@@ -53,3 +53,9 @@ Mastodon's documented block/mute lists are paginated identity APIs, **not** a ve
 - A further response-boundary correction gives the concurrent notifications 401 precedence over Home 429/503 in `getFedizenHomeLatest`. A temporary Home failure must never shadow definitive grant revocation on the other endpoint; regression coverage checks the order. The full first-page read already performs a combined error classification.
 
 - **Pagination authorization hardening:** an older REST Home-page 401/403 now revokes the full owner feed family and device snapshots; the existing infinite-query error path alone used to retain previously rendered older pages. A late older-page response from a changed owner/device epoch is discarded. Transient older-page rate limits and outages preserve prior explicitly authorized content but never reauthorize a saved disk snapshot.
+
+### Combined authorization and native display hardening
+
+- Any 401 or 403 on **either** concurrent Home or notifications request now takes precedence over a transient error on the other. The 403 category is `needs-permission` rather than a generic outage. The initial response and ongoing Home Latest both return zero posts for definitive denial.
+- REST Home's native-read capability is withheld after **any** provider read error; native rendering and cached native continuation are additionally gated on `!rest.error`, so old GraphQL cards cannot become a fallback when the latest REST authorization is unavailable. Desktop/mobile UI offers reconnection on `needs-permission`.
+- Combined-status and native-presentation regressions exercise 401/403 priority over 429/503 and verify old native pages cannot leak through failed REST authority. This is a conservative availability tradeoff; permission-specific 403s require reconnect rather than stale feed re-use.
