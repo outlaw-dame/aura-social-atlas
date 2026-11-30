@@ -224,3 +224,13 @@ It now claims a priority local and shared REST slot before requesting
 `verify_credentials`; 429 propagates into the shared REST cooldown, without
 retrying OAuth exchange or writing a grant on failure. No OAuth bearer
 is sent to the budget database.
+
+### Native-only permission failure cannot revive stale native cards
+
+When GraphQL latest returns a definitive native identity or authorization
+failure, its previously successful infinite query must not become renderable
+again merely because a fresh REST Home returns 200 and advertises the native
+feature flag as enabled. The native projection is now suppressed for the
+exact Atlas owner plus OAuth grant generation, with old native pages withheld.
+A new consent generation may negotiate native again; a native-only denial
+does not unnecessarily revoke the legitimate REST provider grant.
