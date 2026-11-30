@@ -111,3 +111,20 @@ and terminal error synchronously. It then uses an actual
 failed provider refetch, demonstrating that old data remains in the query
 object but is rejected by the render predicate. This replaces dependence
 on a brittle string-match-only safety assertion.
+
+## Raw origin-context replay eliminated
+
+The server's former process-wide 60-second cache of remote-origin reply
+bodies survived external deletions and audience changes, with no provider
+revision to invalidate it. Phase 9 now retains raw origin results **only
+while an identical remote public-context GET is in flight**. The bounded
+singleflight pool caps distinct remote origin requests at 24 per server
+process and discards completed data and failures immediately. Over-capacity
+and transport errors return no replies, never an older answer. Tests cover
+simultaneous coalescing, one request after the previous completion, capacity,
+error cleanup and eventual recovery.
+
+This is NOT a complete cross-server authorization witness: a remote post
+can still change between any successful public-origin GET and the viewer's
+next read. The origin API and per-owner moderation checks are separate
+boundaries, and issue #344 remains required for stronger consistency.
