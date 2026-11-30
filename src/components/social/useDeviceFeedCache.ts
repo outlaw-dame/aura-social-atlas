@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { useServerFn } from '@tanstack/react-start';
 import { getFedizenStatus } from '@/lib/fedizen.functions';
@@ -16,6 +16,8 @@ type VerifiedStatus = {
 };
 
 type Done = { uid: string; epoch: number; status: VerifiedStatus | null; restored: boolean };
+/** Last server-verified Fedizen identity seen in this tab. Handles are not authorizations. */
+const lastHandle = new Map<string, string | null>();
 
 /**
  * One small authenticated, server-side grant-state check before any persisted
@@ -33,8 +35,8 @@ export function useDeviceFeedReady(uid: string | undefined, feed: DeviceFeed): {
   const statusFn = useServerFn(getFedizenStatus);
   const statusRef = useRef(statusFn);
   statusRef.current = statusFn;
-  const subscribe = (onChange: () => void) => subscribeDeviceCacheEpoch(uid ?? '', onChange);
-  const current = () => uid ? deviceCacheEpoch(uid) : 0;
+  const subscribe = useCallback((onChange: () => void) => subscribeDeviceCacheEpoch(uid ?? '', onChange), [uid]);
+  const current = useCallback(() => uid ? deviceCacheEpoch(uid) : 0, [uid]);
   const epoch = useSyncExternalStore(subscribe, current, () => 0);
   const [done, setDone] = useState<Done | null>(null);
   useEffect(() => {
@@ -56,6 +58,17 @@ export function useDeviceFeedReady(uid: string | undefined, feed: DeviceFeed): {
       const status = identity as VerifiedStatus;
       const handle = status.connected && typeof status.handle === 'string' && status.handle
         ? status.handle : null;
+      if (lastHandle.has(uid) && lastHandle.get(uid) !== handle) {
+        // A different Fedizen account can be connected to the SAME Atlas uid.
+        // First cancel every stale account-bound response; never let an old
+        // in-flight query settle after the new identity was verified.
+        const mine = { predicate: (q: { queryKey: readonly unknown[] }) => q.queryKey.includes(uid) &&
+          q.queryKey[0] !== 'fedizen-cache-identity' };
+        await qc.cancelQueries(mine);
+        qc.removeQueries(mine);
+      }
+      lastHandle.set(uid, handle);
+      if (!active || epoch !== deviceCacheEpoch(uid)) return;
       const snapshot = handle ? await readDeviceFeed<{ posts: unknown[]; error?: unknown }>(
         uid, feed, handle) : null;
       if (!active || epoch !== deviceCacheEpoch(uid)) return;
@@ -72,9 +85,13 @@ export function useDeviceFeedReady(uid: string | undefined, feed: DeviceFeed): {
         }
       }
       setDone({ uid, epoch, status, restored: !!snapshot });
-    }).catch(() => {
-      // A failed identity check must NOT hydrate a saved feed. The ordinary
-      // authenticated server fetch may still reveal a temporary outage.
+    }).catch(async () => {
+      if (!active || epoch !== deviceCacheEpoch(uid)) return;
+      // A failed status lookup cannot authorize ANY old in-memory snapshot.
+      // Drop it before enabling the ordinary server-owned query: it will
+      // perform the authoritative grant lookup itself, without this cache.
+      await qc.cancelQueries({ queryKey: key, exact: true });
+      qc.removeQueries({ queryKey: key, exact: true });
       if (active && epoch === deviceCacheEpoch(uid)) setDone({ uid, epoch, status: null, restored: false });
     });
     return () => { active = false; };
