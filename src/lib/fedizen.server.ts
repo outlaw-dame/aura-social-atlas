@@ -348,16 +348,29 @@ export async function connectionFor(
 export async function deviceCacheConnection(userId: string): Promise<{
   connected: boolean; handle: string | null; scope: string; generation: string | null;
 }> {
+  // A connection can be changing while a prior grant remains in PostgreSQL.
+  // This local retirement fence must take precedence over that stale row.
+  if (changingConnections.has(userId)) throw new Error('Fedizen device-cache grant is changing.');
   const db = await admin();
   const { data, error } = await db.from('fedizen_connections')
-    .select('account_handle, scope, cache_generation').eq('user_id', userId).maybeSingle();
+    .select('access_token, account_handle, scope, cache_generation')
+    .eq('user_id', userId).maybeSingle();
   if (error) throw new Error('Fedizen device-cache grant authority is unavailable.');
   if (!data) return { connected: false, handle: null, scope: '', generation: null };
   const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
-  if (typeof data.account_handle !== 'string' || !data.account_handle ||
+  if (typeof data.access_token !== 'string' || !data.access_token ||
+      typeof data.account_handle !== 'string' || !data.account_handle ||
       typeof data.cache_generation !== 'string' || !uuid.test(data.cache_generation)) {
     throw new Error('Fedizen device-cache grant authority is incomplete.');
   }
+  const key = await accountKey(data.access_token);
+  const observed = ownerGrantKeys.get(userId);
+  if (changingConnections.has(userId) || !isUsableAccountGrant(key) ||
+      (observed && observed !== key)) {
+    throw new Error('Fedizen device-cache grant authority changed.');
+  }
+  // The raw OAuth bearer is used only inside this server function to compare
+  // the current grant with the local retirement ledger, never in its result.
   return { connected: true, handle: data.account_handle,
     scope: data.scope, generation: data.cache_generation };
 }
