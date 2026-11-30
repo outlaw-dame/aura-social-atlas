@@ -1,0 +1,88 @@
+# Phase 10 — durable owner-grant preflight/postflight and disconnect ordering
+
+**Date:** 2026-11-30. **Status:** candidate implementation, OFF by default, production gate NOT certified.
+**Branch:** `security/durable-owner-grant-witness-20261130`, stacked on Phase 9 PR #345. **Scope:** Atlas Bonfire client authority, not a second identity provider.
+
+## Problem
+
+Atlas formerly revoked at Fedizen's remote OAuth endpoint **before** deleting
+its canonical `fedizen_connections` row. A slow or unreachable remote OAuth
+server leaves the old row readable from another Railway worker. Its local
+15-second `tokenFor` cache could also outlive another worker's committed
+disconnect, and process-local SHA-256 retirement is not a shared authority.
+
+## Implemented
+
+1. `disconnect` fences local process readers, captures issuing-client metadata,
+   atomically deletes exactly the old grant from the canonical PostgreSQL row
+   via the existing service-role-only `atlas_disconnect_fedizen_grant` RPC,
+   **then** attempts best-effort remote token revoke. A false CAS result means
+   concurrent replacement, never permission to delete the new grant. The
+   raw OAuth bearer remains out of PostgREST URL filters and logs. A failed
+   remote revoke cannot restore Atlas's deleted row.
+2. `durable-owner-grant.server.ts` introduces a strictly optional
+   `ATLAS_FEDIZEN_DURABLE_GRANT_WITNESS=verified` mode. A fresh, server-only
+   `deviceCacheConnection(owner)` read verifies the exact token hash and
+   durable `cache_generation` before an entire private Home/thread batch
+   starts. Another fresh read before publication prevents returning personally
+   authorized content from a grant removed/replaced **during** the upstream
+   call. Unavailable DB, missing UUID, mismatched owner/hash or new
+   same-bearer generation deny content. No OAuth secrets are sent to client.
+3. Only Home and conversation are currently wired. Two fresh DB reads per
+   successful batch, never per status, with an expected latency cost to
+   measure. Existing provider REST admission, retry limits, deletion
+   tombstones and native fallback controls remain unchanged. The default
+   mode performs **zero** new DB checks to permit safe opt-in.
+
+## Deterministic tests
+
+- Old bearer captured by Worker A then locally deleted by Worker B while
+  remote Fedizen revocation fails: stale capture refused and old in-flight
+  result withheld.
+- Reconnect with the **same** bearer but new generation: old witness denied.
+- Two different owners: no cross-user witness substitution or revocation.
+- Bad/missing authority row, invalid generation and database outage: fail closed.
+- Source contract verifies Home and thread preflight/postflight ordering,
+  and disconnection SQL CAS precedes remote revoke.
+- Real PostgreSQL atomic-delete and row-level permissions are already
+  exercised by `scripts/test-fedizen-owner-migration.mjs`. The live
+  independent-replica execution is **not** done merely by this fixture.
+
+## Still unresolved — issue #325
+
+This is **not** a transactional grant lease for every Atlas private path.
+A disconnect can still commit between the final witness RPC and HTTP response
+delivery; native GraphQL, grouped notifications, Search, older Home/For You/
+Local pages, live hub, Saved, Circle, Tag, media/sidecar operations, and any
+outbound retry before its first owner-scoped witness require explicit audit
+and coverage. A fresh DB check near the dispatch boundary is not a
+serializable lock against an immediate concurrent grant mutation.
+
+Do not describe this feature as cross-process revocation certification.
+Keep #325 OPEN until a complete transport/session authorization architecture
+has a bounded, durable lease or equivalent provider-invariant defense,
+multi-replica failure tests, and independent review.
+
+## Production acceptance
+
+1. Record migration/revocation RPC availability and service-only ACL in
+   the exact intended Atlas environment. Never apply disposable test SQL
+   to a live database.
+2. Explicitly enable `ATLAS_FEDIZEN_DURABLE_GRANT_WITNESS=verified` only in
+   isolated consented staging and prove no raw token/owner data in logs.
+3. Two separate worker processes, two consenting Atlas/Fedizen owners,
+   slow revoke, failed revoke, connection refresh, same-bearer reconnect,
+   database outage, 429, and one worker restarting. Home/thread must never
+   return the old bodies on negative witness; no second owner's denial.
+4. Measure additional DB query count and p50/p95 first-safe-paint. The
+   shared Fedizen 54/min REST budget remains the provider egress ceiling;
+   any increased local refusal must be included in service-level metrics.
+5. Extend consistent grant fencing to all remaining private transport,
+   GraphQL and live endpoints before releasing account-wide production.
+6. Provider issue #344 (complete content/edit/moderation older-window
+   revision) remains independent and is **not** implemented by this grant
+   witness. Grant validity cannot certify old post visibility.
+
+**Release:** DRAFT, UNMERGED, UNDEPLOYED. Feature OFF. Phase 9 and its
+parent PRs remain required and should not be merged individually while
+review/acceptance are incomplete.
