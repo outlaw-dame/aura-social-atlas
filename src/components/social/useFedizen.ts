@@ -156,7 +156,12 @@ export function useFedizen() {
   useEffect(() => {
     if (details.data && Object.keys(details.data).length) setReadDetails(d => ({ ...d, ...details.data }));
   }, [details.data]);
-  useEffect(() => { setReadDetails({}); }, [id]);
+  // A new consent or a cross-tab moderation fence invalidates EVERY
+  // previously hydrated native detail, even when the Fedizen handle is the
+  // same. Otherwise REST details from an old reader could reappear inside a
+  // freshly fetched GraphQL Home card with the same statusRef.
+  useEffect(() => { setReadDetails({}); },
+    [id, device.grantGeneration, device.fenceVersion]);
   const embedded = typeof window !== 'undefined' && isEmbeddedPreview();
 
   return {
