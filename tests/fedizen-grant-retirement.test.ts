@@ -202,6 +202,75 @@ describe('old grant retirement after Fedizen disconnect', () => {
     expect(new BonfireGraphQLError('http', 401).status).toBe(401);
   });
 
+  test('an in-flight GraphQL query cannot become authorized again after a same-bearer reconnect', async () => {
+    const token = 'reissued-grant-graphql';
+    let started!: () => void, release!: () => void;
+    const began = new Promise<void>(r => { started = r; });
+    const gate = new Promise<void>(r => { release = r; });
+    let calls = 0;
+    const pending = requestBonfireGraphQL({
+      document: '{ me { id } }', operation: 'query', accessToken: token,
+      validate: data => data,
+      fetchImpl: mock(async () => {
+        calls++;
+        started();
+        await gate;
+        return new Response(JSON.stringify({ data: { me: { id: 'old-private' } } }));
+      }) as typeof fetch,
+    });
+    await began;
+    const key = await accountKey(token);
+    retireAccountGrant(key);
+    activateAccountGrantAfterConnect(key); // a *new* consent with same bearer
+    release();
+    await expect(pending).rejects.toMatchObject({ kind: 'http', status: 401 });
+    expect(calls).toBe(1);
+  });
+
+  test('an in-flight REST write cannot publish a result after same-bearer reconnect', async () => {
+    const token = 'reissued-grant-rest';
+    let started!: () => void, release!: () => void;
+    const began = new Promise<void>(r => { started = r; });
+    const gate = new Promise<void>(r => { release = r; });
+    let calls = 0;
+    globalThis.fetch = mock(async () => {
+      calls++;
+      started();
+      await gate;
+      return new Response(JSON.stringify({ id: '01GRANT', favourited: true }), { status: 200 });
+    }) as typeof fetch;
+    const pending = fedizenSend(token, 'POST', '/api/v1/statuses/01GRANT/favourite');
+    await began;
+    const key = await accountKey(token);
+    retireAccountGrant(key);
+    activateAccountGrantAfterConnect(key);
+    release();
+    expect(await pending).toEqual({ status: 401, data: null });
+    expect(calls).toBe(1);
+  });
+
+  test('an in-flight media upload cannot publish an id after same-bearer reconnect', async () => {
+    const token = 'reissued-grant-media';
+    let started!: () => void, release!: () => void;
+    const began = new Promise<void>(r => { started = r; });
+    const gate = new Promise<void>(r => { release = r; });
+    let calls = 0;
+    globalThis.fetch = mock(async () => {
+      calls++;
+      started();
+      await gate;
+      return new Response(JSON.stringify({ id: '01GRANT' }), { status: 200 });
+    }) as typeof fetch;
+    const pending = fedizenUpload(token, new Blob(['x'], { type: 'image/png' }), 'x.png', '', 1024);
+    await began;
+    const key = await accountKey(token);
+    retireAccountGrant(key);
+    activateAccountGrantAfterConnect(key);
+    release();
+    expect(await pending).toEqual({ status: 401 });
+    expect(calls).toBe(1);
+  });
+
   test('a GraphQL query already in flight cannot hand owner data back after disconnect', async () => {
     const token = 'old-running-graphql-grant';
     let started!: () => void, release!: () => void;
@@ -256,6 +325,7 @@ describe('old grant retirement after Fedizen disconnect', () => {
     expect(server).toContain('if (previousGrant?.access_token) retireAccountGrant(await accountKey(previousGrant.access_token));');
     expect(server).toContain('if (conn?.access_token) retireAccountGrant(await accountKey(conn.access_token));');
     expect(server).toContain('isUsableAccountGrant(account)');
+    expect(graphql).toContain('isCurrentGrantEpoch(account, grantEpoch)');
     expect(graphql).toContain('isUsableAccountGrant(account)');
   });
 });
