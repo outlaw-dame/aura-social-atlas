@@ -87,3 +87,28 @@ are no automatic retries of mutations and no unbounded account-wide query.
 - `supabase/migrations/20261130183000_fedizen_owner_grant_witness.sql`
 - `tests/postgres/fedizen-owner-grant-witness.sql`
 - `src/lib/fedizen-instance-budget.ts`
+
+## Codex P1 review correction: provider negative vs uncertain Atlas witness
+
+Native and REST provider 401/403 responses are independent **negative**
+authorization evidence: they may be propagated as a **bodyless** `expired`
+or `needs-permission` even if a subsequent Atlas PostgreSQL check times
+out or the owner disconnects during the provider call. The Phase 12 batch
+helper now invokes a strict `bodylessProviderDenial` classifier; it NEVER
+returns provider posts, conversations or notices on a failed witness.
+
+An absent, timed-out, incomplete or changed Atlas grant witness without a
+conclusive provider 401/403 is instead returned as
+`authorization-unverified`, never casually `expired` and never plain
+`unavailable`. Home older-page/newest-page revocation handling treats
+that as a reason to evict its in-memory and device snapshots for the
+current owner and epoch. A genuine upstream 429/503 with an intact Atlas
+grant remains ordinary `unavailable` and is not misdiagnosed as revoked.
+The two refusal classes have different UX but neither authorizes
+historic private bodies. See
+`tests/owner-read-batch-authority.test.ts` and
+`tests/home-provider-authority.test.ts`.
+
+This is a cache refusal, not a promise of permanent OAuth removal.
+Production still requires verifying behavior of disconnected browsers,
+native GraphQL and all remaining private endpoints under two workers.

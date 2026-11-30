@@ -132,7 +132,7 @@ export const disconnectFedizen = createServerFn({ method: 'POST' }).middleware([
 });
 
 /** Direct conversations (Mastodon `GET /api/v1/conversations`, which Bonfire v1.1.0-rc.1 serves) for Messages. */
-export type FedizenMessages = { connected: boolean; conversations: FedizenConversation[]; error?: 'expired' | 'unavailable' };
+export type FedizenMessages = { connected: boolean; conversations: FedizenConversation[]; error?: 'expired' | 'needs-permission' | 'unavailable' | 'authorization-unverified' };
 
 export const getFedizenMessages = createServerFn({ method: 'GET' }).middleware([requireSupabaseAuth])
   .inputValidator(d => z.object({ expectedAtlasUserId: z.string().uuid() }).parse(d))
@@ -141,14 +141,14 @@ export const getFedizenMessages = createServerFn({ method: 'GET' }).middleware([
     const { tokenFor, fedizenGet } = await import('./fedizen.server');
     const t = await tokenFor(context.userId);
     if (!t) return { connected: false, conversations: [] };
-    const { authorizedOwnerReadBatch } = await import('./durable-owner-grant.server');
+    const { authorizedOwnerReadBatch, bodylessProviderDenial } = await import('./durable-owner-grant.server');
     const batch = await authorizedOwnerReadBatch(context.userId, t.access_token, async (): Promise<FedizenMessages> => {
       const r = await fedizenGet(t.access_token, '/api/v1/conversations?limit=30').catch(() => null);
-      const error = r?.status === 401 ? 'expired' as const : r?.status !== 200 ? 'unavailable' as const : undefined;
+      const error = r?.status === 401 ? 'expired' as const : r?.status === 403 ? 'needs-permission' as const : r?.status !== 200 ? 'unavailable' as const : undefined;
       return { connected: true, conversations: r?.status === 200 ? fromConversations(r.data as never) : [],
         ...(error ? { error } : {}) };
-    });
-    return batch.authorized ? batch.value : { connected: true, conversations: [], error: 'unavailable' };
+    }, { denialOf: bodylessProviderDenial });
+    return batch.authorized ? batch.value : { connected: true, conversations: [], error: batch.providerDenial ?? 'authorization-unverified' };
   });
 
 export type FedizenHome = {
@@ -356,7 +356,7 @@ export const getFedizenHomePage = createServerFn({ method: 'GET' }).middleware([
     if (!PAGE_CURSOR.test(cursor)) return { posts: [], error: 'unavailable' };
     const t = await tokenFor(context.userId);
     if (!t) return { posts: [], error: 'not-connected' };
-    const { authorizedOwnerReadBatch } = await import('./durable-owner-grant.server');
+    const { authorizedOwnerReadBatch, bodylessProviderDenial } = await import('./durable-owner-grant.server');
     const batch = await authorizedOwnerReadBatch(context.userId, t.access_token, async () => {
       // New provider authorization is required for every older Home page,
       // not a retained server microcache from before a block or delete.
@@ -365,8 +365,8 @@ export const getFedizenHomePage = createServerFn({ method: 'GET' }).middleware([
       if (!r || r.status !== 200) return { posts: [], error: r ? problem(r.status) : 'unavailable' as const };
       return { posts: await withArticleAuthors(fromStatuses(r.data as never), 800, t.access_token),
         ...(r.next ? { next: r.next } : {}) };
-    });
-    return batch.authorized ? batch.value : { posts: [], error: 'unavailable' };
+    }, { denialOf: bodylessProviderDenial });
+    return batch.authorized ? batch.value : { posts: [], error: batch.providerDenial ?? 'authorization-unverified' };
   });
 
 /**
@@ -381,7 +381,7 @@ export const getFedizenHomeLatest = createServerFn({ method: 'GET' }).middleware
     const { tokenFor, fedizenGet } = await import('./fedizen.server');
     const t = await tokenFor(context.userId);
     if (!t) return { posts: [], error: 'not-connected' };
-    const { authorizedOwnerReadBatch } = await import('./durable-owner-grant.server');
+    const { authorizedOwnerReadBatch, bodylessProviderDenial } = await import('./durable-owner-grant.server');
     const batch = await authorizedOwnerReadBatch(context.userId, t.access_token, async () => {
       const [r, n] = await Promise.all([
         fedizenGet(t.access_token, '/api/v1/timelines/home?limit=20', { freshProvider: true }).catch(() => null),
@@ -398,8 +398,8 @@ export const getFedizenHomeLatest = createServerFn({ method: 'GET' }).middleware
         n?.status === 200 ? withActorAvatars(fromNotifications(n.data as never), 800) : Promise.resolve(null),
       ]);
       return { posts, ...(r.next ? { next: r.next } : {}), ...(notices ? { notices } : {}) };
-    });
-    return batch.authorized ? batch.value : { posts: [], error: 'unavailable' };
+    }, { denialOf: bodylessProviderDenial });
+    return batch.authorized ? batch.value : { posts: [], error: batch.providerDenial ?? 'authorization-unverified' };
   });
 
 /** Feed enrichment lives in feed-enrich.server.ts (shared with native Bonfire Home); loaded on the server only. */
@@ -411,7 +411,7 @@ const actorAvatars = async (...a: Parameters<typeof import('./feed-enrich.server
 
 /* ── Saved (Bonfire bookmarks) and Circles (Bonfire circles, as Mastodon Lists) ─────────────────────────── */
 
-type Problem = 'not-connected' | 'needs-permission' | 'expired' | 'unavailable' | 'rate-limited';
+type Problem = 'not-connected' | 'needs-permission' | 'expired' | 'unavailable' | 'rate-limited' | 'authorization-unverified';
 const me = z.object({ expectedAtlasUserId: z.string().uuid() });
 const ulid = z.string().regex(/^[A-Za-z0-9_-]{1,64}$/);
 const problem = (status: number): Problem => (status === 401 ? 'expired' : status === 403 ? 'needs-permission' : status === 429 ? 'rate-limited' : 'unavailable');
@@ -451,15 +451,15 @@ export const getFedizenSaved = createServerFn({ method: 'GET' }).middleware([req
     assertFedizenSessionIntent(data.expectedAtlasUserId, context.userId);
     const c = await connection(context.userId);
     if ('error' in c) return { posts: [], error: c.error };
-    const { authorizedOwnerReadBatch } = await import('./durable-owner-grant.server');
+    const { authorizedOwnerReadBatch, bodylessProviderDenial } = await import('./durable-owner-grant.server');
     const batch = await authorizedOwnerReadBatch(context.userId, c.token, async () => {
       const { fedizenGet } = await import('./fedizen.server');
       const r = await fedizenGet(c.token, '/api/v1/bookmarks?limit=40', { freshProvider: true }).catch(() => null);
       return r?.status === 200
         ? { posts: await withArticleAuthors(fromStatuses(r.data as never).map(p => ({ ...p, bookmarked: true })), 2000, c.token) }
         : { posts: [], error: r ? problem(r.status) : 'unavailable' as const };
-    });
-    return batch.authorized ? batch.value : { posts: [], error: 'unavailable' };
+    }, { denialOf: bodylessProviderDenial });
+    return batch.authorized ? batch.value : { posts: [], error: batch.providerDenial ?? 'authorization-unverified' };
   });
 
 /** Bookmark or unbookmark a Fedizen post. */
@@ -940,7 +940,7 @@ export const getFedizenLocal = createServerFn({ method: 'GET' }).middleware([req
     assertFedizenSessionIntent(data.expectedAtlasUserId, context.userId);
     const c = await connection(context.userId);
     if ('error' in c) return { posts: [], error: c.error };
-    const { authorizedOwnerReadBatch } = await import('./durable-owner-grant.server');
+    const { authorizedOwnerReadBatch, bodylessProviderDenial } = await import('./durable-owner-grant.server');
     const batch = await authorizedOwnerReadBatch(context.userId, c.token, async () => {
       const mayCheck = !!data.cached && !data.max && process.env['ATLAS_LOCAL_SYNC_MODE'] === 'verified';
       const { deviceCacheConnection } = await import('./fedizen.server');
@@ -965,8 +965,8 @@ export const getFedizenLocal = createServerFn({ method: 'GET' }).middleware([req
         })) return { posts: [], unchanged: true as const };
       }
       return full;
-    });
-    return batch.authorized ? batch.value : { posts: [], error: 'unavailable' };
+    }, { denialOf: bodylessProviderDenial });
+    return batch.authorized ? batch.value : { posts: [], error: batch.providerDenial ?? 'authorization-unverified' };
   });
 
 /** A circle's feed: posts from the people in it (Bonfire serves circles as Mastodon lists). */
@@ -977,14 +977,14 @@ export const getCircleFeed = createServerFn({ method: 'GET' }).middleware([requi
     assertFedizenSessionIntent(data.expectedAtlasUserId, context.userId);
     const c = await connection(context.userId);
     if ('error' in c) return { posts: [], error: c.error };
-    const { authorizedOwnerReadBatch } = await import('./durable-owner-grant.server');
+    const { authorizedOwnerReadBatch, bodylessProviderDenial } = await import('./durable-owner-grant.server');
     const batch = await authorizedOwnerReadBatch(context.userId, c.token, async () => {
       const r = await timelinePage(c.token, `/api/v1/timelines/list/${data.id}?limit=20`, data.max, true);
       if (r.status === 404) return { posts: [], error: 'not-found' as const };
       if (r.status !== 200) return { posts: [], error: r.status ? problem(r.status) : 'unavailable' as const };
       return { posts: r.posts, ...(r.next ? { next: r.next } : {}) };
-    });
-    return batch.authorized ? batch.value : { posts: [], error: 'unavailable' };
+    }, { denialOf: bodylessProviderDenial });
+    return batch.authorized ? batch.value : { posts: [], error: batch.providerDenial ?? 'authorization-unverified' };
   });
 
 /** What Fedizen takes in a post: its upload size limits (capped by what Atlas relays) and length. */

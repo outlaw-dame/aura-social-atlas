@@ -84,7 +84,7 @@ describe('provider-authoritative Home first-page reconciliation', () => {
   });
 
   test('definitive denial remains authoritative despite an unrelated cached query update', () => {
-    for (const denial of ['expired', 'not-connected', 'needs-permission']) {
+    for (const denial of ['expired', 'not-connected', 'needs-permission', 'authorization-unverified']) {
       // The query object is intentionally NOT an input: a cosmetic query
       // update in flight cannot override an authorization denial.
       expect(homeDenialRequiresRevocation(denial, 'owner-a', 'owner-a', 4, 4)).toBe(true);

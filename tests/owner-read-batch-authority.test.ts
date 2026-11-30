@@ -4,7 +4,7 @@ import {
   accountKey, forgetAccountReads, grantSha256, retireAccountGrant,
 } from '../src/lib/fedizen-rate-limit';
 import {
-  authorizedOwnerReadBatch, type GrantWitness,
+  authorizedOwnerReadBatch, bodylessProviderDenial, type GrantWitness,
 } from '../src/lib/durable-owner-grant.server';
 
 const A = 'ed0d9bc4-b02c-49d4-8abf-b361d2ea281f';
@@ -29,6 +29,35 @@ describe('bounded owner-scoped private batch publication', () => {
     expect(result.authorized).toBe(true);
     if (result.authorized) expect(result.value.posts).toHaveLength(20);
     expect({ before, calls, after }).toEqual({ before: 1, calls: 1, after: 1 });
+  });
+
+
+  test('provider 401/403 remain bodyless authoritative denials even after a failed SQL witness', async () => {
+    for (const reason of ['expired', 'needs-permission'] as const) {
+      const token = 'provider-denial-' + reason + ALICE;
+      let confirmations = 0;
+      const result = await authorizedOwnerReadBatch(ALICE, token,
+        async () => ({ posts: [], error: reason }), {
+          capture: captured,
+          confirm: async () => { confirmations++; return false; },
+          denialOf: bodylessProviderDenial,
+        });
+      expect(result).toEqual({ authorized: false, providerDenial: reason });
+      expect(confirmations).toBe(0); // provider's negative is independently valid
+    }
+    expect(bodylessProviderDenial({ posts: [{ id: 'secret' }], error: 'expired' })).toBeNull();
+    expect(bodylessProviderDenial({ posts: [], error: 'unavailable' })).toBeNull();
+    expect(bodylessProviderDenial({ posts: [], error: 'rate-limited' })).toBeNull();
+    expect(bodylessProviderDenial({ error: 'needs-permission', notices: [{ id: 'secret' }] })).toBeNull();
+  });
+
+  test('failed preflight means no provider egress and no fabricated 401', async () => {
+    let requests = 0;
+    const outcome = await authorizedOwnerReadBatch(ALICE, 'owner-unverified-' + ALICE,
+      async () => { requests++; return { posts: [], error: 'expired' as const }; },
+      { capture: async () => null, denialOf: bodylessProviderDenial });
+    expect(outcome).toEqual({ authorized: false });
+    expect(requests).toBe(0);
   });
 
   test('another worker revoked the owner before provider dispatch: zero requests', async () => {
