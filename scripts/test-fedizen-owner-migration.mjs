@@ -118,7 +118,9 @@ try {
     has_function_privilege('anon', ${functionSignature}, 'EXECUTE') AS anon,
     has_function_privilege('authenticated', ${functionSignature}, 'EXECUTE') AS authenticated,
     has_function_privilege('service_role', ${functionSignature}, 'EXECUTE') AS service_role`)[0];
-  assert.deepEqual(permissions, { anon: false, authenticated: false, service_role: true });
+  assert.equal(permissions.anon, false);
+  assert.equal(permissions.authenticated, false);
+  assert.equal(permissions.service_role, true);
   const def = (await sql`SELECT prosecdef AS definer FROM pg_proc
     WHERE oid = ${functionSignature}::regprocedure`)[0];
   assert.equal(def.definer, false);
