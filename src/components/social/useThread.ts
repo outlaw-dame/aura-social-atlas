@@ -143,7 +143,7 @@ export function useThread(statusId: string | null, _seed?: FedizenPost) {
 
   const current = useMemo(() => selectThreadFrame(view, {
     ownerId: id, statusId, epoch: cacheEpoch, readerId, data: q.data,
-    isError: q.isError, deleted,
+    isError: q.isError, deleted, arrivalAt: q.dataUpdatedAt,
   }), [view, id, statusId, cacheEpoch, readerId, q.data, q.isError, deleted]);
   // No tapped-post seed, cross-feed cache search or retained thread can
   // authorize a status before the current Fedizen reader has answered.
