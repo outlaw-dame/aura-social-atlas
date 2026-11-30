@@ -14,7 +14,7 @@
  * between the final SQL witness and response delivery. Issue #325 remains
  * open pending fully fenced transport and multi-replica tests.
  */
-import { accountKey, isUsableAccountGrant } from './fedizen-rate-limit';
+import { grantSha256, isUsableAccountGrant } from './fedizen-rate-limit';
 
 export type FreshOwnerGrant = {
   connected: boolean;
@@ -24,7 +24,9 @@ export type FreshOwnerGrant = {
 export type GrantReader = (ownerId: string) => Promise<FreshOwnerGrant>;
 export type GrantWitness =
   | { mode: 'legacy' }
-  | { mode: 'verified'; ownerId: string; grantKey: string; generation: string };
+  | { mode: 'verified'; ownerId: string; grantKey: string; generation: string;
+      /** Full irreversible digest, server-only, used solely in DB RPC body. */
+      fullGrantSha256: string };
 
 const GENERATION = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const SHORT_HASH = /^[0-9a-f]{32}$/;
@@ -47,13 +49,15 @@ export async function captureOwnerGrantWitness(
 ): Promise<GrantWitness | null> {
   if (!ownerId || !bearer) return null;
   if (!enabled) return { mode: 'legacy' };
-  const key = await accountKey(bearer);
+  const fingerprint = await grantSha256(bearer);
+  const key = fingerprint.slice(0, 32);
   if (!SHORT_HASH.test(key) || !isUsableAccountGrant(key)) return null;
   try {
     const fresh = await liveGrant(ownerId, read);
     if (!fresh.connected || fresh.grantKey !== key ||
         typeof fresh.generation !== 'string' || !GENERATION.test(fresh.generation)) return null;
-    return { mode: 'verified', ownerId, grantKey: key, generation: fresh.generation };
+    return { mode: 'verified', ownerId, grantKey: key,
+      generation: fresh.generation, fullGrantSha256: fingerprint };
   } catch { return null; }
 }
 
@@ -65,8 +69,20 @@ export async function isCurrentOwnerGrantWitness(
   if (witness.mode === 'legacy') return true;
   if (!isUsableAccountGrant(witness.grantKey)) return false;
   try {
-    const fresh = await liveGrant(witness.ownerId, read);
-    return fresh.connected && fresh.grantKey === witness.grantKey &&
-      fresh.generation === witness.generation;
+    if (read) {
+      // Injection seam for deterministic multi-worker race fixtures.
+      const fresh = await liveGrant(witness.ownerId, read);
+      return fresh.connected && fresh.grantKey === witness.grantKey &&
+        fresh.generation === witness.generation;
+    }
+    // Recheck one indexed owner row, with no access_token SELECT or transfer
+    // through PostgREST. Missing migration, ambiguous result, timeout and
+    // stale row all fail closed; never revert to an in-memory grant.
+    const { supabaseAdmin } = await import('@/integrations/supabase/client.server');
+    const { data, error } = await supabaseAdmin.rpc('atlas_fedizen_grant_matches', {
+      p_user_id: witness.ownerId, p_grant_sha256: witness.fullGrantSha256,
+      p_generation: witness.generation,
+    }).abortSignal(AbortSignal.timeout(2_500));
+    return !error && data === true;
   } catch { return false; }
 }
