@@ -30,6 +30,9 @@ export function useForYou(enabled: boolean) {
       return response;
     },
     enabled: !!id && enabled && device.ready,
+    // The device write witness must be the actual successful server return,
+    // not a prior object reused by TanStack structural equality.
+    structuralSharing: false,
     staleTime: q => (q.state.data?.error ? 0 : DEVICE_FEED_FRESH_MS),
     // A restored first page cannot fetch its older cursor while marked kept. Revalidate at expiry
     // even if the reader stays on this tab without focusing/remounting it.
@@ -44,7 +47,7 @@ export function useForYou(enabled: boolean) {
   // status lookup permits only this mount's fresh server-authorized answer.
   const visible = device.ready &&
     (!!device.ownerHandle || (!!q.data && q.data === lastServerResult.current));
-  return visible ? q : { ...q, data: undefined, isLoading: !!id };
+  return visible ? q : { ...q, data: undefined, isLoading: !!id && enabled && !q.isError };
 }
 
 /** Keeps a feed's first page on this device once it came back whole (not a copy read back, not an error). */
@@ -287,7 +290,9 @@ export function useLocalFeed() {
       lastServerResult.current = response;
       return response;
     },
-    enabled: !!id && device.ready, staleTime: q => (q.state.data?.error ? 0 : DEVICE_FEED_FRESH_MS),
+    enabled: !!id && device.ready,
+    structuralSharing: false,
+    staleTime: q => (q.state.data?.error ? 0 : DEVICE_FEED_FRESH_MS),
     refetchInterval: q => (q.state.data as { kept?: boolean } | undefined)?.kept
       ? Math.max(1_000, q.state.dataUpdatedAt + DEVICE_FEED_FRESH_MS - Date.now()) : false,
   });
@@ -296,7 +301,7 @@ export function useLocalFeed() {
     lastServerResult.current);
   const visible = device.ready &&
     (!!device.ownerHandle || (!!q.data && q.data === lastServerResult.current));
-  const safe = visible ? q : { ...q, data: undefined, isLoading: !!id };
+  const safe = visible ? q : { ...q, data: undefined, isLoading: !!id && !q.isError };
   const older = useOlderPages(['fedizen-local', id], safe.data?.posts ?? EMPTY, safe.data?.next, (max: string) => read({ data: { expectedAtlasUserId: id!, max } }), !!id && !!safe.data && !safe.data.error && !(safe.data as { kept?: true }).kept);
   return { q: safe, older, connected: !!id && !!safe.data && !safe.data.error };
 }
