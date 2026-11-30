@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import {
-  cacheAgeValid, cacheableFeedSnapshot, clearDeviceFeedCache,
+  cacheAgeValid, cacheableFeedSnapshot, clearDeviceFeedCache, deviceCacheEpoch,
   DEVICE_FEED_MAX_AGE_MS, DEVICE_FEED_FRESH_MS, DEVICE_POST_LIMIT,
   readDeviceFeed, readIndexedPost, writeDeviceFeed,
 } from '../src/lib/device-feed-cache';
@@ -44,6 +44,15 @@ describe('indexed device feed admission', () => {
     expect(await writeDeviceFeed('uid', 'local', '', page)).toBe(false);
     expect(await writeDeviceFeed('', 'local', '@reader@fedizen.net', page)).toBe(false);
     expect(await writeDeviceFeed('uid', 'local', '@reader@fedizen.net', page, Date.now() + 10_000)).toBe(false);
+  });
+
+  test('a delayed write scheduled before disconnect is fenced even if it starts later', async () => {
+    const uid = 'stale-delayed-writer';
+    const before = deviceCacheEpoch(uid);
+    await clearDeviceFeedCache(uid);
+    expect(deviceCacheEpoch(uid)).toBe(before + 1);
+    const snapshot = { posts: [{ id: 'p', paragraphs: ['old content'] }] };
+    expect(await writeDeviceFeed(uid, 'local', '@reader@fedizen.net', snapshot, Date.now(), before)).toBe(false);
   });
 
   test('storage-disabled browser returns a miss without blocking sign-out', async () => {
