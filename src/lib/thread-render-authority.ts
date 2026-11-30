@@ -76,3 +76,16 @@ export function selectThreadFrame<T extends ProviderThreadBody>(
   for (const post of result.added) arrived.set(post.statusId ?? post.id, timestamp);
   return { ...view, source: state.data, data: result.shown, arrived };
 }
+
+/**
+ * A disabled origin query retains TanStack's prior successful data. Neither
+ * its own !isError flag nor enabled:false authorizes an old reply when the
+ * Fedizen root is current but context is incomplete/denied.
+ */
+export function mayDisplayOriginReplies(
+  provider: { post?: unknown | null; error?: unknown } | undefined,
+  origin: { isError: boolean; replies?: readonly unknown[] | undefined },
+): boolean {
+  return !!provider?.post && !provider.error && !origin.isError &&
+    Array.isArray(origin.replies) && origin.replies.length > 0;
+}
