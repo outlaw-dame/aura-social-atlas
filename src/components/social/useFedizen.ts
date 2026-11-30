@@ -31,11 +31,16 @@ export function useFedizen() {
   // to Query data must not reset the apparent age of a stale first page.
   const fullHomeRead = useRef<FedizenHome | null>(null);
   const id = user?.id;
+  // An optional native GraphQL authorization failure must suppress old
+  // native pages until a NEW OAuth grant generation is verified.
+  const [blockedNative, setBlockedNative] = useState<{ uid: string; generation: string | null } | null>(null);
   const key = ['fedizen-home', id] as const;
   // Home now shares an account+Fedizen-handle-bound IndexedDB store with
   // For You and Local. The authenticated Atlas status read runs BEFORE any
   // persisted Home can become visible. Legacy unbound localStorage is removed.
   const device = useDeviceFeedReady(id, 'home');
+  const nativeBlocked = !!id && blockedNative?.uid === id &&
+    blockedNative.generation === device.grantGeneration;
   const q = useQuery({
     queryKey: key,
     queryFn: async () => {
@@ -137,14 +142,14 @@ export function useFedizen() {
     },
     getNextPageParam: (_last, pages, _lastParam, pageParams) =>
       nextNativeHomeCursor(pages, pageParams),
-    enabled: shouldRequestNativeBonfireHome(!!id && device.ready, safeHome),
+    enabled: !nativeBlocked && shouldRequestNativeBonfireHome(!!id && device.ready, safeHome),
     staleTime: 60_000,
     retry: false,
   });
   // Cards that weren't read in time on the first load (GraphQL-only, Share only): their details are read right after,
   // with a longer allowance, and replace them in place.
   const merged = mergeNativeBonfirePages(safeHome ?? { connected: false, accountHandle: null, posts: [], notices: [] },
-    safeHome?.connected ? nativeQuery.data?.pages : undefined);
+    safeHome?.connected && !nativeBlocked ? nativeQuery.data?.pages : undefined);
   // Derived detail bodies are bound to the EXACT authorization generation,
   // not cleared only after React paints. The old implementation used an
   // effect, allowing an old detail with the same statusRef into one render.
@@ -227,14 +232,17 @@ export function useFedizen() {
       void revokeOwnerDeviceFeeds(qc, id);
       return;
     }
-    // Optional native capability/identity failure is NOT proof of REST grant
-    // loss. Hide native and REST bodies until a fresh REST read succeeds,
-    // rather than falling back to a pre-check copy.
+    // An optional native failure does NOT prove loss of the REST grant.
+    // Suppress the old native GraphQL snapshot for the exact owner and
+    // OAuth generation, even if a subsequent REST status still advertises
+    // native enabled.
+    setBlockedNative({ uid: id, generation: device.grantGeneration });
+    // Withhold the prior REST fallback until it is freshly authorized.
     qc.setQueryData<FedizenHome | undefined>(key, previous => previous
       ? { ...reconcileNativeContinuationStatus(previous, status)!, posts: [], notices: [] }
       : previous);
     void q.refetch();
-  }, [id, qc, q.refetch]);
+  }, [id, qc, q.refetch, device.grantGeneration]);
 
   const embedded = typeof window !== 'undefined' && isEmbeddedPreview();
 
@@ -249,12 +257,12 @@ export function useFedizen() {
     native: withNativeDetails(merged, readDetails),
     onNativeAuthorityFailure,
     /** Reads native Home again from its first page (after new posts were found). */
-    refreshNative: () => (shouldRequestNativeBonfireHome(!!id && device.ready, safeHome) ? nativeQuery.refetch().then(() => undefined) : Promise.resolve()),
+    refreshNative: () => (!nativeBlocked && shouldRequestNativeBonfireHome(!!id && device.ready, safeHome) ? nativeQuery.refetch().then(() => undefined) : Promise.resolve()),
     loadingMoreNative: nativeQuery.isFetchingNextPage,
     hasMoreNative: nativeQuery.hasNextPage,
     moreNativeError: nativeQuery.isFetchNextPageError,
     loadMoreNative: () => {
-      if (id && shouldRequestNativeBonfireHome(device.ready, safeHome) && nativeQuery.hasNextPage && !nativeQuery.isFetching) {
+      if (id && !nativeBlocked && shouldRequestNativeBonfireHome(device.ready, safeHome) && nativeQuery.hasNextPage && !nativeQuery.isFetching) {
         void nativeQuery.fetchNextPage();
       }
     },
