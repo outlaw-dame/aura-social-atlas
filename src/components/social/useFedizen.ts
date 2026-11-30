@@ -23,6 +23,9 @@ export function useFedizen() {
   const [actionError, setActionError] = useState<{ userId: string; message: string } | null>(null);
   const [actionBusy, setActionBusy] = useState(false);
   const pending = useRef(false);
+  // A disconnected Home should purge once per owner transition, not loop when
+  // the cache generation change triggers another authenticated status read.
+  const purgedDisconnected = useRef<string | null>(null);
   const id = user?.id;
   const key = ['fedizen-home', id] as const;
   // Home now shares an account+Fedizen-handle-bound IndexedDB store with
@@ -45,11 +48,14 @@ export function useFedizen() {
   useEffect(() => {
     if (!id || !device.ready || !q.data) return;
     if (!q.data.connected) {
-      clearHomeCache(id);
-      clearKeptFeeds(id);
-      void clearDeviceFeedCache(id);
+      if (purgedDisconnected.current !== id) {
+        purgedDisconnected.current = id;
+        clearHomeCache(id); clearKeptFeeds(id);
+        void clearDeviceFeedCache(id);
+      }
       return;
     }
+    purgedDisconnected.current = null;
     if (!device.ownerHandle || q.data.accountHandle !== device.ownerHandle ||
       q.data.error || q.data.savedAt || !q.data.posts.length || !q.dataUpdatedAt) return;
     const generation = deviceCacheEpoch(id);
