@@ -10,7 +10,7 @@ This phase rejects that inference. It does not pretend the provider has a modera
 
 ## Changes
 
-1. Every new Home/For You/Local reader cancels and removes the *exact* in-memory first-page query **before** the authenticated identity read declares the reader ready, even when the handle and grant UUID match. Settings, other feed keys, messages and other accounts remain untouched.
+1. Every new Home/For You/Local reader cancels and removes that feed's first-page and **older-cursor** queries before the authenticated identity read declares the reader ready, even when handle and grant UUID match. Home also evicts its native Bonfire GraphQL Home and per-status detail queries; a fresh REST first page cannot authorize old native cards. Settings, other feed keys, messages and other accounts remain untouched.
 2. IndexedDB snapshots are never inserted into renderable `fedizen-*` query keys. Home and For You skip disk hydration entirely until a provider-native revision witness exists. Existing disk writes remain owner/grant fenced, but writes are not a right to display.
 3. Local may carry its persisted PUBLIC-only page as an **unrendered provisional candidate**. Only a server `{unchanged:true}` returned after a complete provider first-page read, exact SHA-256 equality, and two fresh owner grant DB checks can release its bytes.
 4. Just before accepting a Local unchanged response, the browser rechecks **both** the in-process revocation epoch and the IndexedDB durable cross-tab fence. A suspended tab that missed a broadcast cannot re-adopt a revoked page. It also refuses to overwrite a newer query response while the provider read was in flight.
