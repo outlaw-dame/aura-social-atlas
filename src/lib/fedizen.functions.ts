@@ -139,14 +139,9 @@ export const getFedizenMessages = createServerFn({ method: 'GET' }).middleware([
   .handler(async ({ data, context }): Promise<FedizenMessages> => {
     assertFedizenSessionIntent(data.expectedAtlasUserId, context.userId);
     const { tokenFor, fedizenGet } = await import('./fedizen.server');
-    const t = await tokenFor(context.userId).catch(() => null);
-    if (!t) {
-      // Differentiate storage uncertainty from actual disconnect; a
-      // connection-read failure never proves the owner has no grant.
-      const { deviceCacheConnection } = await import('./fedizen.server');
-      const authority = await deviceCacheConnection(context.userId).catch(() => null);
-      if (!authority) return { connected: true, conversations: [], error: 'authorization-unverified' };
-    }
+    let t: Awaited<ReturnType<typeof tokenFor>>;
+    try { t = await tokenFor(context.userId); }
+    catch { return { connected: true, conversations: [], error: 'authorization-unverified' }; }
     if (!t) return { connected: false, conversations: [] };
     const { authorizedOwnerReadBatch, bodylessProviderDenial } = await import('./durable-owner-grant.server');
     const batch = await authorizedOwnerReadBatch(context.userId, t.access_token, async (): Promise<FedizenMessages> => {
@@ -361,8 +356,9 @@ export const getFedizenHomePage = createServerFn({ method: 'GET' }).middleware([
     const { tokenFor, fedizenGet, PAGE_CURSOR } = await import('./fedizen.server');
     const cursor = encodeURIComponent(data.max);
     if (!PAGE_CURSOR.test(cursor)) return { posts: [], error: 'unavailable' };
-    const t = await tokenFor(context.userId).catch(() => null);
-    if (!t) return { posts: [], error: 'authorization-unverified' };
+    let t: Awaited<ReturnType<typeof tokenFor>>;
+    try { t = await tokenFor(context.userId); }
+    catch { return { posts: [], error: 'authorization-unverified' }; }
     if (!t) return { posts: [], error: 'not-connected' };
     const { authorizedOwnerReadBatch, bodylessProviderDenial } = await import('./durable-owner-grant.server');
     const batch = await authorizedOwnerReadBatch(context.userId, t.access_token, async () => {
@@ -387,8 +383,9 @@ export const getFedizenHomeLatest = createServerFn({ method: 'GET' }).middleware
   .handler(async ({ data, context }): Promise<{ posts: FedizenPost[]; notices?: FedizenNotice[]; next?: string; error?: Problem }> => {
     assertFedizenSessionIntent(data.expectedAtlasUserId, context.userId);
     const { tokenFor, fedizenGet } = await import('./fedizen.server');
-    const t = await tokenFor(context.userId).catch(() => null);
-    if (!t) return { posts: [], error: 'authorization-unverified' };
+    let t: Awaited<ReturnType<typeof tokenFor>>;
+    try { t = await tokenFor(context.userId); }
+    catch { return { posts: [], error: 'authorization-unverified' }; }
     if (!t) return { posts: [], error: 'not-connected' };
     const { authorizedOwnerReadBatch, bodylessProviderDenial } = await import('./durable-owner-grant.server');
     const batch = await authorizedOwnerReadBatch(context.userId, t.access_token, async () => {
