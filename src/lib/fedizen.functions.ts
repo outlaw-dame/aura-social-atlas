@@ -933,36 +933,40 @@ const localCandidate = z.object({
   digest: z.string().regex(/^[0-9a-f]{64}$/),
   generation: z.string().uuid(),
 });
+
 export const getFedizenLocal = createServerFn({ method: 'GET' }).middleware([requireSupabaseAuth])
   .inputValidator(d => me.extend({ max: cursorInput.optional(), cached: localCandidate.optional() }).parse(d))
   .handler(async ({ data, context }): Promise<{ posts: FedizenPost[]; next?: string; error?: Problem; unchanged?: true }> => {
     assertFedizenSessionIntent(data.expectedAtlasUserId, context.userId);
     const c = await connection(context.userId);
     if ('error' in c) return { posts: [], error: c.error };
-    const mayCheck = !!data.cached && !data.max && process.env['ATLAS_LOCAL_SYNC_MODE'] === 'verified';
-    // Only the server-side authenticated owner controls which DB row is read.
-    // A failed DB witness disables conditional reuse but not the normal feed.
-    const { deviceCacheConnection } = await import('./fedizen.server');
-    const first = mayCheck ? await deviceCacheConnection(context.userId).catch(() => null) : null;
-    const currentKey = mayCheck ? await (await import('./fedizen-rate-limit')).accountKey(c.token) : null;
-    const r = await timelinePage(c.token, '/api/v1/timelines/local?limit=20', data.max, mayCheck);
-    if (r.status !== 200) return { posts: [], error: r.status ? problem(r.status) : 'unavailable' };
-    const full = { posts: r.posts, ...(r.next ? { next: r.next } : {}) };
-    if (data.cached && first && currentKey === first.grantKey &&
-        first.generation === data.cached.generation && mayCheck) {
-      // A grant replaced while the upstream read was in flight invalidates
-      // the conditional even if both accounts share one public post list.
-      const last = await deviceCacheConnection(context.userId).catch(() => null);
-      const { mayReuseFreshLocal } = await import('./server-authoritative-local-sync');
-      if (await mayReuseFreshLocal({
-        page: full, claimedDigest: data.cached.digest, claimedGeneration: data.cached.generation,
-        generationBefore: first.generation, generationAfter: last?.generation ?? null,
-        grantBoundBefore: first.grantKey === currentKey,
-        grantBoundAfter: !!last && last.grantKey === currentKey,
-        fullProviderAnswer: true,
-      })) return { posts: [], unchanged: true };
-    }
-    return full;
+    const { authorizedOwnerReadBatch } = await import('./durable-owner-grant.server');
+    const batch = await authorizedOwnerReadBatch(context.userId, c.token, async () => {
+      const mayCheck = !!data.cached && !data.max && process.env['ATLAS_LOCAL_SYNC_MODE'] === 'verified';
+      const { deviceCacheConnection } = await import('./fedizen.server');
+      // This fast path never skips a current provider read. The helper
+      // checks the owner at dispatch AND again after validation, whether
+      // the result is a fresh page or an unchanged metadata reply.
+      const first = mayCheck ? await deviceCacheConnection(context.userId).catch(() => null) : null;
+      const currentKey = mayCheck ? await (await import('./fedizen-rate-limit')).accountKey(c.token) : null;
+      const r = await timelinePage(c.token, '/api/v1/timelines/local?limit=20', data.max, true);
+      if (r.status !== 200) return { posts: [], error: r.status ? problem(r.status) : 'unavailable' as const };
+      const full = { posts: r.posts, ...(r.next ? { next: r.next } : {}) };
+      if (data.cached && first && currentKey === first.grantKey &&
+          first.generation === data.cached.generation && mayCheck) {
+        const last = await deviceCacheConnection(context.userId).catch(() => null);
+        const { mayReuseFreshLocal } = await import('./server-authoritative-local-sync');
+        if (await mayReuseFreshLocal({
+          page: full, claimedDigest: data.cached.digest, claimedGeneration: data.cached.generation,
+          generationBefore: first.generation, generationAfter: last?.generation ?? null,
+          grantBoundBefore: first.grantKey === currentKey,
+          grantBoundAfter: !!last && last.grantKey === currentKey,
+          fullProviderAnswer: true,
+        })) return { posts: [], unchanged: true as const };
+      }
+      return full;
+    });
+    return batch.authorized ? batch.value : { posts: [], error: 'unavailable' };
   });
 
 /** A circle's feed: posts from the people in it (Bonfire serves circles as Mastodon lists). */
