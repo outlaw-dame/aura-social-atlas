@@ -1,11 +1,11 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type RefObject } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { useServerFn } from '@tanstack/react-start';
 import { getFedizenHomeLatest, getFedizenHomePage, type FedizenHome } from '@/lib/fedizen.functions';
 import type { FedizenPost } from '@/lib/fedizen-feed';
 import { CHECK_MAX, CHECK_MIN, livePageOverlaps, newerThan, nextCheckDelay } from '@/lib/home-timeline';
 import { homeHeadHasMissingEntries, refreshedHomeHead } from '@/lib/home-provider-authority';
-import { deviceCacheEpoch } from '@/lib/device-feed-cache';
+import { deviceCacheEpoch, subscribeDeviceCacheEpoch } from '@/lib/device-feed-cache';
 import { revokeOwnerDeviceFeeds } from '@/lib/device-cache-policy';
 import { useReading } from '@/lib/reading-prefs';
 import { useAtlasAuth } from './AuthState';
@@ -15,6 +15,8 @@ import { LIVE_NOTICE_EVENT, LIVE_POST_EVENT, livePosts } from './LiveUpdates';
 import { useLoadMoreSentinel, useOlderPages } from './useOlderPages';
 
 const NO_POSTS: FedizenPost[] = [];
+type Waiting = { posts: FedizenPost[]; gap: boolean; next?: string };
+const NO_WAITING: Waiting = { posts: [], gap: false };
 
 /** The element that scrolls the feed: Framework7's page content on the phone, the window on desktop. */
 const scroller = (el: Element | null): HTMLElement | null => (el?.closest('.page-content') as HTMLElement | null) ?? null;
@@ -36,6 +38,14 @@ function preload(posts: FedizenPost[]) {
 export function useHomeTimeline(data: FedizenHome | undefined, enabled: boolean, list: RefObject<HTMLElement | null>, dataUpdatedAt = 0) {
   const { user } = useAtlasAuth();
   const id = user?.id;
+  const activeUser = useRef(id);
+  activeUser.current = id;
+  // Synchronously hide pending post previews and their author faces when
+  // an OAuth identity, tab revocation or moderation fence changes.
+  const subscribeEpoch = useCallback((cb: () => void) =>
+    subscribeDeviceCacheEpoch(id ?? '', cb), [id]);
+  const readEpoch = useCallback(() => id ? deviceCacheEpoch(id) : 0, [id]);
+  const cacheEpoch = useSyncExternalStore(subscribeEpoch, readEpoch, () => 0);
   const qc = useQueryClient();
   const latestFn = useServerFn(getFedizenHomeLatest), pageFn = useServerFn(getFedizenHomePage);
   const { slowMode } = useReading();
@@ -53,7 +63,19 @@ export function useHomeTimeline(data: FedizenHome | undefined, enabled: boolean,
   const loadOlder = older.loadMore;
 
   // New posts waiting behind the pill.
-  const [pending, setPending] = useState<{ posts: FedizenPost[]; gap: boolean; next?: string }>({ posts: [], gap: false });
+  const [waitingState, setWaitingState] = useState<Waiting & { ownerId?: string; epoch: number }>({
+    ...NO_WAITING, ownerId: id, epoch: cacheEpoch,
+  });
+  const pending = waitingState.ownerId === id && waitingState.epoch === cacheEpoch
+    ? waitingState : NO_WAITING;
+  const setPending = useCallback((update: Waiting | ((previous: Waiting) => Waiting)) => {
+    setWaitingState(previous => {
+      const eligible = previous.ownerId === id && previous.epoch === cacheEpoch
+        ? previous : NO_WAITING;
+      const next = typeof update === 'function' ? update(eligible) : update;
+      return { ...next, ownerId: id, epoch: cacheEpoch };
+    });
+  }, [id, cacheEpoch]);
   const shownPending = useShownPosts(pending.posts);
   const shown = shownPending.length;
   // The faces on the new-posts pill: only people whose waiting posts the filters would show.
@@ -110,6 +132,7 @@ export function useHomeTimeline(data: FedizenHome | undefined, enabled: boolean,
       if ('error' in r && r.error) {
         if ((r.error === 'expired' || r.error === 'not-connected' ||
              r.error === 'needs-permission') &&
+            activeUser.current === id &&
             deviceCacheEpoch(id) === startedAtEpoch &&
             qc.getQueryData(key) === firstPageAtDispatch) {
           setPending({ posts: [], gap: false });
@@ -120,7 +143,7 @@ export function useHomeTimeline(data: FedizenHome | undefined, enabled: boolean,
       // A Fedizen disconnect, mute, OAuth re-grant or complete Home refresh
       // may have occurred while the newest page was in flight. Do not merge
       // the old response into a newer owner or moderation generation.
-      if (deviceCacheEpoch(id) !== startedAtEpoch ||
+      if (activeUser.current !== id || deviceCacheEpoch(id) !== startedAtEpoch ||
           qc.getQueryData(key) !== firstPageAtDispatch) return false;
       const { posts: current, pending: waiting, slowMode: slow } = state.current;
       const cached = firstPageAtDispatch;
@@ -164,7 +187,7 @@ export function useHomeTimeline(data: FedizenHome | undefined, enabled: boolean,
       else setPending(w => ({ posts: [...fresh, ...w.posts], gap: w.gap || gap, next: gap ? r.next : w.next }));
       return true;
     } finally { running.current = false; }
-  }, [id, latestFn, qc, key, put, atTop]);
+  }, [id, latestFn, qc, key, put, atTop, setPending]);
 
   // The checking rhythm.
   useEffect(() => {
@@ -206,6 +229,9 @@ export function useHomeTimeline(data: FedizenHome | undefined, enabled: boolean,
   useEffect(() => {
     if (!enabled || !id) return;
     const onPost = (e: Event) => {
+      // Do not reinsert a post from a pending live event after a cross-tab
+      // moderation revoke or while React is switching Atlas accounts.
+      if (activeUser.current !== id || deviceCacheEpoch(id) !== cacheEpoch) return;
       const { post, edited } = (e as CustomEvent<{ post: FedizenPost; edited: boolean }>).detail;
       if (edited) { qc.setQueryData<FedizenHome>(key, d => (d ? { ...d, posts: d.posts.map(p => (p.id === post.id ? { ...p, ...post } : p)) } : d)); return; }
       const { posts: current, pending: waiting, slowMode: slow } = state.current;
@@ -218,7 +244,7 @@ export function useHomeTimeline(data: FedizenHome | undefined, enabled: boolean,
     window.addEventListener(LIVE_POST_EVENT, onPost);
     window.addEventListener(LIVE_NOTICE_EVENT, onNotice);
     return () => { window.removeEventListener(LIVE_POST_EVENT, onPost); window.removeEventListener(LIVE_NOTICE_EVENT, onNotice); };
-  }, [enabled, id, qc, key, put, atTop, check]);
+  }, [enabled, id, qc, key, put, atTop, check, cacheEpoch, setPending]);
 
   // Fetch the next older page a couple of screens before the reader gets there.
   const sentinel = useLoadMoreSentinel(enabled && older.hasMore && !older.failed, loadOlder);
