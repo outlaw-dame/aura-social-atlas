@@ -50,6 +50,20 @@ describe('distributed Fedizen transport budget', () => {
     expect(s.indexOf('room.commit()', anchor)).toBeGreaterThan(anchor);
   });
 
+  test('public groups and newly issued credential verification also claim global slots', () => {
+    const groups = readFileSync('src/lib/groups.server.ts', 'utf8');
+    const rest = readFileSync('src/lib/fedizen.server.ts', 'utf8');
+    expect(groups).toContain("claimSharedFedizenBudget('graphql', budgetClass)");
+    expect(groups).toContain("shareFedizenCooldown('graphql', wait)");
+    expect(groups).toContain("fedizenGraphqlBudget.reserve(budgetClass)");
+    expect(groups).toContain('readBoundedFedizenJson(res, 1024 * 1024)');
+    const verified = rest.slice(rest.indexOf('async function readVerifiedFedizenPayload'),
+      rest.indexOf('/** Verify the delegated grant', rest.indexOf('async function readVerifiedFedizenPayload')));
+    expect(verified).toContain("claimSharedFedizenBudget('rest', 'priority')");
+    expect(verified).toContain("shareFedizenCooldown('rest', wait)");
+    expect(verified).toContain("fedizenInstanceBudget.reserve('priority')");
+  });
+
   test('database ledger stores no user secrets and limits REST and GraphQL independently', () => {
     const sql = readFileSync('supabase/migrations/20261130135419_fedizen_shared_budget.sql', 'utf8');
     expect(sql).toContain("kind IN ('rest', 'graphql')");

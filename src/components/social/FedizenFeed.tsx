@@ -39,7 +39,8 @@ export function FedizenFeed() {
     load: f.loadMoreNative,
   });
   const nativeEnd = useLoadMoreSentinel(nativeSource && !!f.hasMoreNative && !f.moreNativeError, f.loadMoreNative);
-  const nativeNew = useNativeNewPosts(nativeSource, nativeSource ? f.native?.posts ?? [] : [], f.refreshNative, list);
+  const nativeNew = useNativeNewPosts(nativeSource, nativeSource ? f.native?.posts ?? [] : [], f.refreshNative, list,
+    f.onNativeAuthorityFailure);
   // One pill for either source: what's new above the feed, and how to show it.
   const fresh = restSource ? { count: tl.newCount, gap: tl.gap, faces: tl.faces, reveal: tl.reveal } : nativeSource
     ? { count: nativeNew.newCount, gap: nativeNew.gap, faces: nativeNew.faces, reveal: () => void nativeNew.reveal() } : null;

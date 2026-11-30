@@ -1,12 +1,12 @@
 import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useServerFn } from '@tanstack/react-start';
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { clearKeptFeeds } from '@/lib/kept-feeds';
 import { clearHomeCache } from '@/lib/home-timeline';
 import { clearDeviceFeedCache, deviceCacheEpoch, writeDeviceFeed } from '@/lib/device-feed-cache';
 import { useAtlasAuth } from './AuthState';
 import { disconnectFedizen, getFedizenHome, getFedizenMessages, startFedizenConnect, type FedizenHome } from '@/lib/fedizen.functions';
-import { getNativeBonfireSnapshot, getNativeBonfireHomeContinuation, getNativeHomeDetails } from '@/lib/bonfire-private.functions';
+import { getNativeBonfireSnapshot, getNativeBonfireHomeContinuation, getNativeHomeDetails, type NativeBonfireSnapshot } from '@/lib/bonfire-private.functions';
 import { mergeNativeBonfirePages, nativeCardsToRead, nextNativeHomeCursor, reconcileCachedHome, scopedNativeDetails, withNativeDetails, reconcileNativeContinuationStatus, shouldRequestNativeBonfireHome } from '@/lib/bonfire-native-presentation';
 import { isEmbeddedPreview } from '@/lib/bonfire-auth';
 import { broadcastDeviceCacheClear } from '@/lib/device-cache-signals';
@@ -31,11 +31,16 @@ export function useFedizen() {
   // to Query data must not reset the apparent age of a stale first page.
   const fullHomeRead = useRef<FedizenHome | null>(null);
   const id = user?.id;
+  // An optional native GraphQL authorization failure must suppress old
+  // native pages until a NEW OAuth grant generation is verified.
+  const [blockedNative, setBlockedNative] = useState<{ uid: string; generation: string | null } | null>(null);
   const key = ['fedizen-home', id] as const;
   // Home now shares an account+Fedizen-handle-bound IndexedDB store with
   // For You and Local. The authenticated Atlas status read runs BEFORE any
   // persisted Home can become visible. Legacy unbound localStorage is removed.
   const device = useDeviceFeedReady(id, 'home');
+  const nativeBlocked = !!id && blockedNative?.uid === id &&
+    blockedNative.generation === device.grantGeneration;
   const q = useQuery({
     queryKey: key,
     queryFn: async () => {
@@ -47,6 +52,11 @@ export function useFedizen() {
       return answer;
     },
     enabled: !!id && device.ready,
+    // The disk write witness stores the exact queryFn result. TanStack's
+    // default deep structural sharing may otherwise substitute a prior
+    // object even after a successful provider read; preserve exact identity
+    // for this bounded first-page authority query only.
+    structuralSharing: false,
     // Home cannot be eternally fresh. The VISIBLE Home view's current-head
     // check is the one authoritative focus revalidation: a separate automatic
     // query refetch here can replace the first page before that check detects
@@ -132,14 +142,14 @@ export function useFedizen() {
     },
     getNextPageParam: (_last, pages, _lastParam, pageParams) =>
       nextNativeHomeCursor(pages, pageParams),
-    enabled: shouldRequestNativeBonfireHome(!!id && device.ready, safeHome),
+    enabled: !nativeBlocked && shouldRequestNativeBonfireHome(!!id && device.ready, safeHome),
     staleTime: 60_000,
     retry: false,
   });
   // Cards that weren't read in time on the first load (GraphQL-only, Share only): their details are read right after,
   // with a longer allowance, and replace them in place.
   const merged = mergeNativeBonfirePages(safeHome ?? { connected: false, accountHandle: null, posts: [], notices: [] },
-    safeHome?.connected ? nativeQuery.data?.pages : undefined);
+    safeHome?.connected && !nativeBlocked ? nativeQuery.data?.pages : undefined);
   // Derived detail bodies are bound to the EXACT authorization generation,
   // not cleared only after React paints. The old implementation used an
   // effect, allowing an old detail with the same statusRef into one render.
@@ -185,24 +195,74 @@ export function useFedizen() {
       posts: { ...(previous.scope === detailScope ? previous.posts : {}), ...result.posts },
     }));
   }, [details.data, detailScope]);
+  // Native Home's periodic preview is NOT a grant/REST authorization lease.
+  // The REST Home check remains active on return to a native Home tab, but
+  // never automatically refetches the visible first page on ordinary focus.
+  const lastNativeAuthorityCheck = useRef(0);
+  useEffect(() => {
+    if (!id || !device.ready || !safeHome?.connected ||
+      !shouldRequestNativeBonfireHome(true, safeHome)) return;
+    let active = true;
+    const checkOnReturn = () => {
+      if (!active || document.hidden) return;
+      const now = Date.now();
+      if (now - lastNativeAuthorityCheck.current < 30_000) return;
+      lastNativeAuthorityCheck.current = now;
+      // This REST read is owner-bound and provider-fresh. A definitive
+      // 401/403 enters the existing Home denial path. Avoid an additional
+      // steady timer: the native preview uses its existing cadence.
+      void q.refetch();
+    };
+    document.addEventListener('visibilitychange', checkOnReturn);
+    window.addEventListener('online', checkOnReturn);
+    window.addEventListener('focus', checkOnReturn);
+    return () => {
+      active = false;
+      document.removeEventListener('visibilitychange', checkOnReturn);
+      window.removeEventListener('online', checkOnReturn);
+      window.removeEventListener('focus', checkOnReturn);
+    };
+  }, [id, device.ready, safeHome?.connected, safeHome?.nativeReadEnabled, q.refetch]);
+
+  const onNativeAuthorityFailure = useCallback((status: NativeBonfireSnapshot['status']) => {
+    if (!id || status === 'available' || status === 'unavailable') return;
+    if (status === 'disconnected') {
+      // A revoked provider grant invalidates both REST and native Home as
+      // well as older cursor/detail replies in this account.
+      void revokeOwnerDeviceFeeds(qc, id);
+      return;
+    }
+    // An optional native failure does NOT prove loss of the REST grant.
+    // Suppress the old native GraphQL snapshot for the exact owner and
+    // OAuth generation, even if a subsequent REST status still advertises
+    // native enabled.
+    setBlockedNative({ uid: id, generation: device.grantGeneration });
+    // Withhold the prior REST fallback until it is freshly authorized.
+    qc.setQueryData<FedizenHome | undefined>(key, previous => previous
+      ? { ...reconcileNativeContinuationStatus(previous, status)!, posts: [], notices: [] }
+      : previous);
+    void q.refetch();
+  }, [id, qc, q.refetch, device.grantGeneration]);
+
   const embedded = typeof window !== 'undefined' && isEmbeddedPreview();
 
   return {
     signedIn: !!id,
     /** The Atlas account Home belongs to (positions and markers are kept under it). */
     userId: id,
-    loading: !!id && (!device.ready || q.isLoading || !safeHome),
+    loading: !!id && !q.isError && (!device.ready || q.isLoading || !safeHome),
     data: safeHome,
     /** When the first page was fetched (or saved on this device, when Home opened on that). */
     updatedAt: q.dataUpdatedAt,
     native: withNativeDetails(merged, readDetails),
+    onNativeAuthorityFailure,
     /** Reads native Home again from its first page (after new posts were found). */
-    refreshNative: () => (shouldRequestNativeBonfireHome(!!id && device.ready, safeHome) ? nativeQuery.refetch().then(() => undefined) : Promise.resolve()),
+    refreshNative: () => (!nativeBlocked && shouldRequestNativeBonfireHome(!!id && device.ready, safeHome) ? nativeQuery.refetch().then(() => undefined) : Promise.resolve()),
     loadingMoreNative: nativeQuery.isFetchingNextPage,
     hasMoreNative: nativeQuery.hasNextPage,
     moreNativeError: nativeQuery.isFetchNextPageError,
     loadMoreNative: () => {
-      if (id && shouldRequestNativeBonfireHome(device.ready, safeHome) && nativeQuery.hasNextPage && !nativeQuery.isFetching) {
+      if (id && !nativeBlocked && shouldRequestNativeBonfireHome(device.ready, safeHome) && nativeQuery.hasNextPage && !nativeQuery.isFetching) {
         void nativeQuery.fetchNextPage();
       }
     },

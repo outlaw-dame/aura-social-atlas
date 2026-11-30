@@ -1,4 +1,8 @@
 import { FEDIZEN_USER_AGENT, transportDetail } from './fedizen-http';
+import { fedizenGraphqlBudget, type BudgetClass } from './fedizen-instance-budget';
+import { claimSharedFedizenBudget, shareFedizenCooldown } from './shared-fedizen-budget.server';
+import { retryAfterMs } from './fedizen-rate-limit';
+import { readBoundedFedizenJson } from './fedizen.server';
 /**
  * Groups — public reads from Fedizen's Bonfire GraphQL API (v1.1.0-rc.1). No sign-in: Bonfire applies each
  * group's boundaries for an anonymous reader, so hidden groups and members-only posts are never returned.
@@ -24,28 +28,56 @@ const FEED = `query($subjects:[String]){feedActivities(first:20,filter:{feedName
 export const net: { fetch?: typeof fetch } = {};
 
 type GqlResult<T> = { data?: T; errors?: { message?: string }[] };
-async function gqlRaw<T>(query: string, variables: Record<string, unknown> = {}): Promise<GqlResult<T> | null> {
+
+/**
+ * Public group GraphQL is still real Fedizen egress, despite not carrying an
+ * OAuth grant. Claim local fairness and the cross-process DB budget BEFORE
+ * each dispatch; one-sided failure never permits an unaccounted request.
+ * Exactly one attempt per caller, no mutation or unbounded retry.
+ */
+async function gqlRaw<T>(
+  query: string, variables: Record<string, unknown> = {},
+  budgetClass: BudgetClass = 'ordinary',
+): Promise<GqlResult<T> | null> {
+  if (fedizenGraphqlBudget.isCoolingDown()) return null;
+  const slot = await fedizenGraphqlBudget.reserve(budgetClass);
+  if (!slot) return null;
   try {
+    if (fedizenGraphqlBudget.isCoolingDown()) return null;
+    const shared = await claimSharedFedizenBudget('graphql', budgetClass);
+    if (shared !== 'admitted' || fedizenGraphqlBudget.isCoolingDown()) return null;
+    slot.commit();
     const res = await (net.fetch ?? fetch)(GRAPHQL, {
-      method: 'POST', headers: { 'content-type': 'application/json', accept: 'application/json', 'user-agent': FEDIZEN_USER_AGENT },
-      body: JSON.stringify({ query, variables }), signal: AbortSignal.timeout(10000),
+      method: 'POST',
+      headers: { 'content-type': 'application/json', accept: 'application/json', 'user-agent': FEDIZEN_USER_AGENT },
+      body: JSON.stringify({ query, variables }),
+      signal: AbortSignal.timeout(10000), redirect: 'manual', cache: 'no-store',
     });
-    if (!res.ok) { console.error(`Fedizen groups request failed [${res.status}]`); return null; }
-    return await res.json() as GqlResult<T>;
-  } catch (e) { console.error('Fedizen groups fetch error', { kind: transportDetail(e) }); return null; }
+    if (!res.ok) {
+      if (res.status === 429) {
+        const wait = retryAfterMs(res.headers.get('retry-after'));
+        fedizenGraphqlBudget.noteLimited(wait);
+        await shareFedizenCooldown('graphql', wait);
+      }
+      await res.body?.cancel().catch(() => {});
+      console.warn('Fedizen public groups request refused', { status: res.status });
+      return null;
+    }
+    const json = await readBoundedFedizenJson(res, 1024 * 1024);
+    return json && typeof json === 'object' && !Array.isArray(json) ? json as GqlResult<T> : null;
+  } catch (error) {
+    console.warn('Fedizen groups read unavailable', { kind: transportDetail(error) });
+    return null;
+  } finally { slot.cancel(); }
 }
 
-async function gql<T>(query: string, variables: Record<string, unknown> = {}): Promise<T | null> {
-  try {
-    const res = await (net.fetch ?? fetch)(GRAPHQL, {
-      method: 'POST', headers: { 'content-type': 'application/json', accept: 'application/json', 'user-agent': FEDIZEN_USER_AGENT },
-      body: JSON.stringify({ query, variables }), signal: AbortSignal.timeout(10000),
-    });
-    if (!res.ok) { console.error(`Fedizen groups request failed [${res.status}]`); return null; }
-    const json = await res.json() as { data?: T; errors?: unknown };
-    if (json.errors || !json.data) { console.error('Fedizen groups GraphQL error', { kind: 'graphql' }); return null; }
-    return json.data;
-  } catch (e) { console.error('Fedizen groups fetch error', { kind: transportDetail(e) }); return null; }
+async function gql<T>(
+  query: string, variables: Record<string, unknown> = {},
+  budgetClass: BudgetClass = 'ordinary',
+): Promise<T | null> {
+  const envelope = await gqlRaw<T>(query, variables, budgetClass);
+  if (!envelope || envelope.errors || !envelope.data) return null;
+  return envelope.data;
 }
 
 /** Posts reach a group through the group's boost, so the booster is the group, not a person who boosted. */
@@ -82,8 +114,10 @@ const PAGE_QUERY = (fields: string) => `query($after:[Cursor!]){categories(limit
 const cursorOk = (c: unknown): c is string => typeof c === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(c);
 
 /** One page of the groups Fedizen knows (its own and those mirrored from other servers), newest first. */
-export async function listGroups(after?: string): Promise<{ groups: Group[]; next: string | null } | null> {
-  const d = await gql<Page>(PAGE_QUERY(GROUP_FIELDS), { after: after ? [after] : null });
+export async function listGroups(
+  after?: string, budgetClass: BudgetClass = 'ordinary',
+): Promise<{ groups: Group[]; next: string | null } | null> {
+  const d = await gql<Page>(PAGE_QUERY(GROUP_FIELDS), { after: after ? [after] : null }, budgetClass);
   if (!d?.categories) return null;
   const info = d.categories.pageInfo;
   return { groups: groupsFromBonfire(d.categories.edges), next: info?.hasNextPage && cursorOk(info.endCursor) ? info.endCursor : null };
@@ -94,7 +128,7 @@ async function topicsOf(id: string): Promise<Group[]> {
   const out: Group[] = [];
   let after: string | null = null;
   for (let i = 0; i < MAX_PAGES; i++) {
-    const d: Page | null = await gql<Page>(PAGE_QUERY(TOPIC_FIELDS), { after: after ? [after] : null });
+    const d: Page | null = await gql<Page>(PAGE_QUERY(TOPIC_FIELDS), { after: after ? [after] : null }, 'background');
     if (!d?.categories) break;
     out.push(...groupsFromBonfire(d.categories.edges).filter(g => g.parentId === id));
     const info: { endCursor?: string | null; hasNextPage?: boolean } | undefined = d.categories.pageInfo;
@@ -171,7 +205,9 @@ async function allGroups(): Promise<{ groups: Group[]; complete: boolean } | nul
   let after: string | undefined;
   let complete = false;
   for (let i = 0; i < MAX_PAGES; i++) {
-    const page = await listGroups(after);
+    // Directory enumeration is background maintenance, not an interactive
+    // Home read; it cannot consume the ordinary/priority slots.
+    const page = await listGroups(after, 'background');
     if (!page) { if (!i) return null; break; }
     groups.push(...page.groups.filter(g => g.type === 'group'));
     if (!page.next) { complete = true; break; }

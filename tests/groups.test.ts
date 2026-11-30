@@ -1,6 +1,8 @@
 import { afterEach, describe, expect, test } from "bun:test";
+import { readFileSync } from 'node:fs';
 import { actionFor, matchesGroup, groupAccessLabel, groupFromBonfire, groupHandle, groupsFromBonfire, joinModeOf, mediaUrl, membershipFrom, membershipLabel } from "../src/lib/groups";
 import { getGroup, latestInGroups, listGroups, memberships, membershipNet, net, setMembership } from "../src/lib/groups.server";
+import { fedizenGraphqlBudget } from '../src/lib/fedizen-instance-budget';
 
 /* Boundary dimensions of Bonfire v1.1.0-rc.1's group presets (bonfire_classify RuntimeConfig.group_presets). */
 const presets = {
@@ -105,8 +107,22 @@ describe("groupsFromBonfire", () => {
 });
 
 describe("groups.server", () => {
-  afterEach(() => { net.fetch = undefined; });
+  afterEach(() => { net.fetch = undefined; fedizenGraphqlBudget.reset(); });
   const reply = (data: unknown) => new Response(JSON.stringify({ data }), { headers: { "content-type": "application/json" } });
+
+  test('bulk directory traversal uses background GraphQL admission', () => {
+    const src = readFileSync('src/lib/groups.server.ts', 'utf8');
+    expect(src).toContain("const page = await listGroups(after, 'background')");
+    expect(src).toContain('budgetClass: BudgetClass = \'ordinary\'');
+  });
+
+  test('public group reads honor a provider GraphQL cooldown without any outbound fetch', async () => {
+    let calls = 0;
+    net.fetch = (async () => { calls++; return reply({ categories: { edges: [] } }); }) as typeof fetch;
+    fedizenGraphqlBudget.noteLimited(60_000);
+    expect(await listGroups()).toBeNull();
+    expect(calls).toBe(0);
+  });
 
   test("getGroup returns the group, its topics and its posts, crediting the group not a booster", async () => {
     const bodies: { query: string; variables: Record<string, unknown> }[] = [];

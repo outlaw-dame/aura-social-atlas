@@ -11,8 +11,8 @@ import { discardKeptFeed } from '@/lib/kept-feeds';
 import { discardUnverifiedFirstPage } from '@/lib/device-cache-policy';
 
 /** Authenticated Atlas server status, never a browser-provided identity. */
-// The server function is a GET with no arguments. A local structural type keeps
-// the hook independent of framework transport's generated callback overloads.
+// The server function explicitly binds the caller's Atlas uid to the
+// server-authenticated session; no account change can re-scope its result.
 type VerifiedStatus = {
   connected: boolean; handle: string | null; cacheGeneration: string | null;
   canWrite?: boolean; nativeReadEnabled?: boolean; conditionalLocalEnabled?: boolean;
@@ -67,7 +67,7 @@ export function useDeviceFeedReady(uid: string | undefined, feed: DeviceFeed): {
     const evicted = discardUnverifiedFirstPage(qc, uid, feed);
     void qc.fetchQuery({
       queryKey: ['fedizen-device-cache-status', uid],
-      queryFn: () => statusRef.current(),
+      queryFn: () => statusRef.current({ data: { expectedAtlasUserId: uid } }),
       // Always check server grant state on a new hydrate, not a cached identity
       // from an earlier OAuth connection. Concurrent fetches still join.
       staleTime: 0,

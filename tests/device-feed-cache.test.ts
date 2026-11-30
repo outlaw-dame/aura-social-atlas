@@ -130,3 +130,15 @@ describe('indexed device feed admission', () => {
     await expect(clearDeviceFeedCache('uid')).resolves.toBeUndefined();
   });
 });
+
+describe('optional IndexedDB operation deadlines', () => {
+  test('cache open and transaction have fixed upper bounds and close late connections', async () => {
+    const fs = await import('node:fs');
+    const s = fs.readFileSync('src/lib/device-feed-cache.ts', 'utf8');
+    expect(s).toContain('export const DEVICE_DB_MAX_WAIT_MS = 4_000');
+    expect(s).toContain("fail(new Error('IndexedDB open timed out'))");
+    expect(s).toContain('if (rejected) { req.result.close(); return; }');
+    expect(s).toContain("finish(new Error('IndexedDB transaction timed out'))");
+    expect(s).toContain('try { tx.abort(); }');
+  });
+});

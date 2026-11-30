@@ -15,9 +15,19 @@ export type ThreadData = { post: FedizenPost; ancestors: FedizenPost[]; descenda
 
 const key = (p: FedizenPost) => p.statusId ?? p.id;
 
-/** A post as its placeholder: where it sat in the conversation and nothing it said. */
+/**
+ * A provider-removed post must not retain the former author's identity,
+ * profile URL, text, attachments or embedded replyTo.post. The opaque
+ * activity/status IDs and bare parent ID are the minimum thread topology
+ * needed to keep remaining authorized replies attached.
+ */
 export function tombstone(p: FedizenPost): FedizenPost {
-  return { id: p.id, statusId: p.statusId, author: p.author, handle: p.handle, url: p.url, date: p.date, replyTo: p.replyTo, paragraphs: [], tombstone: true };
+  return {
+    id: p.id, ...(p.statusId ? { statusId: p.statusId } : {}),
+    author: 'Unavailable', handle: '', url: '', paragraphs: [],
+    ...(p.replyTo?.statusId ? { replyTo: { statusId: p.replyTo.statusId } } : {}),
+    tombstone: true,
+  };
 }
 
 export function reconcile(shown: ThreadData, live: ThreadData, opts: {
@@ -28,7 +38,9 @@ export function reconcile(shown: ThreadData, live: ThreadData, opts: {
   [live.post, ...live.ancestors, ...live.descendants].forEach(p => liveBy.set(key(p), p));
   const update = (p: FedizenPost): FedizenPost => {
     const k = key(p);
-    if (p.tombstone || opts.deleted.has(k)) return p.tombstone ? p : tombstone(p);
+    // Also sanitize pre-existing placeholders from an earlier UI generation:
+    // a previous tombstone may still contain author/profile/nested post data.
+    if (p.tombstone || opts.deleted.has(k)) return tombstone(p);
     const now = liveBy.get(k);
     if (now) return opts.deleted.has(key(now)) ? tombstone(now) : now;
     return opts.complete ? tombstone(p) : p;
@@ -51,7 +63,7 @@ export function reconcile(shown: ThreadData, live: ThreadData, opts: {
 
 /** One post deleted while the conversation is open: its placeholder, without reading Fedizen again. */
 export function withDeleted(shown: ThreadData, id: string): ThreadData {
-  const gone = (p: FedizenPost) => (key(p) === id && !p.tombstone ? tombstone(p) : p);
+  const gone = (p: FedizenPost) => (key(p) === id || p.tombstone ? tombstone(p) : p);
   return { post: gone(shown.post), ancestors: shown.ancestors.map(gone), descendants: shown.descendants.map(gone) };
 }
 

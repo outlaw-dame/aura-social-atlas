@@ -10,6 +10,7 @@ import { FEDIZEN, FEDIZEN_API_SCOPE } from './fedizen-feed';
 import { accountKey, accountReadEpoch, accountGrantEpoch, isCurrentReadEpoch, isCurrentGrantEpoch, isUsableAccountGrant, retireAccountGrant, validateAccountGrant, activateAccountGrantAfterConnect, grantSha256, forgetAccountReads, holdForLimit, noteRateLimited, waitLeft } from './fedizen-rate-limit';
 import { forgetModeration } from './moderation-cache.server';
 import { z } from 'zod';
+import { missingOptionalFedizenConnectionColumn, missingOptionalOauthScopesColumn } from './fedizen-connection-schema';
 
 const b64url = (buf: ArrayBuffer | Uint8Array) => btoa(String.fromCharCode(...new Uint8Array(buf))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 const random = (n = 32) => b64url(crypto.getRandomValues(new Uint8Array(n)));
@@ -123,7 +124,7 @@ async function appFor(redirectUri: string) {
   const lookup = await db.from('fedizen_oauth_apps').select('client_id, client_secret, scopes').eq('redirect_uri', redirectUri).maybeSingle();
   // Until migration 0004 adds `scopes` (Postgres 42703, undefined column), keep the existing registration as-is:
   // connecting still works, and group joins ask to reconnect once the column exists.
-  const legacy = lookup.error?.code === '42703';
+  const legacy = missingOptionalOauthScopesColumn(lookup.error);
   const { data, error: lookupError } = legacy
     ? await db.from('fedizen_oauth_apps').select('client_id, client_secret').eq('redirect_uri', redirectUri).maybeSingle()
     : lookup;
@@ -195,7 +196,15 @@ export function parseFedizenAccount(payload: unknown): string | null {
 }
 
 async function readVerifiedFedizenPayload(token: string, fetcher: typeof fetch): Promise<unknown | null> {
+  // OAuth completion may use a newly issued, not-yet-registered bearer,
+  // so it cannot use the already-active-account REST GET path. It still
+  // spends one local and one distributed REST admission slot.
+  const slot = await fedizenInstanceBudget.reserve('priority');
+  if (!slot) return null;
   try {
+    const shared = await claimSharedFedizenBudget('rest', 'priority');
+    if (shared !== 'admitted' || fedizenInstanceBudget.isCoolingDown()) return null;
+    slot.commit();
     const response = await fetcher(`${FEDIZEN}/api/v1/accounts/verify_credentials`, {
       method: 'GET',
       headers: { authorization: `Bearer ${token}`, accept: 'application/json', 'user-agent': FEDIZEN_USER_AGENT },
@@ -204,13 +213,19 @@ async function readVerifiedFedizenPayload(token: string, fetcher: typeof fetch):
       cache: 'no-store',
     });
     if (!response.ok) {
+      if (response.status === 429) {
+        const { retryAfterMs } = await import('./fedizen-rate-limit');
+        const wait = retryAfterMs(response.headers.get('retry-after'));
+        fedizenInstanceBudget.noteLimited(wait);
+        await shareFedizenCooldown('rest', wait);
+      }
       await response.body?.cancel().catch(() => {});
       return null;
     }
     return await readBoundedFedizenJson(response, 16384);
   } catch {
     return null;
-  }
+  } finally { slot.cancel(); }
 }
 
 /** Verify the delegated grant's own account, preserving the original handle
@@ -311,15 +326,15 @@ export async function finishConnect(userId: string, code: string, state: string)
     const cacheGeneration = crypto.randomUUID();
     let { error: saveError } = await db.from('fedizen_connections')
       .upsert({ ...row, client_id: app.client_id, cache_generation: cacheGeneration });
-    if (saveError?.code === '42703') {
+    if (missingOptionalFedizenConnectionColumn(saveError)) {
       ({ error: saveError } = await db.from('fedizen_connections')
         .upsert({ ...row, cache_generation: cacheGeneration }));
     }
-    if (saveError?.code === '42703') {
+    if (missingOptionalFedizenConnectionColumn(saveError)) {
       ({ error: saveError } = await db.from('fedizen_connections')
         .upsert({ ...row, client_id: app.client_id }));
     }
-    if (saveError?.code === '42703') {
+    if (missingOptionalFedizenConnectionColumn(saveError)) {
       ({ error: saveError } = await db.from('fedizen_connections').upsert(row));
     }
     await forgetConnection(userId);

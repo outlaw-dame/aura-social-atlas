@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { requireSupabaseAuth } from '@/integrations/supabase/auth-middleware';
 import { assertFedizenSessionIntent } from './fedizen-feed';
 import { authorsToCheck, originOf, originReplies, visibleOriginReplies, withFedizenIds, type AuthorCheck, type OriginReply } from './origin-replies';
+import { OriginInflight } from './origin-inflight';
 
 /**
  * A remote post's replies as its own server has them (GET /api/v1/statuses/:id/context there, public posts only), for
@@ -10,28 +11,29 @@ import { authorsToCheck, originOf, originReplies, visibleOriginReplies, withFedi
  * (visibleOriginReplies): Fedizen never saw these replies, so its own filtering didn't either.
  *
  * The origin read is public data, through safeFetch (public https only, every hop's addresses checked, redirects
- * re-validated, 3.5 s, 512 KB), kept a minute per post so a conversation left open doesn't keep asking. The reader's
- * moderation is read with their own Fedizen grant on the server, never cached across people, and when it can't be read
+ * re-validated, 3.5 s, 512 KB). Identical simultaneous origin reads share
+ * one bounded request, but completed post bodies are NEVER retained:
+ * an external delete/audience change has no revocation notification.
+ * The reader's moderation is read with their own Fedizen grant on the server, never cached across people, and when it can't be read
  * completely no origin replies are shown. Empty when the server doesn't answer this way.
  */
-const kept = new Map<string, { at: number; replies: OriginReply[] }>();
-const KEEP_MS = 60_000;
 const LOOKUPS_AT_ONCE = 8;
+// At most 24 distinct remote contexts can be in flight in this process.
+// Over-capacity and transport failures return zero bodies, without retries.
+const originInflight = new OriginInflight<OriginReply[]>(24);
 
 async function readOrigin(host: string, id: string): Promise<OriginReply[]> {
-  const k = `${host}/${id}`;
-  const hit = kept.get(k);
-  if (hit && Date.now() - hit.at < KEEP_MS) return hit.replies;
-  const { safeFetch } = await import('./article-author.server');
-  const res = await safeFetch(`https://${host}/api/v1/statuses/${id}/context`, 'application/json').catch(() => null);
-  let replies: OriginReply[] = [];
-  try {
-    const body = res ? JSON.parse(res.text) as { descendants?: unknown } : null;
-    replies = originReplies(body?.descendants, host);
-  } catch { /* not this API */ }
-  kept.set(k, { at: Date.now(), replies });
-  if (kept.size > 500) kept.delete(kept.keys().next().value!);
-  return replies;
+  const response = await originInflight.run(`${host}/${id}`, async () => {
+    const { safeFetch } = await import('./article-author.server');
+    const res = await safeFetch(`https://${host}/api/v1/statuses/${id}/context`, 'application/json').catch(() => null);
+    try {
+      const body = res ? JSON.parse(res.text) as { descendants?: unknown } : null;
+      return originReplies(body?.descendants, host);
+    } catch { return []; /* not this API */ }
+  }).catch(() => undefined);
+  // No completed reply body survives in a process-wide cache. Each new
+  // request must consult the current remote-origin public endpoint.
+  return response ?? [];
 }
 
 export const getOriginReplies = createServerFn({ method: 'GET' }).middleware([requireSupabaseAuth])

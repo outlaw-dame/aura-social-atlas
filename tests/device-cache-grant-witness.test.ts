@@ -29,6 +29,10 @@ describe('browser feed cache is bound to the exact current OAuth grant', () => {
     const route = funcs.slice(start, end);
     expect(route).toContain('middleware([requireSupabaseAuth])');
     expect(route).toContain('deviceCacheConnection(context.userId)');
+    expect(route).toContain('expectedAtlasUserId');
+    expect(route).toContain('assertFedizenSessionIntent(data.expectedAtlasUserId, context.userId)');
+    const hook = file('src/components/social/useDeviceFeedCache.ts');
+    expect(hook).toContain('statusRef.current({ data: { expectedAtlasUserId: uid } })');
     expect(route).not.toContain('access_token');
     expect(route).not.toContain('tokenFor(');
 
@@ -52,6 +56,8 @@ describe('browser feed cache is bound to the exact current OAuth grant', () => {
     const finish = server.slice(start, end);
     expect(finish).toContain('const cacheGeneration = crypto.randomUUID()');
     expect(finish).toContain('cache_generation: cacheGeneration');
+    expect(finish).toContain('missingOptionalFedizenConnectionColumn(saveError)');
+    expect(finish).not.toContain("saveError?.code === '42703'");
     const migration = file('supabase/migrations/20261130131540_fedizen_device_cache_generation.sql');
     expect(migration).toContain('ADD COLUMN IF NOT EXISTS cache_generation uuid NOT NULL DEFAULT gen_random_uuid()');
     expect(migration).toContain('BEFORE UPDATE ON public.fedizen_connections');

@@ -41,6 +41,35 @@ describe('a conversation kept up to date while open', () => {
     ok(!partial.shown.descendants.some(p => p.tombstone));
   });
 
+  test('a removed post leaves no actor, media, URL or embedded parent body in any tombstone', () => {
+    const sensitive = {
+      ...a, author: 'hidden author', handle: '@private@host.test',
+      url: 'https://host.test/private/record', date: '2026-01-01T00:00:00Z',
+      image: 'https://host.test/hidden.jpg', avatar: 'https://host.test/avatar.jpg',
+      paragraphs: ['secret'], replyTo: { statusId: 'f', post: { ...f, paragraphs: ['private ancestor'] } },
+    };
+    const r = reconcile({ post: f, ancestors: [], descendants: [sensitive, b] },
+      { post: f, ancestors: [], descendants: [b] }, opts());
+    const gone = r.shown.descendants[0];
+    strictEqual(gone.tombstone, true);
+    strictEqual(gone.author, 'Unavailable');
+    strictEqual(gone.handle, '');
+    strictEqual(gone.url, '');
+    deepStrictEqual(gone.paragraphs, []);
+    strictEqual(gone.date, undefined);
+    strictEqual(gone.image, undefined);
+    strictEqual(gone.avatar, undefined);
+    deepStrictEqual(gone.replyTo, { statusId: 'f' });
+    deepStrictEqual(withDeleted({ post: f, ancestors: [], descendants: [sensitive] }, 'a')
+      .descendants[0].replyTo, { statusId: 'f' });
+    // Historical placeholders must also be sanitized, never copied through.
+    const oldPlaceholder = { ...sensitive, tombstone: true };
+    const rerender = reconcile({ post: f, ancestors: [], descendants: [oldPlaceholder] },
+      { post: f, ancestors: [], descendants: [] }, opts());
+    strictEqual(rerender.shown.descendants[0].url, '');
+    strictEqual(rerender.shown.descendants[0].replyTo?.post, undefined);
+  });
+
   test('a deletion seen live applies at once, and a deleted post never comes back as new', () => {
     strictEqual(withDeleted(shown, 'b').descendants[1].tombstone, true);
     const c = post('c', 'dan', 'f');
