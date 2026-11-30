@@ -7,7 +7,7 @@ import { clearDeviceFeedCache, deviceCacheEpoch, writeDeviceFeed } from '@/lib/d
 import { useAtlasAuth } from './AuthState';
 import { disconnectFedizen, getFedizenHome, getFedizenMessages, startFedizenConnect, type FedizenHome } from '@/lib/fedizen.functions';
 import { getNativeBonfireSnapshot, getNativeBonfireHomeContinuation, getNativeHomeDetails } from '@/lib/bonfire-private.functions';
-import { mergeNativeBonfirePages, nativeCardsToRead, nextNativeHomeCursor, reconcileCachedHome, withNativeDetails, reconcileNativeContinuationStatus, shouldRequestNativeBonfireHome } from '@/lib/bonfire-native-presentation';
+import { mergeNativeBonfirePages, nativeCardsToRead, nextNativeHomeCursor, reconcileCachedHome, scopedNativeDetails, withNativeDetails, reconcileNativeContinuationStatus, shouldRequestNativeBonfireHome } from '@/lib/bonfire-native-presentation';
 import { isEmbeddedPreview } from '@/lib/bonfire-auth';
 import { broadcastDeviceCacheClear } from '@/lib/device-cache-signals';
 import { useDeviceFeedReady } from './useDeviceFeedCache';
@@ -140,15 +140,29 @@ export function useFedizen() {
   // with a longer allowance, and replace them in place.
   const merged = mergeNativeBonfirePages(safeHome ?? { connected: false, accountHandle: null, posts: [], notices: [] },
     safeHome?.connected ? nativeQuery.data?.pages : undefined);
-  // Details already read stay applied while the next set is fetched, and aren't asked for again.
-  const [readDetails, setReadDetails] = useState<Record<string, import('@/lib/fedizen-feed').FedizenPost>>({});
+  // Derived detail bodies are bound to the EXACT authorization generation,
+  // not cleared only after React paints. The old implementation used an
+  // effect, allowing an old detail with the same statusRef into one render.
+  const detailScope = JSON.stringify([
+    id, device.grantGeneration, device.fenceVersion, id ? deviceCacheEpoch(id) : null,
+  ]);
+  type DetailPost = import('@/lib/fedizen-feed').FedizenPost;
+  const [detailState, setDetailState] = useState<{ scope: string; posts: Record<string, DetailPost> }>({
+    scope: detailScope, posts: {},
+  });
+  const readDetails = scopedNativeDetails(detailState, detailScope);
   const toRead = nativeCardsToRead(merged).filter(ref => !readDetails[ref]);
   const details = useQuery({
-    queryKey: ['bonfire-native-details', id, toRead.join(',')] as const,
+    queryKey: ['bonfire-native-details', id, detailScope, toRead.join(',')] as const,
     queryFn: async () => {
       if (!id) throw new Error('Atlas user is not signed in.');
       const r = await nativeDetails({ data: { expectedAtlasUserId: id, statusIds: toRead } });
-      return r.status === 'available' ? r.posts : {};
+      if (r.status !== 'available' && r.status !== 'unavailable') {
+        // A provider denial or feature withdrawal supersedes old hydrated
+        // details, even when the surrounding GraphQL page is still in memory.
+        await revokeOwnerDeviceFeeds(qc, id);
+      }
+      return { scope: detailScope, posts: r.status === 'available' ? r.posts : {} };
     },
     enabled: !!id && toRead.length > 0,
     staleTime: 5 * 60_000,
@@ -156,14 +170,13 @@ export function useFedizen() {
     refetchOnWindowFocus: false,
   });
   useEffect(() => {
-    if (details.data && Object.keys(details.data).length) setReadDetails(d => ({ ...d, ...details.data }));
-  }, [details.data]);
-  // A new consent or a cross-tab moderation fence invalidates EVERY
-  // previously hydrated native detail, even when the Fedizen handle is the
-  // same. Otherwise REST details from an old reader could reappear inside a
-  // freshly fetched GraphQL Home card with the same statusRef.
-  useEffect(() => { setReadDetails({}); },
-    [id, device.grantGeneration, device.fenceVersion]);
+    const result = details.data;
+    if (!result || result.scope !== detailScope || !Object.keys(result.posts).length) return;
+    setDetailState(previous => ({
+      scope: detailScope,
+      posts: { ...(previous.scope === detailScope ? previous.posts : {}), ...result.posts },
+    }));
+  }, [details.data, detailScope]);
   const embedded = typeof window !== 'undefined' && isEmbeddedPreview();
 
   return {
