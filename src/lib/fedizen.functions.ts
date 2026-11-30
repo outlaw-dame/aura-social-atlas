@@ -1274,7 +1274,7 @@ export const getFedizenThread = createServerFn({ method: 'GET' }).middleware([re
     const empty = { post: null, ancestors: [], descendants: [] };
     const c = await connection(context.userId);
     if ('error' in c) return { ...empty, error: c.error };
-    const { captureOwnerGrantWitness, isCurrentOwnerGrantWitness } = await import('./durable-owner-grant.server');
+    const { captureOwnerGrantWitness, mayPublishAfterDurableGrantCheck } = await import('./durable-owner-grant.server');
     const grantWitness = await captureOwnerGrantWitness(context.userId, c.token);
     if (!grantWitness) return { ...empty, error: 'unavailable' as const };
     const [{ fedizenGet, fedizenRoomIn }, epoch] = await Promise.all([
@@ -1318,7 +1318,7 @@ export const getFedizenThread = createServerFn({ method: 'GET' }).middleware([re
       // An independently fresh root post can remain visible, but stale
       // cached ancestors/replies MUST NOT accompany it.
       const [fresh] = await withArticleAuthorsAndFaces([post], 1500);
-      if (!mayPublish() || !(await isCurrentOwnerGrantWitness(grantWitness)))
+      if (!(await mayPublishAfterDurableGrantCheck(mayPublish, grantWitness)))
         return { ...empty, error: 'unavailable' as const };
       return { ...empty, post: fresh ?? post, error: 'unavailable' as const,
         ...(slow(ctx) ? { slow: true as const } : {}), ...(retryInMs ? { retryInMs } : {}) };
@@ -1330,7 +1330,7 @@ export const getFedizenThread = createServerFn({ method: 'GET' }).middleware([re
     const { CONTEXT_REPLY_LIMIT } = await import('./thread-limits');
     const capped = raw.descendants.length >= CONTEXT_REPLY_LIMIT;
     const whole = { post: all[0]!, ancestors: all.slice(1, 1 + n), descendants: all.slice(1 + n), ...(capped ? { capped: true as const } : {}) };
-    if (!mayPublish() || !(await isCurrentOwnerGrantWitness(grantWitness)))
+    if (!(await mayPublishAfterDurableGrantCheck(mayPublish, grantWitness)))
       return { ...empty, error: 'unavailable' as const };
     return whole;
   });

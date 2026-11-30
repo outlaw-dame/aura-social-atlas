@@ -86,3 +86,19 @@ export async function isCurrentOwnerGrantWitness(
     return !error && data === true;
   } catch { return false; }
 }
+
+/**
+ * Do not treat an awaited distributed grant check as the final publisher
+ * witness. A same-process social mutation may invalidate the read epoch
+ * while the SQL call is pending without rotating the OAuth generation.
+ * Check local authority both BEFORE and AFTER the async DB witness.
+ */
+export async function mayPublishAfterDurableGrantCheck(
+  localCurrent: () => boolean,
+  witness: GrantWitness | null,
+  check: (candidate: GrantWitness | null) => Promise<boolean> = isCurrentOwnerGrantWitness,
+): Promise<boolean> {
+  if (!localCurrent()) return false;
+  if (!(await check(witness))) return false;
+  return localCurrent();
+}

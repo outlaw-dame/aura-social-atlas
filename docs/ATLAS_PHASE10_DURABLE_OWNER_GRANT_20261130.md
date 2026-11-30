@@ -104,3 +104,16 @@ invalid token/generation or false response denies publication.
 CI PostgreSQL database, checking role grants, same-token new-consent
 generation, wrong owner, invalid fingerprint and disconnect. The test
 rolls back dummy rows. It is not a multi-Railway-worker acceptance test.
+
+## Reviewer P2: local read-epoch race during PostgreSQL wait
+
+A same-process block/delete/moderation write can advance the thread's local
+`accountReadEpoch` after the initial `mayPublish()` succeeds but **before**
+the awaited durable SQL witness returns. A still-current OAuth consent does
+not prove the old thread content is still eligible. Phase 10 now uses
+`mayPublishAfterDurableGrantCheck` to check the local epoch once before
+the async PostgreSQL witness and **again after it returns**. Both the
+root-only partial-context publication and complete thread branch use it.
+The deterministic deferred test changes the local epoch while a successful
+SQL check is pending; the old reply body must be withheld. This narrows
+same-process replay but does not close #325's cross-replica response race.
