@@ -44,6 +44,29 @@ export const checkDeps = {
   },
 };
 
+/**
+ * Staging-only one-use sign-in acceptance still sends real REST/GraphQL
+ * probes. Do not let these bypass the same egress budget as production
+ * transport. OIDC token exchange and revoke are separate security operations;
+ * an exhausted feed budget MUST NOT suppress revocation.
+ */
+async function probeFetch(url: string, init: RequestInit): Promise<Response | null> {
+  const pool = url === `${FEDIZEN}/api/graphql` ? 'graphql'
+    : url.startsWith(`${FEDIZEN}/api/`) ? 'rest' : null;
+  if (pool) {
+    const { claimSharedFedizenBudget } = await import('./shared-fedizen-budget.server');
+    if (await claimSharedFedizenBudget(pool, 'priority') !== 'admitted') return null;
+  }
+  const response = await checkDeps.fetch(url, init).catch(() => null);
+  if (pool && response?.status === 429) {
+    const [{ retryAfterMs }, { shareFedizenCooldown }] = await Promise.all([
+      import('./fedizen-rate-limit'), import('./shared-fedizen-budget.server'),
+    ]);
+    await shareFedizenCooldown(pool, retryAfterMs(response.headers.get('retry-after')));
+  }
+  return response;
+}
+
 const json = async (r: Response, max = 65_536): Promise<Record<string, unknown> | null> => {
   const t = await r.text().catch(() => '');
   if (!t || t.length > max) return null;
@@ -59,11 +82,11 @@ async function clientFor(redirectUri: string): Promise<{ app: App; how: Registra
   const { data } = await db.from('fedizen_oauth_apps').select('client_id, client_secret').eq('redirect_uri', redirectUri).maybeSingle();
   const kept = asApp(data as Record<string, unknown> | null);
   if (kept) return { app: kept, how: 'stored' };
-  const post = (url: string, body: unknown) => checkDeps.fetch(url, {
+  const post = (url: string, body: unknown) => probeFetch(url, {
     method: 'POST', redirect: 'manual', cache: 'no-store', signal: AbortSignal.timeout(10_000),
     headers: { 'content-type': 'application/json', accept: 'application/json', 'user-agent': FEDIZEN_USER_AGENT },
     body: JSON.stringify(body),
-  }).catch(() => null);
+  });
   let how: Registration = 'mastodon-apps';
   let r = await post(`${FEDIZEN}/api/v1/apps`, { client_name: 'Atlas sign-in check', redirect_uris: redirectUri, scopes: SINGLE_SIGNIN_SCOPE, website: new URL(redirectUri).origin });
   let app = r?.ok ? asApp(await json(r)) : null;
@@ -167,11 +190,11 @@ export async function finishSigninCheck(
 
   if (access) {
     const bearer = { authorization: `Bearer ${access}`, accept: 'application/json', 'user-agent': FEDIZEN_USER_AGENT };
-    const get = (path: string) => checkDeps.fetch(`${FEDIZEN}${path}`, { headers: bearer, redirect: 'manual', cache: 'no-store', signal: AbortSignal.timeout(10_000) }).catch(() => null);
+    const get = (path: string) => probeFetch(`${FEDIZEN}${path}`, { headers: bearer, redirect: 'manual', cache: 'no-store', signal: AbortSignal.timeout(10_000) });
     const [me, homeOk, gql] = await Promise.all([
       get('/api/v1/accounts/verify_credentials'),
       checkDeps.readHome(access).catch(() => false),
-      checkDeps.fetch(`${FEDIZEN}/api/graphql`, {
+      probeFetch(`${FEDIZEN}/api/graphql`, {
         method: 'POST', redirect: 'manual', cache: 'no-store', signal: AbortSignal.timeout(10_000),
         headers: { ...bearer, 'content-type': 'application/json' }, body: JSON.stringify({ query: 'query AtlasSigninCheck { me { accountId } }' }),
       }).catch(() => null),
