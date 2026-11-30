@@ -195,7 +195,10 @@ export function useFedizen() {
           connected: false, accountHandle: null, posts: [], notices: [],
         };
         qc.setQueryData(key, disconnected);
-        clearHomeCache(id); clearKeptFeeds(id); void clearDeviceFeedCache(id);
+        clearHomeCache(id); clearKeptFeeds(id);
+        // Never reuse the previous Fedizen identity after disconnect/reconnect.
+        qc.removeQueries({ queryKey: ['fedizen-cache-identity', id], exact: true });
+        await clearDeviceFeedCache(id);
       } catch {
         setActionError({ userId: id, message: 'Could not disconnect Fedizen. Please try again.' });
       } finally {
