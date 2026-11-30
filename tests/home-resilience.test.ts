@@ -82,7 +82,7 @@ describe('Home on provider failure or externally changed moderation', () => {
     expect(client).toContain('fullHomeRead.current = answer');
     expect(client).not.toContain('savedHome(');
     expect(client).toContain('staleTime: 30_000');
-    expect(client).toContain('refetchOnWindowFocus: true');
+    expect(client).toContain('refetchOnWindowFocus: false');
     const algorithm = readFileSync('src/lib/home-timeline.ts', 'utf8');
     expect(algorithm).not.toContain('export function savedHome');
   });
