@@ -12,7 +12,7 @@
  * Accounts are told apart by a hash of their token; no token is kept here.
  */
 
-import { fedizenInstanceBudget } from './fedizen-instance-budget';
+import { fedizenGraphqlBudget, fedizenInstanceBudget } from './fedizen-instance-budget';
 import { _resetMicrocache, forgetMicrocache } from './fedizen-microcache';
 
 const DEFAULT_WAIT_MS = 15_000;
@@ -237,6 +237,7 @@ export function forgetAccountReads(account: string): void {
 /** Test seam. */
 export function resetRateLimitState(): void {
   fedizenInstanceBudget.reset();
+  fedizenGraphqlBudget.reset();
   waitUntil.clear(); statuses.clear(); readEpochs.clear(); grantEpochs.clear(); retiredGrants.clear(); validatedGrants.clear(); requireValidatedGrant = false; recent.length = 0; sharedUntil = 0;
   _resetMicrocache();
 }

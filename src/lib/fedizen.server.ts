@@ -409,6 +409,14 @@ export async function tokenFor(userId: string) {
   value.catch(() => { if (connections.get(userId) === entry) connections.delete(userId); });
   return value;
 }
+/** The Fedizen handle linked to this access token, from the connections read lately (tokenFor); null when unknown.
+ *  For checks that an answer is this account's own (bonfire-status-batch.server.ts). Never the token itself. */
+export function linkedHandleOf(accessToken: string): string | null {
+  for (const entry of connections.values()) {
+    if (entry.until > Date.now() && entry.resolved?.access_token === accessToken) return entry.resolved.account_handle ?? null;
+  }
+  return null;
+}
 /** The connection changed (connected, reconnected, disconnected). */
 export async function forgetConnection(userId: string): Promise<void> {
   const previous = connections.get(userId);

@@ -33,15 +33,46 @@ async function replyParents(posts: FedizenPost[], token: string, budgetMs: numbe
   const wanted = [...new Set(posts.flatMap(p => (p.replyTo && !onPage.has(p.replyTo.statusId) ? [p.replyTo.statusId] : [])))].slice(0, 12);
   const found = new Map<string, FedizenPost>();
   if (wanted.length) {
-    const { fedizenGet } = await import('./fedizen.server');
-    const work = Promise.all(wanted.map(async id => {
-      const r = await fedizenGet(token, `/api/v1/statuses/${id}`).catch(() => null);
-      const parent = r?.status === 200 ? fromStatuses(r.data as never)[0] : undefined;
-      if (parent) found.set(id, parent);
-    }));
+    const work = (async () => {
+      // All of them in one GraphQL request where owner GraphQL reads are accepted (bonfire-status-batch.server.ts):
+      // one request instead of up to 12 of the 54 a minute Atlas has for everyone (fedizen-instance-budget.ts).
+      const batched = await parentsInOneRequest(token, wanted);
+      // Read one by one: everything when there was no batch, else only what it showed but couldn't carry (a poll).
+      const singly = batched ? wanted.filter(id => batched.get(id) === null) : wanted;
+      if (batched) for (const [id, post] of batched) if (post) found.set(id, post);
+      if (!singly.length) return;
+      const { fedizenGet } = await import('./fedizen.server');
+      await Promise.all(singly.map(async id => {
+        const r = await fedizenGet(token, `/api/v1/statuses/${id}`).catch(() => null);
+        const parent = r?.status === 200 ? fromStatuses(r.data as never)[0] : undefined;
+        if (parent) found.set(id, parent);
+      }));
+    })();
     await Promise.race([work, new Promise(res => setTimeout(res, budgetMs))]);
   }
   return found;
+}
+
+/** How long the one-request read stays off after it fails, so a Fedizen that refuses it doesn't cost a request per page. */
+const BATCH_REST_MS = 10 * 60_000;
+/** Test seam: what the one-request read uses. */
+export const parentBatch = {
+  offUntil: 0,
+  enabled: () => typeof process !== 'undefined' && process.env?.['ATLAS_BONFIRE_NATIVE_GRAPHQL_READS'] === 'verified',
+  read: async (token: string, ids: string[]): Promise<Map<string, FedizenPost | null> | null> => {
+    const [{ readStatusBatch }, { linkedHandleOf }] = await Promise.all([import('./bonfire-status-batch.server'), import('./fedizen.server')]);
+    return readStatusBatch(token, linkedHandleOf(token), ids);
+  },
+};
+/** The parents from one GraphQL request, or null to read them one by one (off, failed, or not this account's view). */
+async function parentsInOneRequest(token: string, ids: string[]): Promise<Map<string, FedizenPost | null> | null> {
+  if (!parentBatch.enabled() || Date.now() < parentBatch.offUntil) return null;
+  const answer = await parentBatch.read(token, ids).catch(() => null);
+  if (!answer) {
+    parentBatch.offUntil = Date.now() + BATCH_REST_MS;
+    console.warn('Fedizen status batch not used; reading posts one by one', { minutes: BATCH_REST_MS / 60_000 });
+  }
+  return answer;
 }
 
 /** Each reply with the post it answers: read from Fedizen (replyParents) or already on the page. */
