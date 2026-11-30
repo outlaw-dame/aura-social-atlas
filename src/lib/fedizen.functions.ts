@@ -860,15 +860,50 @@ export const getFedizenTagFeed = createServerFn({ method: 'GET' }).middleware([r
 
 /** Fedizen's Local timeline (its own members' public posts) as the person reads it, so each post can be acted on;
  *  older pages by the Link cursor. Signed out or not connected, Feeds shows the public GraphQL feed instead. */
+/**
+ * A conditional request is only a bandwidth optimization. Atlas ALWAYS reads
+ * the latest owner-authenticated Local page from Fedizen; only its complete
+ * normalized page can be compared to a device-submitted digest. An unchanged
+ * result has zero posts deliberately: the browser must still possess the
+ * exact original page, same owner/consent and unrevoked in-memory fence.
+ *
+ * Guarded by ATLAS_LOCAL_SYNC_MODE=verified (OFF by default). No client hint
+ * skips a provider read, moderation check, OAuth validation or rate budget.
+ */
+const localCandidate = z.object({
+  digest: z.string().regex(/^[0-9a-f]{64}$/),
+  generation: z.string().uuid(),
+});
 export const getFedizenLocal = createServerFn({ method: 'GET' }).middleware([requireSupabaseAuth])
-  .inputValidator(d => me.extend({ max: cursorInput.optional() }).parse(d))
-  .handler(async ({ data, context }): Promise<{ posts: FedizenPost[]; next?: string; error?: Problem }> => {
+  .inputValidator(d => me.extend({ max: cursorInput.optional(), cached: localCandidate.optional() }).parse(d))
+  .handler(async ({ data, context }): Promise<{ posts: FedizenPost[]; next?: string; error?: Problem; unchanged?: true }> => {
     assertFedizenSessionIntent(data.expectedAtlasUserId, context.userId);
     const c = await connection(context.userId);
     if ('error' in c) return { posts: [], error: c.error };
+    const mayCheck = !!data.cached && !data.max && process.env['ATLAS_LOCAL_SYNC_MODE'] === 'verified';
+    // Only the server-side authenticated owner controls which DB row is read.
+    // A failed DB witness disables conditional reuse but not the normal feed.
+    const { deviceCacheConnection } = await import('./fedizen.server');
+    const first = mayCheck ? await deviceCacheConnection(context.userId).catch(() => null) : null;
+    const currentKey = mayCheck ? await (await import('./fedizen-rate-limit')).accountKey(c.token) : null;
     const r = await timelinePage(c.token, '/api/v1/timelines/local?limit=20', data.max);
     if (r.status !== 200) return { posts: [], error: r.status ? problem(r.status) : 'unavailable' };
-    return { posts: r.posts, ...(r.next ? { next: r.next } : {}) };
+    const full = { posts: r.posts, ...(r.next ? { next: r.next } : {}) };
+    if (data.cached && first && currentKey === first.grantKey &&
+        first.generation === data.cached.generation && mayCheck) {
+      // A grant replaced while the upstream read was in flight invalidates
+      // the conditional even if both accounts share one public post list.
+      const last = await deviceCacheConnection(context.userId).catch(() => null);
+      const { mayReuseFreshLocal } = await import('./server-authoritative-local-sync');
+      if (await mayReuseFreshLocal({
+        page: full, claimedDigest: data.cached.digest, claimedGeneration: data.cached.generation,
+        generationBefore: first.generation, generationAfter: last?.generation ?? null,
+        grantBoundBefore: first.grantKey === currentKey,
+        grantBoundAfter: !!last && last.grantKey === currentKey,
+        fullProviderAnswer: true,
+      })) return { posts: [], unchanged: true };
+    }
+    return full;
   });
 
 /** A circle's feed: posts from the people in it (Bonfire serves circles as Mastodon lists). */
