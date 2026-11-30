@@ -263,6 +263,23 @@ describe('Native Home cursor and account-scoped pagination', () => {
 });
 
 describe('Revoked server-side native visibility invalidates cached presentation', () => {
+
+  test('unverified Atlas owner grant hides REST and native immediately, not after effect', () => {
+    const unverified: NativeBonfireSnapshot = { ...native, status: 'authorization-unverified' };
+    const selected = selectBonfireHome(rest, unverified);
+    expect(selected.source).toBe('rest');
+    expect(selected.posts).toEqual([]);
+    expect(selected.notices).toEqual([]);
+    expect(selected.profile).toBeNull();
+    const reconciled = reconcileNativeContinuationStatus(rest, 'authorization-unverified')!;
+    expect(reconciled.connected).toBe(true); // not falsely diagnosed as disconnected
+    expect(reconciled.posts).toEqual([]);
+    expect(reconciled.notices).toEqual([]);
+    expect(reconciled.nativeReadEnabled).toBe(false);
+    expect(shouldRequestNativeBonfireHome(true, reconciled)).toBe(false);
+  });
+
+
   test('operator disables native during continuation: old cached native posts disappear', () => {
     const revoked = reconcileNativeContinuationStatus(rest, 'disabled')!;
     expect(revoked.nativeReadEnabled).toBe(false);
