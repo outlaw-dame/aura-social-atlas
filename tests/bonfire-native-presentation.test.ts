@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { mergeNativeBonfirePages, nextNativeHomeCursor, reconcileNativeContinuationStatus, selectBonfireHome, shouldRequestNativeBonfireHome } from '../src/lib/bonfire-native-presentation';
+import { mergeNativeBonfirePages, nextNativeHomeCursor, reconcileNativeContinuationStatus, scopedNativeDetails, selectBonfireHome, shouldRequestNativeBonfireHome } from '../src/lib/bonfire-native-presentation';
 import type { FedizenHome } from '../src/lib/fedizen.functions';
 import type { NativeBonfireSnapshot } from '../src/lib/bonfire-private.functions';
 
@@ -289,5 +289,18 @@ describe('Revoked server-side native visibility invalidates cached presentation'
     expect(reconcileNativeContinuationStatus(rest, 'unavailable')).toBe(rest);
     expect(reconcileNativeContinuationStatus(rest, 'available')).toBe(rest);
     expect(reconcileNativeContinuationStatus(undefined, 'disabled')).toBeUndefined();
+  });
+});
+
+// These checks are synchronous: an effect-driven clear after paint is too late.
+describe('Native detail state authorization scoping', () => {
+  test('same actor/status reference from another account or renewed grant cannot reuse old bodies', () => {
+    const cached = { scope: 'owner-a:grant-1:fence-2:epoch-3',
+      posts: { s1: { id: 'secret', paragraphs: ['old body'] } } };
+    expect(scopedNativeDetails(cached, cached.scope)).toBe(cached.posts);
+    expect(scopedNativeDetails(cached, 'owner-b:grant-1:fence-2:epoch-3')).toEqual({});
+    expect(scopedNativeDetails(cached, 'owner-a:grant-2:fence-2:epoch-3')).toEqual({});
+    expect(scopedNativeDetails(cached, 'owner-a:grant-1:fence-3:epoch-3')).toEqual({});
+    expect(scopedNativeDetails(cached, 'owner-a:grant-1:fence-2:epoch-4')).toEqual({});
   });
 });
