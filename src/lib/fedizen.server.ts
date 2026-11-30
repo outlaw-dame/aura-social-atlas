@@ -5,7 +5,7 @@ import { BREAKER, mayAskFedizen, noteFedizenAnswered, noteFedizenTimeout, noteFe
 import { noteFedizenFetch as noteFetch } from './fedizen-request-stages.server';
 import { FEDIZEN_USER_AGENT, transportDetail, type FedizenTransportFailure } from './fedizen-http';
 import { FEDIZEN, FEDIZEN_API_SCOPE } from './fedizen-feed';
-import { accountKey, accountReadEpoch, isCurrentReadEpoch, isUsableAccountGrant, retireAccountGrant, validateAccountGrant, cachedStatus, forgetAccountReads, holdForLimit, keepStatus, noteRateLimited, waitLeft } from './fedizen-rate-limit';
+import { accountKey, accountReadEpoch, isCurrentReadEpoch, isUsableAccountGrant, retireAccountGrant, validateAccountGrant, activateAccountGrantAfterConnect, cachedStatus, forgetAccountReads, holdForLimit, keepStatus, noteRateLimited, waitLeft } from './fedizen-rate-limit';
 import { forgetModeration } from './moderation-cache.server';
 import { z } from 'zod';
 
@@ -283,21 +283,29 @@ export async function finishConnect(userId: string, code: string, state: string)
   const { grant } = exchange;
   const handle = await verifyFedizenReadGrant(grant.access_token);
   if (!handle) return { ok: false as const, error: 'Fedizen could not verify the connected account. Connect again.' };
-  // Even when the 15-second connection cache was evicted, a GET started
-  // earlier may still be using the old grant. Capture its identity before
-  // the upsert replaces the durable row. A failed read must not allow an
-  // untracked connection swap.
-  const previousGrant = await connectionFor(db, userId);
-  const row = { user_id: userId, access_token: grant.access_token, scope: grant.scope, account_handle: handle };
-  // Remember the issuing app so Disconnect can revoke with it (migration 0005); without the column, save as before.
-  let { error: saveError } = await db.from('fedizen_connections').upsert({ ...row, client_id: app.client_id });
-  if (saveError?.code === '42703') ({ error: saveError } = await db.from('fedizen_connections').upsert(row));
-  await forgetConnection(userId);
-  // The cache may no longer know an older grant; fence the durable previous
-  // grant as well before acknowledging the connection change.
-  if (previousGrant?.access_token) retireAccountGrant(await accountKey(previousGrant.access_token));
-  if (saveError) throw new Error('Could not save Fedizen connection.');
-  return { ok: true as const };
+  // Lock this owner's grant before any storage lookup or upsert. Previous
+  // handlers may hold an old bearer even after their 15-second cache entry
+  // expired. They must not dispatch while we replace the connection.
+  const endChange = beginConnectionChange(userId);
+  try {
+    await forgetConnection(userId);
+    const previousGrant = await connectionFor(db, userId);
+    if (previousGrant?.access_token) retireAccountGrant(await accountKey(previousGrant.access_token));
+    const row = { user_id: userId, access_token: grant.access_token, scope: grant.scope, account_handle: handle };
+    // Remember the issuing app so Disconnect can revoke with it (migration 0005); without the column, save as before.
+    let { error: saveError } = await db.from('fedizen_connections').upsert({ ...row, client_id: app.client_id });
+    if (saveError?.code === '42703') ({ error: saveError } = await db.from('fedizen_connections').upsert(row));
+    await forgetConnection(userId);
+    if (saveError) throw new Error('Could not save Fedizen connection.');
+    // A previously retired hash can be reactivated ONLY by this completed
+    // owner-consented OAuth exchange and durable DB upsert.
+    const nextKey = await accountKey(grant.access_token);
+    activateAccountGrantAfterConnect(nextKey);
+    rememberOwnerGrant(userId, nextKey);
+    return { ok: true as const };
+  } finally {
+    endChange();
+  }
 }
 
 export async function connectionFor(
@@ -321,21 +329,60 @@ const CONNECTION_MS = 15_000;
 type ConnectionValue = Awaited<ReturnType<typeof connectionFor>>;
 type ConnectionEntry = { until: number; value: Promise<ConnectionValue>; resolved?: ConnectionValue };
 const connections = new Map<string, ConnectionEntry>();
+/**
+ * Connection changes are serialized per owner in this process, not across
+ * owners. Preserve the last observed bearer hash beyond the 15-second
+ * Supabase cache TTL: a late-start handler can still hold the old token.
+ * The bounded ledger retires evicted hashes (fail closed, never raw tokens).
+ */
+const changingConnections = new Set<string>();
+const ownerGrantKeys = new Map<string, string>();
+const OWNER_GRANT_LIMIT = 5_000;
+function rememberOwnerGrant(userId: string, key: string): void {
+  const old = ownerGrantKeys.get(userId);
+  if (old && old !== key) retireAccountGrant(old);
+  ownerGrantKeys.delete(userId);
+  ownerGrantKeys.set(userId, key);
+  while (ownerGrantKeys.size > OWNER_GRANT_LIMIT) {
+    const oldest = ownerGrantKeys.keys().next().value!;
+    const retiredKey = ownerGrantKeys.get(oldest)!;
+    ownerGrantKeys.delete(oldest);
+    retireAccountGrant(retiredKey);
+  }
+}
+function beginConnectionChange(userId: string): () => void {
+  if (changingConnections.has(userId)) throw new Error('Fedizen connection change already in progress.');
+  changingConnections.add(userId);
+  // Synchronous, before the first await or an 8-second remote revocation.
+  const knownKey = ownerGrantKeys.get(userId);
+  if (knownKey) retireAccountGrant(knownKey);
+  connections.delete(userId);
+  forgetModeration(userId);
+  return () => {
+    connections.delete(userId);
+    changingConnections.delete(userId);
+  };
+}
 export async function tokenFor(userId: string) {
+  if (changingConnections.has(userId)) return null;
   const hit = connections.get(userId);
-  if (hit && hit.until > Date.now()) return hit.value;
+  if (hit && hit.until > Date.now()) {
+    const cached = await hit.value;
+    return !changingConnections.has(userId) && connections.get(userId) === hit ? cached : null;
+  }
   // A Supabase lookup may complete after disconnect/reconnect has evicted
   // this entry. Returning that late grant would let new requests use a
   // revoked connection even if the cache had already been invalidated.
   const entry: ConnectionEntry = { until: Date.now() + CONNECTION_MS, value: Promise.resolve(null) };
   const value = admin().then(db => connectionFor(db, userId)).then(async conn => {
-    if (connections.get(userId) !== entry) return null;
+    if (changingConnections.has(userId) || connections.get(userId) !== entry) return null;
     if (conn?.access_token) {
       const key = await accountKey(conn.access_token);
-      // A disconnected account must not resurrect a previously retired
-      // grant through a stale Supabase result that completed after eviction.
-      if (connections.get(userId) !== entry) return null;
-      validateAccountGrant(key);
+      // A stale DB response, even when its row still exists because deletion
+      // failed, cannot unretire a bearer without a fresh OAuth reconnect.
+      if (changingConnections.has(userId) || connections.get(userId) !== entry) return null;
+      if (!validateAccountGrant(key)) return null;
+      rememberOwnerGrant(userId, key);
     }
     entry.resolved = conn;
     return conn;
@@ -421,22 +468,35 @@ async function issuingApps(db: Awaited<ReturnType<typeof admin>>, userId: string
  * The local copy goes even if Fedizen can't be reached; the person can still revoke Atlas in Fedizen's settings.
  */
 export async function disconnect(userId: string): Promise<{ revoked: boolean }> {
-  const db = await admin();
-  // Never erase an owner's grant while losing its identity: if the current
-  // database connection read fails, an uncached in-flight GET could otherwise
-  // escape the previous token's epoch invalidation. A transient DB failure
-  // must be retried before reporting a successful disconnect.
-  const conn = await connectionFor(db, userId);
-  let revoked = false;
-  if (conn?.access_token) revoked = await revokeFedizenToken(conn.access_token, await issuingApps(db, userId));
-  await forgetConnection(userId);
-  const { error } = await db.from('fedizen_connections').delete().eq('user_id', userId);
-  await forgetConnection(userId); // and again, in case a read landed in between
-  // Some valid old reads may have outlived a TTL-evicted connection cache.
-  // The durable pre-delete grant provides the final old-owner epoch fence.
-  if (conn?.access_token) retireAccountGrant(await accountKey(conn.access_token));
-  if (error) throw new Error('Could not disconnect Fedizen account.');
-  return { revoked };
+  // Fence known owner grants synchronously, BEFORE a potentially slow
+  // Supabase read or Fedizen's best-effort /oauth/revoke. Never let a second
+  // owner mutation run concurrently in this process.
+  const endChange = beginConnectionChange(userId);
+  try {
+    await forgetConnection(userId);
+    const db = await admin();
+    // A DB failure cannot be mistaken for a confirmed disconnect.
+    const conn = await connectionFor(db, userId);
+    if (conn?.access_token) retireAccountGrant(await accountKey(conn.access_token));
+    let revoked = false;
+    if (conn?.access_token) revoked = await revokeFedizenToken(conn.access_token, await issuingApps(db, userId));
+    // Conditional delete prevents a delayed disconnect from erasing a newer
+    // grant committed by a different replica. Return rows to distinguish
+    // deletion of our exact old grant from a silent zero-row conflict.
+    if (conn?.access_token) {
+      const { data, error } = await db.from('fedizen_connections').delete()
+        .eq('user_id', userId).eq('access_token', conn.access_token).select('user_id');
+      if (error) throw new Error('Could not disconnect Fedizen account.');
+      if (data?.length !== 1) throw new Error('Fedizen connection changed during disconnect.');
+    }
+    await forgetConnection(userId);
+    if (conn?.access_token) retireAccountGrant(await accountKey(conn.access_token));
+    return { revoked };
+  } finally {
+    // Never restore an old locally retired hash on a transient DB failure.
+    // Only a newly authorized OAuth connection may activate it again.
+    endChange();
+  }
 }
 
 /** Server-side schema projection for each private endpoint Atlas reads.
