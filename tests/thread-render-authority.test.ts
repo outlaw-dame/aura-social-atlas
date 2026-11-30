@@ -68,6 +68,7 @@ describe('successful provider refresh preserves mounted conversation', () => {
   const state = {
     ownerId: 'owner', statusId: 'root', epoch: 1, readerId: 'reader',
     data: refreshed, isError: false, deleted: new Set<string>(),
+    arrivalAt: 1_800_000_000_000,
   };
 
   test('new successful data reconciles synchronously instead of unmounting', () => {
@@ -81,6 +82,8 @@ describe('successful provider refresh preserves mounted conversation', () => {
     expect(result?.data.descendants[0].paragraphs).toEqual([]);
     expect(result?.data.descendants[1].paragraphs).toEqual(['edited body']);
     expect(result?.data.descendants[2].paragraphs).toEqual(['arrived']);
+    expect(result?.arrived.get('r3')).toBe(1_800_000_000_000);
+    expect(result?.arrived.has('r2')).toBe(false);
   });
   test('failed fetch, changed viewer, or removed root still withholds content', () => {
     expect(selectThreadFrame(frame, { ...state, isError: true, data: initial })).toBeNull();
