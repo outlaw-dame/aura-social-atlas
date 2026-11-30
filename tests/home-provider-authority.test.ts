@@ -127,6 +127,8 @@ describe('provider-authoritative Home first-page reconciliation', () => {
     expect(home).toContain('void q.refetch()');
     expect(home).toContain("if (status === 'disconnected')");
     expect(home).toContain('void revokeOwnerDeviceFeeds(qc, id)');
+    expect(home).toContain('setBlockedNative({ uid: id, generation: device.grantGeneration })');
+    expect(home).toContain('safeHome?.connected && !nativeBlocked ? nativeQuery.data?.pages : undefined');
     expect(native).toContain('onAuthorityFailure(r.status)');
     expect(native).toContain('deviceCacheEpoch(id) !== requestEpoch');
     expect(desktop).toContain('f.onNativeAuthorityFailure');
