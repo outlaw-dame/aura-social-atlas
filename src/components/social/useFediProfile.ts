@@ -36,6 +36,7 @@ export const FOLLOW_PROBLEM = {
   'needs-permission': 'Reconnect Fedizen so Atlas can follow people for you.',
   expired: 'Fedizen ended Atlas’s access. Connect again to follow.',
   unavailable: 'Fedizen couldn’t do that right now. Try again.',
+  'authorization-unverified': 'Atlas couldn’t verify your current Fedizen access. Retry shortly.',
   'not-found': 'Fedizen couldn’t find this account yet.',
   unverified: 'Their server didn’t confirm this handle, so Atlas won’t follow it for you.',
   'rate-limited': 'Fedizen asked Atlas to slow down for a moment. Try again in a minute.',
