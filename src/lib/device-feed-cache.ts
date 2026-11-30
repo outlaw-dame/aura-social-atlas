@@ -21,6 +21,9 @@ const FEEDS = 'feeds', POSTS = 'posts', FENCES = 'fences';
 const FEED_MAX_BYTES: Record<DeviceFeed, number> = { home: 1_500_000, foryou: 600_000, local: 400_000 };
 const POST_MAX_BYTES = 35_000;
 const FEED_POST_LIMIT = 60;
+// Optional IndexedDB must never hold an auth action or a provider read
+// indefinitely. A browser that stalls an open/transaction is unavailable.
+export const DEVICE_DB_MAX_WAIT_MS = 4_000;
 
 type Snapshot<T> = { uid: string; feed: DeviceFeed; ownerHandle: string; grantGeneration: string; savedAt: number; data: T };
 type IndexedPost<P> = { uid: string; statusId: string; ownerHandle: string; grantGeneration: string; savedAt: number; post: P };
@@ -65,7 +68,23 @@ function openDatabase(): Promise<IDBDatabase> {
     if (typeof indexedDB === 'undefined') { reject(new Error('IndexedDB unavailable')); return; }
     let rejected = false;
     const req = indexedDB.open(DB_NAME, VERSION);
+    const fail = (error: Error) => {
+      if (rejected) return;
+      rejected = true;
+      clearTimeout(timer);
+      reject(error);
+    };
+    const timer = setTimeout(() => {
+      fail(new Error('IndexedDB open timed out'));
+      try { req.transaction?.abort(); } catch { /* browser may already have closed it */ }
+    }, DEVICE_DB_MAX_WAIT_MS);
     req.onupgradeneeded = () => {
+      // A request can finally upgrade after the caller timed out. Never
+      // mutate schema for a cache the reader has already rejected.
+      if (rejected) {
+        try { req.transaction?.abort(); } catch { /* no active transaction */ }
+        return;
+      }
       const db = req.result;
       if (!db.objectStoreNames.contains(FEEDS)) {
         const feeds = db.createObjectStore(FEEDS, { keyPath: ['uid', 'feed'] });
@@ -81,10 +100,11 @@ function openDatabase(): Promise<IDBDatabase> {
         fences.createIndex('byAge', 'clearedAt');
       }
     };
-    req.onblocked = () => { rejected = true; reject(new Error('IndexedDB upgrade blocked')); };
-    req.onerror = () => { rejected = true; reject(req.error); };
+    req.onblocked = () => fail(new Error('IndexedDB upgrade blocked'));
+    req.onerror = () => fail(req.error ?? new Error('IndexedDB open failed'));
     req.onsuccess = () => {
       if (rejected) { req.result.close(); return; }
+      clearTimeout(timer);
       // Old tabs must close their connections, otherwise a v1→v2 upgrade is blocked.
       req.result.onversionchange = () => req.result.close();
       resolve(req.result);
@@ -98,10 +118,25 @@ async function settled<T>(db: IDBDatabase, stores: string[], mode: IDBTransactio
     return await new Promise<T>((resolve, reject) => {
       const tx = db.transaction(stores, mode);
       let answer = fallback;
-      tx.oncomplete = () => resolve(answer);
-      tx.onabort = () => reject(tx.error);
-      tx.onerror = () => reject(tx.error);
-      work(tx, v => { answer = v; });
+      let finished = false;
+      const finish = (error?: Error) => {
+        if (finished) return;
+        finished = true;
+        clearTimeout(timer);
+        if (error) reject(error); else resolve(answer);
+      };
+      const timer = setTimeout(() => {
+        finish(new Error('IndexedDB transaction timed out'));
+        try { tx.abort(); } catch { /* inactive or already finished */ }
+      }, DEVICE_DB_MAX_WAIT_MS);
+      tx.oncomplete = () => finish();
+      tx.onabort = () => finish(tx.error ?? new Error('IndexedDB transaction aborted'));
+      tx.onerror = () => finish(tx.error ?? new Error('IndexedDB transaction failed'));
+      try { work(tx, v => { answer = v; }); }
+      catch (error) {
+        finish(error instanceof Error ? error : new Error('IndexedDB transaction failed'));
+        try { tx.abort(); } catch { /* inactive or already finished */ }
+      }
     });
   } finally { db.close(); }
 }
