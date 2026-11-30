@@ -4,7 +4,7 @@ import { useServerFn } from '@tanstack/react-start';
 import { getFedizenHomeLatest, getFedizenHomePage, type FedizenHome } from '@/lib/fedizen.functions';
 import type { FedizenPost } from '@/lib/fedizen-feed';
 import { CHECK_MAX, CHECK_MIN, livePageOverlaps, newerThan, nextCheckDelay } from '@/lib/home-timeline';
-import { homeHeadHasMissingEntries, refreshedHomeHead } from '@/lib/home-provider-authority';
+import { homeDenialRequiresRevocation, homeHeadHasMissingEntries, refreshedHomeHead } from '@/lib/home-provider-authority';
 import { deviceCacheEpoch, subscribeDeviceCacheEpoch } from '@/lib/device-feed-cache';
 import { revokeOwnerDeviceFeeds } from '@/lib/device-cache-policy';
 import { useReading } from '@/lib/reading-prefs';
@@ -130,11 +130,12 @@ export function useHomeTimeline(data: FedizenHome | undefined, enabled: boolean,
       // the Home that the owner is no longer allowed to access onscreen.
       // Transient 429/unavailable is not evidence of revocation.
       if ('error' in r && r.error) {
-        if ((r.error === 'expired' || r.error === 'not-connected' ||
-             r.error === 'needs-permission') &&
-            activeUser.current === id &&
-            deviceCacheEpoch(id) === startedAtEpoch &&
-            qc.getQueryData(key) === firstPageAtDispatch) {
+        // An unrelated Home data update may replace its query object while
+        // Fedizen is rejecting this SAME owner/grant. Authorization denial
+        // supersedes that update; only owner/epoch transitions discard it.
+        if (homeDenialRequiresRevocation(
+          r.error, id, activeUser.current, startedAtEpoch, deviceCacheEpoch(id),
+        )) {
           setPending({ posts: [], gap: false });
           await revokeOwnerDeviceFeeds(qc, id);
         }
@@ -164,6 +165,15 @@ export function useHomeTimeline(data: FedizenHome | undefined, enabled: boolean,
       if (cached?.connected && cached.error !== 'expired' && r.posts.length) {
         qc.setQueryData<FedizenHome & { kept?: boolean }>(key, d =>
           d === cached ? { ...d, posts: refreshedHomeHead(d.posts, r.posts) } : d);
+        // A preview held behind "N new posts" is also a retained provider
+        // representation. Refresh matching edits/visibility before reveal,
+        // without promoting new arrivals or disturbing scroll position.
+        if (waiting.posts.length) {
+          const latestIds = new Set(r.posts.map(p => p.id));
+          if (waiting.posts.some(p => latestIds.has(p.id))) {
+            setPending(w => ({ ...w, posts: refreshedHomeHead(w.posts, r.posts) }));
+          }
+        }
       }
       if (cached && (cached.kept || cached.savedAt)) {
         if (!livePageOverlaps(current, r.posts)) {
