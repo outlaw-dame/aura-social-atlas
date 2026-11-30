@@ -138,7 +138,39 @@ describe('when to offer, and with what', () => {
     const deepl = { ...prefs, cloud: 'deepl' as const };
     deepStrictEqual(engines({ ...p, visibility: 'private' }, deepl, { manual: true, device: true, cloudReady: true }), ['device']);
     deepStrictEqual(engines({ ...p, visibility: 'direct' }, deepl, { manual: true, device: false, cloudReady: true }), []);
-    deepStrictEqual(engines({ ...p, visibility: undefined }, deepl, { manual: true, device: false, cloudReady: true }), []);
+    deepStrictEqual(engines({ ...p, visibility: undefined, statusId: undefined }, deepl, { manual: true, device: false, cloudReady: true }), []);
+  });
+  test('a Fedizen post without an audience may try the service, which asks Fedizen first (useTranslation)', () => {
+    const { audienceUnknown, noEngine } = require('../src/lib/translation/plan') as typeof import('../src/lib/translation/plan');
+    const deepl = { ...prefs, cloud: 'deepl' as const };
+    const batched = { ...p, visibility: undefined };
+    ok(audienceUnknown(batched));
+    ok(!audienceUnknown(p));
+    ok(!audienceUnknown({ ...batched, statusId: undefined }));
+    deepStrictEqual(engines(batched, deepl, { manual: true, device: true, cloudReady: true }), ['device', 'deepl']);
+    deepStrictEqual(engines(batched, deepl, { manual: false, device: true, cloudReady: true }), ['device']);
+    strictEqual(noEngine(batched, deepl, { device: false, cloudReady: false }), 'no-key');
+  });
+  test('Fedizen’s answer decides, is kept a minute, joined while asked, and a failure is asked again', async () => {
+    const { audienceOf, leavesDevice, _resetAudiences, AUDIENCE_MS } = require('../src/lib/translation/audience') as typeof import('../src/lib/translation/audience');
+    _resetAudiences();
+    let asks = 0;
+    const answer = (visibility: 'public' | 'private') => async () => { asks++; return { ok: true as const, visibility }; };
+    const [a, b] = await Promise.all([audienceOf('u', '9', answer('public'), 0), audienceOf('u', '9', answer('public'), 1)]);
+    strictEqual(a, 'public'); strictEqual(b, 'public'); strictEqual(asks, 1);
+    strictEqual(await audienceOf('u', '9', answer('private'), AUDIENCE_MS - 1), 'public');
+    strictEqual(await audienceOf('u', '9', answer('private'), AUDIENCE_MS), 'private');
+    strictEqual(asks, 2);
+    // Per reader: another account is asked for itself.
+    strictEqual(await audienceOf('v', '9', answer('private'), AUDIENCE_MS), 'private');
+    strictEqual(asks, 3);
+    const failed = async () => { asks++; return { ok: false as const }; };
+    strictEqual(await audienceOf('u', '10', failed, 0), null);
+    await Promise.resolve();
+    strictEqual(await audienceOf('u', '10', answer('public'), 1), 'public');
+    strictEqual(asks, 5);
+    ok(leavesDevice('public') && leavesDevice('unlisted'));
+    ok(!leavesDevice('private') && !leavesDevice('direct') && !leavesDevice(null));
   });
   test('with nothing to translate with, the reason says what to change', () => {
     const { noEngine } = require('../src/lib/translation/plan') as typeof import('../src/lib/translation/plan');

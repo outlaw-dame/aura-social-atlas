@@ -92,7 +92,9 @@ describe('Translating link previews on their own', () => {
     const o = { manual: true, device: true, cloudReady: true };
     expect(engines(stand('public'), prefs, o)).toEqual(['device', 'deepl']);
     expect(engines(stand('direct'), prefs, o)).toEqual(['device']);
-    expect(engines(stand(undefined), prefs, o)).toEqual(['device']);
+    expect(engines({ ...stand(undefined), statusId: undefined }, prefs, o)).toEqual(['device']);
+    // A sharing post without an audience lends its status id: the service is tried after Fedizen says who may see it.
+    expect(engines({ ...stand(undefined), statusId: '7' }, prefs, o)).toEqual(['device', 'deepl']);
     expect(offer(stand('public'), 'de', prefs, ['en'])).toBe(true);
     expect(offer(stand('public'), 'en', prefs, ['en'])).toBe(false);
   });

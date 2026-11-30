@@ -145,8 +145,8 @@ export async function readStatusBatch(accessToken: string, linkedHandle: string 
       if (!node) return;
       const status = statusFromBatchNode(id, node);
       // No audience is claimed: GraphQL doesn't say who may see a post, and nothing else read here proves it now
-      // (a guest having read it earlier doesn't). A post without one never leaves the device (translation/plan.ts
-      // canLeaveDevice), so a batched post is translated on the device only.
+      // (a guest having read it earlier doesn't). A post without one is treated as private; a cloud translation asks
+      // Fedizen for its audience at that moment, as the reader (translation/plan.ts audienceUnknown).
       found.set(id, (status ? fromStatuses([status] as never)[0] : undefined) ?? null);
     });
     return found;

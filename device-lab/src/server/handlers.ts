@@ -292,6 +292,7 @@ export const fedizen: Impl<typeof Fedizen> = {
   getGifsEnabled: () => ({ enabled: false }),
   attachGifOnFedizen: () => ({ ok: false as const, error: 'unavailable' as const }),
   deleteFedizenPost: (d: { statusId: string }) => { removed.add(d.statusId); return ok({}); },
+  getFedizenPostAudience: (d: { statusId: string }) => { const p = find(d.statusId); return p ? ok({ visibility: p.visibility ?? 'public' }) : { ok: false as const, error: 'not-found' as const }; },
   getFedizenPostSource: (d: { statusId: string }) => { const p = find(d.statusId); return p ? ok({ text: p.paragraphs.join('\n\n'), cw: p.cw ?? '' }) : { ok: false as const, error: 'not-found' as const }; },
   editFedizenPost: (d: { statusId: string; text: string; cw?: string }) => {
     const p = find(d.statusId); if (!p) return { ok: false as const, error: 'not-found' as const };

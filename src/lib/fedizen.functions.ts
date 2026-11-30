@@ -1139,6 +1139,26 @@ export const getFedizenPostSource = createServerFn({ method: 'GET' }).middleware
     return { ok: true, text, cw: (src.spoiler_text ?? '').trim() };
   });
 
+/**
+ * Who may see a post, read now from Fedizen as the reader (GET /api/v1/statuses/:id). Asked only for a post that came
+ * without an audience (reply parents read in one GraphQL request: GraphQL doesn't say who may see a post) and only when
+ * the reader's next translation engine is a cloud service, so whether it may leave the device rests on Fedizen's
+ * current answer, never on an earlier or signed-out read. `asked`: the reader tapped Translate and is waiting.
+ */
+export const getFedizenPostAudience = createServerFn({ method: 'GET' }).middleware([requireSupabaseAuth])
+  .inputValidator(d => me.extend({ statusId, asked: z.boolean().optional() }).parse(d))
+  .handler(async ({ data, context }): Promise<{ ok: true; visibility: NonNullable<FedizenPost['visibility']> } | { ok: false; error: Problem | 'not-found' }> => {
+    assertFedizenSessionIntent(data.expectedAtlasUserId, context.userId);
+    const c = await connection(context.userId);
+    if ('error' in c) return { ok: false, error: c.error };
+    const { fedizenGet } = await import('./fedizen.server');
+    const r = await fedizenGet(c.token, `/api/v1/statuses/${data.statusId}`, data.asked ? { foreground: true } : {}).catch(() => null);
+    if (r?.status !== 200) return { ok: false, error: r?.status === 404 ? 'not-found' : problem(r?.status ?? 503) };
+    const v = AUDIENCE.safeParse((r.data[0] as { visibility?: unknown } | undefined)?.visibility);
+    return v.success ? { ok: true, visibility: v.data } : { ok: false, error: 'unavailable' };
+  });
+const AUDIENCE = z.enum(['public', 'unlisted', 'private', 'direct']);
+
 /** Edits the text and content warning of one of your own posts (Mastodon PUT /statuses/:id; Bonfire update_status). */
 export const editFedizenPost = createServerFn({ method: 'POST' }).middleware([requireSupabaseAuth])
   .inputValidator(d => me.extend({ statusId, text: z.string().trim().max(MAX_TEXT), cw: z.string().trim().max(MAX_CW).default('') })

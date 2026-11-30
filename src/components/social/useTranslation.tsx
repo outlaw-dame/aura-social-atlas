@@ -6,7 +6,9 @@ import type { FedizenPost, PostArticle } from '@/lib/fedizen-feed';
 import { getTranslationKeys, translateWithDeepl } from '@/lib/translation.functions';
 import { browserCode, deeplSource, deeplTarget, languageName, TARGET_LANGUAGES } from '@/lib/translation/languages';
 import { targetOf, useTranslationPrefs } from '@/lib/translation/prefs';
-import { engines, noEngine, offer, type Engine } from '@/lib/translation/plan';
+import { audienceUnknown, engines, noEngine, offer, type Engine } from '@/lib/translation/plan';
+import { getFedizenPostAudience } from '@/lib/fedizen.functions';
+import { audienceOf, leavesDevice } from '@/lib/translation/audience';
 import { detectionText, previewDetectionText, textsJob, translationJob, type Mode } from '@/lib/translation/segments';
 import { canTranslateOnDevice, detectLanguage, onDeviceStatus, translateOnDevice } from '@/lib/translation/on-device';
 import { PROVIDERS } from '@/lib/intelligence/providers';
@@ -27,7 +29,6 @@ const detected = new TranslationSessionCache<string | null>(160, 100_000);
 /** Cloud work is bounded across every card in a thread and preview; devices run one automatic job at a time. */
 const cloudQueue = new TranslationQueue(2, 12);
 const deviceQueue = new TranslationQueue(1, 12);
-
 export type PostTranslation = {
   /** Put on the post's element: language detection and automatic translation wait until it's on screen. */
   ref: (el: HTMLElement | null) => void;
@@ -49,6 +50,7 @@ const PROBLEM: Record<string, string> = {
   'too-long': 'This post is too long to translate in one go.', unsupported: 'This language pair can’t be translated.', 'no-key': 'Add a key in Settings → Intelligence to translate with it.',
   'no-ai': 'Turn on Intelligence with a key to translate with it.', 'device-off': 'Translating on this device is off. Turn it on, or choose a service, in Settings → Intelligence.',
   private: 'Only public posts are sent to a translation service, and this browser can’t translate on the device.',
+  'audience-unknown': 'Fedizen couldn’t say just now who can see this post, so it wasn’t sent to a translation service. Try again shortly.',
   'not-configured': 'This Atlas server can’t keep keys.', failed: 'The browser couldn’t translate it.', unavailable: 'Translation isn’t available right now.',
 };
 
@@ -77,7 +79,7 @@ function useTranslatable(item: Translatable) {
   const { user } = useAtlasAuth();
   const runner = useAiRunner();
   const ai = useIntelligence().data;
-  const keysFn = useServerFn(getTranslationKeys), deeplFn = useServerFn(translateWithDeepl);
+  const keysFn = useServerFn(getTranslationKeys), deeplFn = useServerFn(translateWithDeepl), audienceFn = useServerFn(getFedizenPostAudience);
   const keys = useQuery({ queryKey: ['translation-keys', user?.id], queryFn: () => keysFn(), enabled: !!user && prefs.enabled && prefs.cloud === 'deepl', staleTime: 5 * 60_000 });
   const cloudReady = prefs.cloud === 'deepl' ? !!keys.data?.deepl : prefs.cloud === 'ai' ? runner.ready : false;
   const via = (e: Engine) => (e === 'device' ? 'on this device' : e === 'deepl' ? 'with DeepL' : `with ${ai?.active ? PROVIDERS[ai.active.provider].product : 'your AI provider'}`);
@@ -190,6 +192,19 @@ function useTranslatable(item: Translatable) {
         last = 'too-long';
         break;
       }
+      // A post that came without an audience goes to the service only once Fedizen says now, to this reader, that
+      // it is public or unlisted; otherwise it stays on this device.
+      if (e !== 'device' && audienceUnknown(like)) {
+        const statusId = like.statusId;
+        const v = user && statusId
+          ? await audienceOf(user.id, statusId, () => audienceFn({ data: { expectedAtlasUserId: user.id, statusId, asked: manual || asked } }))
+          : null;
+        if (!permitted()) return;
+        if (!leavesDevice(v)) {
+          if (!list.includes('device')) last = v === null ? 'audience-unknown' : 'private';
+          continue;
+        }
+      }
       let result: { texts: string[]; detected?: string } | { error: string };
       try {
         if (e === 'device') {
@@ -239,7 +254,7 @@ function useTranslatable(item: Translatable) {
     if (last === 'needs-download' && !manual) { pendingAutomatic.current = false; setState({ download: true, waiting: 'asked' }); return; }
     pendingAutomatic.current = false;
     setState({ problem: last });
-  }, [lang, like, item, prefs, device, cloudReady, id, identity, target, source, deeplFn, user, runner, authorization]);
+  }, [lang, like, item, prefs, device, cloudReady, id, identity, target, source, deeplFn, audienceFn, user, runner, authorization]);
 
   // Automatically once it's on screen: when the reader turned that on, or asked for the whole scope.
   const askedAll = !!scope?.all;
@@ -290,9 +305,11 @@ export function usePreviewTranslation(article: PostArticle | undefined, owner?: 
     // and translated again rather than shown with an older translation.
     id: `preview:${article?.url ?? ''}\u0000${article?.title ?? ''}\u0000${article?.description ?? ''}`, detectText: previewDetectionText(article?.title, article?.description),
     // Stands in for the preview in the plan: its words, and the audience of the post that shares it.
-    like: { id: `preview:${article?.url ?? ''}`, author: '', handle: '', url: article?.url ?? '', paragraphs: strings.filter(Boolean), visibility: owner?.visibility } as FedizenPost,
+    // A sharing post that came without an audience lends its status id, so Fedizen is asked as for the post itself.
+    like: { id: `preview:${article?.url ?? ''}`, author: '', handle: '', url: article?.url ?? '', paragraphs: strings.filter(Boolean), visibility: owner?.visibility,
+      ...(!owner?.visibility && owner?.statusId ? { statusId: owner.statusId } : {}) } as FedizenPost,
     job: mode => textsJob(strings, mode),
-  }), [article?.url, article?.title, article?.description, strings, owner?.visibility]);
+  }), [article?.url, article?.title, article?.description, strings, owner?.visibility, owner?.statusId]);
   const t = useTranslatable(item);
   const shown = useMemo(() => {
     if (!article || !t.done) return article;
