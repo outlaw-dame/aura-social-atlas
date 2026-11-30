@@ -77,17 +77,16 @@ or as a fixed REST resource. The names below are proposed and must NOT be sent t
 deployed Fedizen instance until compatibility and owner-isolation tests pass.
 
 ```graphql
-query AtlasViewerHomeWindow($after: String, $ifRevision: String) {
-  me { user { character { username } } }
-  viewerHomeWindow(after: $after, ifRevision: $ifRevision) {
+query AtlasViewerHomeWindow($after: String, $ifRevision: String!, $ifWindow: String!) {
+  viewerHomeWindow(after: $after, ifRevision: $ifRevision, ifWindow: $ifWindow) {
     status              # CURRENT | STALE_REVISION | INCOMPLETE | DENIED
-    complete            # only CURRENT + complete true may authorize rendering
+    complete            # only CURRENT + complete true may certify the requested window
     feed                # HOME
+    viewerHandle        # derived from Fedizen's validated bearer, NOT arbitrary input
     revision            # opaque token, bound to owner/feed/scope
     scope               # FEED_WIDE or WINDOW_ONLY
-    validatedWindow     # opaque coverage, not client-invented id range
-    next                # opaque provider cursor for this revision
-    posts { ... }       # provider-authorized statuses/cards
+    validatedWindow     # must match the requested provider-issued window token
+    unchanged           # explicit bool; TRUE only if all presentation fields are unchanged
   }
 }
 ```
@@ -155,3 +154,29 @@ grant generation, durable-stream reconnect replay, or successful synthetic CI.
 - Mastodon streaming semantics: https://docs.joinmastodon.org/methods/streaming/
 - Bonfire native moderation scope: https://docs.bonfirenetworks.org/moderation.html
 - Repo: `docs/FEDIZEN_NATIVE_MODERATION_API.md`, `docs/ATLAS_PHASE8_HOME_PROVIDER_AUTHORITY_20261130.md`
+
+### Phase 11 inactive Atlas adapter (PR #347)
+
+`src/lib/fedizen-window-revision.ts` implements a strict **metadata-only**
+decision parser for this proposed schema. `src/lib/fedizen-window-revision.server.ts`
+would call the fixed GraphQL query through the existing rate-budgeted
+Bonfire transport **only** if both flags are explicitly `verified`:
+
+- `ATLAS_FEDIZEN_WINDOW_REVISIONS` (operator confirmed deployed contract)
+- `ATLAS_FEDIZEN_DURABLE_GRANT_WITNESS` (owner grant checks before and after)
+
+A successful response does not itself supply or display a cached post. Only
+`CURRENT`, `complete:true`, `unchanged:true`, the same canonical
+Fedizen viewer handle, exact previous `validatedWindow`, identical
+`revision` and correct `scope` yield `reuse` metadata. A newer/stale
+revision instructs `refresh`, without returning any old body.
+Partial GraphQL errors, unknown fields, mismatched owner, malformed token,
+missing feed-wide coverage, 429/503 and DB grant disagreement all deny reuse.
+
+The stored window's `atlasOwnerId` and `grantGeneration` MUST be bound to
+an authenticated Atlas session and verified durable connection; the
+internal adapter refuses cross-owner or cross-generation candidates.
+The initial implementation has **no UI/disk integration or provider
+deployment**. It cannot certify older pages until Fedizen implements the
+contract (including mutation ledger, transaction ordering and two-owner
+tests). Keep this capability entirely OFF for actual users.
