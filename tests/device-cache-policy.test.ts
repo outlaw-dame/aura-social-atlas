@@ -77,7 +77,8 @@ describe('moderation and post-mutation disk cache invalidation', () => {
       // permanently detached observer after removeQueries.
       expect(releases.length).toBeGreaterThan(0);
       releases.forEach(release => release(fresh));
-      await qc.invalidateQueries({ queryKey: key });
+      await Promise.resolve();
+      expect(qc.getQueryCache().find({ queryKey: key })).toBeDefined();
     } finally {
       releases.forEach(release => release(fresh));
       unsub();
