@@ -30,6 +30,8 @@ type IndexedPost<P> = { uid: string; statusId: string; ownerHandle: string; save
 const epochs = new Map<string, number>();
 const clearing = new Map<string, Promise<void>>();
 const epochOf = (uid: string) => epochs.get(uid) ?? 0;
+/** Capture when scheduling work that must not survive a disconnect or sign-out. */
+export const deviceCacheEpoch = (uid: string) => epochOf(uid);
 export const cacheAgeValid = (savedAt: number, now: number, ttl: number) =>
   Number.isFinite(savedAt) && Number.isFinite(now) && savedAt > 0 && now >= savedAt && now - savedAt <= ttl;
 
@@ -120,9 +122,10 @@ export async function readIndexedPost<P>(uid: string, statusId: string, ownerHan
 
 /** Stores only a valid complete page. Older writes cannot replace newer pages. */
 export async function writeDeviceFeed<T extends FeedAnswer>(uid: string, feed: DeviceFeed,
-  ownerHandle: string, data: T, savedAt = Date.now()): Promise<boolean> {
-  if (!uid || !ownerHandle || !cacheAgeValid(savedAt, Date.now(), DEVICE_FEED_MAX_AGE_MS) || !cacheableFeedSnapshot(feed, data)) return false;
-  const generation = epochOf(uid);
+  ownerHandle: string, data: T, savedAt = Date.now(), expectedEpoch = epochOf(uid)): Promise<boolean> {
+  if (!uid || !ownerHandle || expectedEpoch !== epochOf(uid) ||
+      !cacheAgeValid(savedAt, Date.now(), DEVICE_FEED_MAX_AGE_MS) || !cacheableFeedSnapshot(feed, data)) return false;
+  const generation = expectedEpoch;
   try {
     await clearing.get(uid);
     const db = await openDatabase();
