@@ -13,6 +13,11 @@ Atlas had siloed localStorage feed JSON alongside TanStack Query and separate In
 - src/components/social/AuthState.tsx and useFedizen.ts invalidate the per-user cache generation synchronously on account switch, sign-out, or explicit Fedizen disconnect; indexed records then delete per account. Pending old generation reads/writes cannot repopulate a cleared account. IndexedDB failure yields the normal authoritative read, not an artificial cache success.
 - Authenticated server status is an Atlas grant-state lookup, not a new Fedizen REST call; it is shared in TanStack Query per current Atlas account.
 
+## Complementary upstream request reduction: passive feed tabs
+Previously, the feed-tab indicator controller eagerly loaded For You (including joined-group/tag requests), the public Local timeline, article previews and every pinned Circle when opening Feeds, even when viewing Following. This could consume multiple Fedizen REST/GraphQL requests solely to compute new-post badge dots. The controller now uses disabled TanStack Query observers for Following, For You, Local, Articles and pinned Circles; the corresponding visible view owns fetching. A feed never opened may therefore have no badge until its first real load; this is a deliberate accuracy/performance tradeoff rather than inventing unread counts.
+
+The passive-observer source regression is in tests/feed-tab-budget.test.ts. Staging should compare Feeds startup network waterfalls before and after this change with 0, 4 and 12 pinned Circles. Confirm no extra For You/group walk runs while Following is selected, and switching to any Circle still fetches its content once.
+
 ## Functional and performance acceptance (not yet certified)
 1. With consenting staging accounts A/B, cold load, then reload at 10s and 70s. At 10s a healthy saved For You/Local result should not make the initial Fedizen read; at 70s it must revalidate. Test partial For You, invalid response, stale time, and 429.
 2. Browser smoke tests (Chrome, Safari/iOS and Firefox): post-ID lookup, per-account isolation and purge, storage disabled/private mode/quota, stalled upgrades, eviction, no endless hydration, no cross-tab restoration after sign-out, and no late writes.
