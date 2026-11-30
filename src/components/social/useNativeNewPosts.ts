@@ -7,6 +7,8 @@ import { CHECK_MIN, nextCheckDelay } from '@/lib/home-timeline';
 import { newPostFaces } from '@/lib/new-post-faces';
 import { useAtlasAuth } from './AuthState';
 import { useShownPosts } from './useIntelligence';
+import { deviceCacheEpoch } from '@/lib/device-feed-cache';
+import type { NativeBonfireSnapshot } from '@/lib/bonfire-private.functions';
 
 /**
  * New posts for native (GraphQL) Home, as useHomeTimeline finds them for the REST one: the newest GraphQL page is
@@ -15,9 +17,14 @@ import { useShownPosts } from './useIntelligence';
  * posted, only from posts the reader's filters would show); showing them reads Home again from the top, with full
  * cards. `refresh` re-reads native Home; `list` is the feed's list element, to scroll back to.
  */
-export function useNativeNewPosts(enabled: boolean, shown: readonly FedizenPost[], refresh: () => Promise<void>, list: RefObject<HTMLElement | null>) {
+export function useNativeNewPosts(
+  enabled: boolean, shown: readonly FedizenPost[], refresh: () => Promise<void>,
+  list: RefObject<HTMLElement | null>,
+  onAuthorityFailure: (status: NativeBonfireSnapshot['status']) => void,
+) {
   const { user } = useAtlasAuth();
   const id = user?.id;
+  const activeOwner = useRef(id); activeOwner.current = id;
   const latestFn = useServerFn(getNativeBonfireHomeLatest);
   const [pending, setPending] = useState<{ posts: FedizenPost[]; gap: boolean }>({ posts: [], gap: false });
   const visible = useShownPosts(pending.posts);
@@ -31,15 +38,21 @@ export function useNativeNewPosts(enabled: boolean, shown: readonly FedizenPost[
   const check = useCallback(async () => {
     if (!id || !enabled || running.current || typeof document === 'undefined' || document.hidden) return false;
     running.current = true; lastCheck.current = Date.now();
+    const requestEpoch = deviceCacheEpoch(id);
     try {
       const r = await latestFn({ data: { expectedAtlasUserId: id } }).catch(() => null);
-      if (!r || r.status !== 'available') return false;
+      if (activeOwner.current !== id || deviceCacheEpoch(id) !== requestEpoch) return false;
+      if (!r) return false;
+      if (r.status !== 'available') {
+        if (r.status !== 'unavailable') onAuthorityFailure(r.status);
+        return false;
+      }
       const { fresh, gap } = nativeNewPosts(r.posts, [...state.current.pending.posts, ...state.current.shown]);
       if (!fresh.length) return false;
       setPending(w => ({ posts: [...fresh, ...w.posts], gap: w.gap || gap }));
       return true;
     } finally { running.current = false; }
-  }, [id, enabled, latestFn]);
+  }, [id, enabled, latestFn, onAuthorityFailure]);
 
   useEffect(() => {
     if (!enabled || !id) return;
