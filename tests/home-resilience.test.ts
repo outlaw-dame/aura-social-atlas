@@ -1,15 +1,13 @@
 import { afterEach, describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { clearPosition, findStep, POSITION_MAX_AGE, readPosition, whereToOpen, writePosition } from '../src/lib/reading-position';
-import { appendOlder, savedHome, savedNote } from '../src/lib/home-timeline';
-import { _clearKeptHomes, forgetHome, KEEP_MS, keepHome, keptHome } from '../src/lib/home-keep.server';
+import { appendOlder, savedNote } from '../src/lib/home-timeline';
 
 const store = new Map<string, string>();
 (globalThis as { localStorage?: unknown }).localStorage ??= {
   getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => void store.set(k, v), removeItem: (k: string) => void store.delete(k),
 };
-afterEach(() => { store.clear(); _clearKeptHomes(); });
-const post = (id: string) => ({ id, author: 'A', handle: '@a', paragraphs: [id] }) as never;
+afterEach(() => { store.clear(); });
 
 describe('older page deduplication', () => {
   test('removes duplicates within the new page and against previously shown posts', () => {
@@ -62,43 +60,38 @@ describe('where the reader left Home', () => {
   });
 });
 
-describe('Home when Fedizen does not answer', () => {
-  test("Atlas's server keeps each person's last good Home for 30 minutes, never across people", () => {
-    keepHome('u1', { posts: [post('a')], notices: [], next: 'n' }, 1_000);
-    expect(keptHome('u1', 2_000)).toMatchObject({ at: 1_000, next: 'n' });
-    expect(keptHome('u2', 2_000)).toBeNull();
-    expect(keptHome('u1', 1_000 + KEEP_MS + 1)).toBeNull();
-    keepHome('u1', { posts: [], notices: [] }, 3_000);
-    expect(keptHome('u1', 3_000)).toBeNull();
-    keepHome('u1', { posts: [post('a')], notices: [] });
-    forgetHome('u1');
-    expect(keptHome('u1')).toBeNull();
+describe('Home on provider failure or externally changed moderation', () => {
+  test('server never replays an old per-user Home when the provider cannot answer', () => {
+    const server = readFileSync('src/lib/fedizen.functions.ts', 'utf8');
+    const start = server.indexOf('export const getFedizenHome = ');
+    const end = server.indexOf('export const getGroupedNotifications = ', start);
+    const route = server.slice(start, end);
+    expect(route).toContain("fedizenGet(t.access_token, '/api/v1/timelines/home?limit=20')");
+    expect(route).toContain('const error = fedizenReadError(home.status, notes.status)');
+    expect(route).toContain('posts,');
+    expect(route).toContain('error,');
+    expect(route).not.toContain('keepHome(');
+    expect(route).not.toContain('keptHome(');
+    expect(route).not.toContain('savedAt: kept.at');
+    expect(server).not.toContain("import('./home-keep.server')");
   });
-  test('the server answers with it, marked with when, only when Fedizen did not answer (not when access ended)', () => {
-    const src = readFileSync('src/lib/fedizen.functions.ts', 'utf8');
-    expect(src).toContain("if (home.status !== 200 && error === 'unavailable') {");
-    expect(src).toContain('savedAt: kept.at };');
-    expect(src).toContain('if (home.status === 200) keepHome(context.userId');
-    expect(src).toContain("(await import('./home-keep.server')).forgetHome(context.userId);");
+
+  test('client never turns an unavailable Home response back into old visible posts', () => {
+    const client = readFileSync('src/components/social/useFedizen.ts', 'utf8');
+    expect(client).toContain('const answer = await home({ data: { expectedAtlasUserId: id } })');
+    expect(client).toContain('fullHomeRead.current = answer');
+    expect(client).not.toContain('savedHome(');
+    expect(client).toContain('staleTime: 30_000');
+    expect(client).toContain('refetchOnWindowFocus: true');
+    const algorithm = readFileSync('src/lib/home-timeline.ts', 'utf8');
+    expect(algorithm).not.toContain('export function savedHome');
   });
-  test('the browser keeps the Home already shown, marked; never covers an expired connection', () => {
-    const shown = { posts: [post('a')], notices: [] } as { posts: unknown[]; notices: unknown[]; error?: string; savedAt?: number };
-    expect(savedHome({ posts: [], notices: [], error: 'unavailable' }, shown, 5_000)).toEqual({ posts: shown.posts, notices: [], savedAt: 5_000 });
-    expect(savedHome({ posts: [], notices: [], error: 'expired' }, shown, 5_000).error).toBe('expired');
-    expect(savedHome({ posts: [post('b')], notices: [] }, shown, 5_000).posts).toHaveLength(1);
-    expect(savedHome({ posts: [], notices: [], error: 'unavailable' }, undefined, 5_000).error).toBe('unavailable');
-    expect(savedHome({ posts: [], notices: [], error: 'unavailable' }, { ...shown, savedAt: 1_000 }, 5_000).savedAt).toBe(1_000);
-  });
-  test('says how old it is, and goes when Fedizen answers again', () => {
+
+  test('old saved-state UI remains a non-authoritative explanatory message only', () => {
     expect(savedNote(0, 4 * 60_000)).toBe('Fedizen isn’t answering right now. This is your timeline as of 4 minutes ago; new posts will appear when it’s back.');
-    expect(savedNote(0, 20_000)).toContain('as of just now');
     const timeline = readFileSync('src/components/social/useHomeTimeline.ts', 'utf8');
-    // A stored Home is no longer labeled fresh on any successful ping:
-    // require overlap, or replace the entire first page.
     expect(timeline).toContain('livePageOverlaps(current, r.posts)');
-    expect(timeline).toContain('savedAt: undefined, next: r.next');
-    const home = readFileSync('src/components/social/useFedizen.ts', 'utf8');
-    expect(home).toContain('q.data.error || q.data.savedAt');
-    expect(home).toContain('q.data !== fullHomeRead.current');
+    const client = readFileSync('src/components/social/useFedizen.ts', 'utf8');
+    expect(client).toContain('q.data.error || q.data.savedAt');
   });
 });

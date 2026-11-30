@@ -10,6 +10,7 @@
  *   feed under the reader (social-app PostFeed.tsx, FeedPage.tsx).
  * Atlas can't hold a stream (the Fedizen token stays on its server), so it checks like Bluesky, but more often while
  * the person is reading and less when they aren't, and shows new posts as Bonfire and Mastodon do.
+ * Provider failure never authorizes replay of a formerly displayed Home.
  */
 
 type P = { id: string; statusId?: string; date?: string };
@@ -80,17 +81,6 @@ export function writeHomeCache<T>(uid: string, data: T, now = Date.now()) {
 /** Forgets the saved Home (on disconnecting Fedizen, signing out, or switching account). */
 export function clearHomeCache(uid: string) {
   try { localStorage.removeItem(CACHE_KEY(uid)); } catch { /* nothing to clear */ }
-}
-
-/**
- * Home when Fedizen doesn't answer (stale-if-error): a read that came back unavailable with no posts keeps the Home
- * already shown (from this session or this device), marked with when it was read; anything else is taken as it is.
- * An expired connection is never covered up: the person has to reconnect.
- */
-export function savedHome<H extends { posts: unknown[]; error?: string; savedAt?: number }>(fresh: H, shown: H | undefined, shownAt: number): H {
-  if (fresh.error !== 'unavailable' || fresh.posts.length || !shown?.posts.length || shown.error === 'expired') return fresh;
-  const { error: _error, ...rest } = shown;
-  return { ...rest, savedAt: shown.savedAt ?? shownAt } as H;
 }
 
 /** What the page says over a saved Home: how old it is, in words. */

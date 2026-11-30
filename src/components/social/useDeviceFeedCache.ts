@@ -8,6 +8,7 @@ import {
 } from '@/lib/device-feed-cache';
 import { clearHomeCache } from '@/lib/home-timeline';
 import { discardKeptFeed } from '@/lib/kept-feeds';
+import { discardUnverifiedFirstPage } from '@/lib/device-cache-policy';
 
 /** Authenticated Atlas server status, never a browser-provided identity. */
 // The server function is a GET with no arguments. A local structural type keeps
@@ -17,19 +18,32 @@ type VerifiedStatus = {
   canWrite?: boolean; nativeReadEnabled?: boolean; conditionalLocalEnabled?: boolean;
 };
 
-type Done = { uid: string; epoch: number; status: VerifiedStatus | null; restored: boolean; fenceVersion: number | null };
+type CachedCandidate = {
+  data: { posts: unknown[]; next?: string; kept: true; error?: unknown };
+  savedAt: number;
+};
+type Done = {
+  uid: string; epoch: number; status: VerifiedStatus | null;
+  restored: boolean; fenceVersion: number | null;
+  /** Untrusted on-disk bytes, ONLY for the server-validated Local digest proposal. */
+  candidate: CachedCandidate | null;
+};
 /**
  * One small authenticated, server-side grant-state check before any persisted
  * private feed is hydrated. Concurrent feed mounts coalesce the status request
  * through the SAME TanStack key, even across Home, Local and For You.
  *
  * A clear invalidates the epoch synchronously, hiding prior data before the
- * effect re-reads current identity. A persisted post is never an authorization
- * decision; the server still owns actual Fedizen requests and moderation.
+ * effect re-reads current identity. IMPORTANT: verifying an OAuth grant does
+ * NOT verify that the provider's moderation or deletion state has not changed.
+ * Restored posts are never inserted into a renderable query. Local can offer
+ * its verified-grant-bound bytes as a CONDITIONAL PROPOSAL to the server, but
+ * only the server's freshly re-read page can release them for display.
  */
 export function useDeviceFeedReady(uid: string | undefined, feed: DeviceFeed): {
   ready: boolean; ownerHandle: string | null; grantGeneration: string | null;
   status: VerifiedStatus | null; restored: boolean; fenceVersion: number | null;
+  candidate: CachedCandidate | null;
 } {
   const qc = useQueryClient();
   const statusFn = useServerFn(getFedizenDeviceCacheStatus);
@@ -46,7 +60,11 @@ export function useDeviceFeedReady(uid: string | undefined, feed: DeviceFeed): {
     // replacement. The database migration uses only handle-bound records.
     if (feed === 'home') clearHomeCache(uid);
     else discardKeptFeed(uid, feed);
-    const key = [feed === 'home' ? 'fedizen-home' : feed === 'foryou' ? 'fedizen-foryou' : 'fedizen-local', uid];
+    // Even with the SAME owner and consent, a previous in-memory TanStack
+    // page is not a current moderation or deletion witness. Remove it before
+    // declaring this new reader ready, regardless of its staleTime (Home was
+    // Infinity). This also fences a first-page request from the old mount.
+    const evicted = discardUnverifiedFirstPage(qc, uid, feed);
     void qc.fetchQuery({
       queryKey: ['fedizen-device-cache-status', uid],
       queryFn: () => statusRef.current(),
@@ -71,6 +89,7 @@ export function useDeviceFeedReady(uid: string | undefined, feed: DeviceFeed): {
         await qc.cancelQueries(mine);
         qc.removeQueries(mine);
       }
+      await evicted;
       if (!active || epoch !== deviceCacheEpoch(uid)) return;
       // The last verified handle is account-scoped React Query state; no
       // unbounded process-level map can retain it after sign-out.
@@ -80,24 +99,18 @@ export function useDeviceFeedReady(uid: string | undefined, feed: DeviceFeed): {
       const fenceVersion = handle && generation ? await readDeviceCacheFence(uid) : null;
       if (!active || epoch !== deviceCacheEpoch(uid)) return;
       qc.setQueryData(['atlas-device-fence', uid], fenceVersion);
-      const snapshot = handle && generation && fenceVersion !== null
-        ? await readDeviceFeed<{ posts: unknown[]; error?: unknown }>(
+      // Only Local has an exact server-side current-page comparison. No
+      // client-side Home/For You fallback can attest to external Fedizen
+      // block, mute, delete or audience changes. Skip their IDB reads.
+      const snapshot = feed === 'local' && !!status.conditionalLocalEnabled &&
+        handle && generation && fenceVersion !== null
+        ? await readDeviceFeed<{ posts: unknown[]; next?: string; error?: unknown }>(
           uid, feed, handle, generation) : null;
       if (!active || epoch !== deviceCacheEpoch(uid)) return;
-      if (snapshot) {
-        const prior = qc.getQueryState(key);
-        if (!prior?.dataUpdatedAt || prior.dataUpdatedAt < snapshot.savedAt) {
-          // Keep the original query timestamp. Do not mark a warm Home as
-          // "Fedizen unavailable": savedAt is added only if a later live read
-          // actually fails (savedHome in useFedizen).
-          const data = feed === 'home'
-            ? { ...snapshot.data, canWrite: !!status.canWrite,
-                nativeReadEnabled: !!status.nativeReadEnabled }
-            : snapshot.data;
-          qc.setQueryData(key, data, { updatedAt: snapshot.savedAt });
-        }
-      }
-      setDone({ uid, epoch, status, restored: !!snapshot, fenceVersion });
+      // Provisional bytes are NOT rendered. An unchanged envelope from the
+      // owner-authenticated Fedizen read is required to adopt this candidate.
+      setDone({ uid, epoch, status, restored: !!snapshot, fenceVersion,
+        candidate: snapshot });
     }).catch(async () => {
       if (!active || epoch !== deviceCacheEpoch(uid)) return;
       // A failed status lookup cannot authorize ANY old in-memory snapshot.
@@ -107,7 +120,9 @@ export function useDeviceFeedReady(uid: string | undefined, feed: DeviceFeed): {
         q.queryKey[0] !== 'fedizen-device-cache-status' };
       await qc.cancelQueries(mine);
       qc.removeQueries(mine);
-      if (active && epoch === deviceCacheEpoch(uid)) setDone({ uid, epoch, status: null, restored: false, fenceVersion: null });
+      if (active && epoch === deviceCacheEpoch(uid)) setDone({
+        uid, epoch, status: null, restored: false, fenceVersion: null, candidate: null,
+      });
     });
     return () => { active = false; };
   }, [uid, feed, epoch, qc]);
@@ -121,5 +136,6 @@ export function useDeviceFeedReady(uid: string | undefined, feed: DeviceFeed): {
     status,
     restored: ready && !!done?.restored,
     fenceVersion: ready ? done?.fenceVersion ?? null : null,
+    candidate: ready ? done?.candidate ?? null : null,
   };
 }
