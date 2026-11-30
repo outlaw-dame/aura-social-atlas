@@ -63,17 +63,19 @@ export function useFedizen() {
       return;
     }
     purgedDisconnected.current = null;
-    if (!device.ownerHandle || q.data.accountHandle !== device.ownerHandle ||
+    if (!device.ownerHandle || device.fenceVersion === null ||
+      q.data.accountHandle !== device.ownerHandle ||
       q.data !== fullHomeRead.current || q.data.error || q.data.savedAt ||
       !q.data.posts.length || !q.dataUpdatedAt) return;
     const generation = deviceCacheEpoch(id);
     const response = q.data;
     const savedAt = q.dataUpdatedAt;
     const t = setTimeout(() => {
-      void writeDeviceFeed(id, 'home', device.ownerHandle!, response, savedAt, generation);
+      void writeDeviceFeed(id, 'home', device.ownerHandle!, response, savedAt, generation,
+        device.fenceVersion);
     }, 800);
     return () => clearTimeout(t);
-  }, [id, device.ready, device.ownerHandle, q.data, q.dataUpdatedAt]);
+  }, [id, device.ready, device.ownerHandle, device.fenceVersion, q.data, q.dataUpdatedAt]);
 
   // Cached Home is never allowed to override a changed connection, changed
   // native-read flag, or revoked grant. Reconciliation reads ONLY Atlas status.
