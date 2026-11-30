@@ -7,7 +7,8 @@
  * are required. CDP is bound to 127.0.0.1 in a disposable browser profile.
  */
 import { spawn } from 'node:child_process';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -25,35 +26,48 @@ const withTimeout = (work, ms, label) => new Promise((resolve, reject) => {
 
 const directory = await mkdtemp(join(tmpdir(), 'atlas-cache-chromium-'));
 const profile = join(directory, 'profile');
+// Use a real ephemeral loopback port rather than --remote-debugging-port=0:
+// some packaged Chrome builds run headless but never create DevToolsActivePort.
+const port = await new Promise((resolve, reject) => {
+  const listener = createServer();
+  listener.once('error', reject);
+  listener.listen(0, '127.0.0.1', () => {
+    const bound = listener.address();
+    if (!bound || typeof bound === 'string') return reject(new Error('Cannot reserve local CDP port'));
+    listener.close(() => resolve(bound.port));
+  });
+});
 const child = spawn(browserExe, [
   '--headless=new', '--no-sandbox', '--disable-gpu', '--disable-dev-shm-usage',
   '--disable-background-timer-throttling', '--disable-renderer-backgrounding',
   '--disable-background-networking', '--no-first-run',
-  '--remote-debugging-address=127.0.0.1', '--remote-debugging-port=0',
+  '--remote-debugging-address=127.0.0.1', '--remote-debugging-port=' + port,
   '--remote-allow-origins=*', '--user-data-dir=' + profile, 'about:blank',
 ], { stdio: ['ignore', 'ignore', 'pipe'] });
 let diagnostics = '';
 child.stderr.on('data', chunk => {
   diagnostics = (diagnostics + chunk.toString()).slice(-1800);
 });
+child.on('error', error => { diagnostics = ('spawn error: ' + error.message + '\\n' + diagnostics).slice(-1800); });
 let socket = null;
 
 try {
   const started = Date.now();
-  let port = null;
+  let pages = null;
   while (Date.now() - started < 15_000) {
-    if (child.exitCode !== null) throw new Error('Chromium exited before CDP was available');
     try {
-      const lines = (await readFile(join(profile, 'DevToolsActivePort'), 'utf8')).split('\n');
-      const parsed = Number(lines[0]);
-      if (Number.isInteger(parsed) && parsed > 0 && parsed < 65536) { port = parsed; break; }
-    } catch { /* ephemeral DevTools port has not been written yet */ }
+      const res = await withTimeout(fetch('http://127.0.0.1:' + port + '/json/list'), 1500, 'CDP readiness');
+      if (res.ok) {
+        const found = await res.json();
+        if (Array.isArray(found) && found.some(x => x.type === 'page')) {
+          pages = found;
+          break;
+        }
+      }
+    } catch { /* Chromium is still opening its debugging listener */ }
     await pause(100);
   }
-  if (!port) throw new Error('Chromium did not expose a local debugging port');
-  const pages = await withTimeout(
-    fetch('http://127.0.0.1:' + port + '/json/list').then(x => x.json()),
-    5_000, 'CDP page listing');
+  if (!pages) throw new Error('Chromium CDP did not become reachable on local port ' + port);
   const page = pages.find(x => x.type === 'page' && typeof x.webSocketDebuggerUrl === 'string');
   if (!page) throw new Error('No browser page available for synthetic cache acceptance');
 
