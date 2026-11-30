@@ -344,6 +344,22 @@ describe("Joined groups from the following list", () => {
     expect(relationshipReads).toBeGreaterThan(before);
   });
 
+  test("the list is read as background work, like the relationship checks", async () => {
+    threeGroups(); forgetJoinedGroups();
+    membershipNet.token = async () => ({ access_token: "t", scope: "read", account_handle: "@me@fedizen.net" });
+    const asked: unknown[] = [];
+    membershipNet.following = async (_u, _t, _h, opts) => { asked.push(opts); return { ids: ["g1"], complete: true }; };
+    relationships(["g1"]);
+    await joinedGroups("u");
+    expect(asked).toEqual([{ background: true }]);
+    // fedibuzz-follows.server.ts: the lookup and every page go in the background share; a background read cut short
+    // isn't kept for Voices to know, which reads the list whole.
+    const src = await Bun.file(new URL("../src/lib/fedibuzz-follows.server.ts", import.meta.url)).text();
+    expect(src).toContain("await myId(token, handle!, !!opts.background)");
+    expect(src).toContain("`&max_id=${cursor}` : ''}`, bg)");
+    expect(src).toContain("if (opts.background && !complete) return value;");
+  });
+
   test("without a handle (or a list) the walk works as before", async () => {
     threeGroups(); forgetJoinedGroups(); relationshipReads = 0;
     membershipNet.token = async () => ({ access_token: "t", scope: "read" });

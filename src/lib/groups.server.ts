@@ -283,8 +283,9 @@ async function followingOf(userId: string): Promise<{ ids: string[]; complete: b
   try {
     const t = await (membershipNet.token ?? (await fz()).tokenFor)(userId);
     if (!t?.account_handle) return null;
+    // Background work, as the relationship checks were: the posts on screen come first (fedizen-instance-budget.ts).
     const read = membershipNet.following ?? (await import('./fedibuzz-follows.server')).following;
-    return await read(userId, t.access_token, t.account_handle);
+    return await read(userId, t.access_token, t.account_handle, { background: true });
   } catch { return null; }
 }
 /** Forget cached memberships (after joining or leaving a group, and in tests). */
@@ -301,7 +302,7 @@ export async function latestInGroups(): Promise<GroupPost[] | null> {
 type Conn = { access_token: string; scope?: string | null; account_handle?: string | null } | null;
 export const membershipNet: {
   token?: (userId: string) => Promise<Conn>; send?: typeof import('./fedizen.server').fedizenSend; get?: typeof import('./fedizen.server').fedizenGet;
-  following?: (userId: string, token: string, handle: string) => Promise<{ ids: string[]; complete: boolean }>;
+  following?: (userId: string, token: string, handle: string, opts: { background?: boolean }) => Promise<{ ids: string[]; complete: boolean }>;
 } = {};
 const fz = () => import('./fedizen.server');
 

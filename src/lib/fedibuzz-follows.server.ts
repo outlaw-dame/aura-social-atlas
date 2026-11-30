@@ -24,10 +24,10 @@ const cache = new Map<string, { at: number; account: string; value: Following }>
 export function forgetRelayFollows(userId: string) { cache.delete(userId); }
 
 /** The person's Fedizen account id, from their own handle. */
-async function myId(token: string, handle: string): Promise<string | null> {
+async function myId(token: string, handle: string, background = false): Promise<string | null> {
   const acct = handle.replace(/^@/, '').split('@')[0];
   if (!acct || !/^[A-Za-z0-9_.-]{1,64}$/.test(acct)) return null;
-  const r = await fedizenGet(token, `/api/v1/accounts/lookup?acct=${encodeURIComponent(acct)}`).catch(() => null);
+  const r = await fedizenGet(token, `/api/v1/accounts/lookup?acct=${encodeURIComponent(acct)}`, background ? { background: true } : {}).catch(() => null);
   const id = r?.status === 200 ? (r.data[0] as { id?: string } | undefined)?.id : undefined;
   return id && /^[A-Za-z0-9_-]{1,64}$/.test(id) ? id : null;
 }
@@ -40,10 +40,12 @@ export function fullAcct(acct: string | null | undefined): string | null {
 }
 
 /**
- * Who the person follows, read from their following list a page at a time (cached 10 min, shared by the relay count
- * and Voices to know). `complete` is false when the list couldn't all be read; what was found is still right.
+ * Who the person follows, read from their following list a page at a time (cached 10 min, shared by the relay count,
+ * Voices to know and joined groups). `complete` is false when the list couldn't all be read; what was found is still
+ * right. `background`: work nobody is looking at (joined groups), read in the budget's background share
+ * (fedizen-instance-budget.ts); a background read cut short isn't kept, so a page someone is looking at reads it whole.
  */
-export async function following(userId: string, token: string, handle: string | null | undefined): Promise<Following> {
+export async function following(userId: string, token: string, handle: string | null | undefined, opts: { background?: boolean } = {}): Promise<Following> {
   // Atlas identity and Fedizen identity are distinct. Connecting another
   // Fedizen account to the same Atlas user must never reuse the old account's
   // follow exclusions (even within the ten-minute cache TTL).
@@ -51,14 +53,15 @@ export async function following(userId: string, token: string, handle: string | 
   if (!account) { cache.delete(userId); return { accts: [], ids: [], complete: false }; }
   const hit = cache.get(userId);
   if (hit && hit.account === account && Date.now() - hit.at < TTL) return hit.value;
-  const id = await myId(token, handle!);
+  const bg = opts.background ? { background: true } : {};
+  const id = await myId(token, handle!, !!opts.background);
   if (!id) return { accts: [], ids: [], complete: false };
   const accts: string[] = [], ids: string[] = [];
   let next: string | undefined, complete = false;
   for (let page = 0; page < PAGES; page++) {
     const cursor = next ? encodeURIComponent(next) : undefined;
     if (cursor && !PAGE_CURSOR.test(cursor)) break;
-    const r = await fedizenGet(token, `/api/v1/accounts/${id}/following?limit=80${cursor ? `&max_id=${cursor}` : ''}`).catch(() => null);
+    const r = await fedizenGet(token, `/api/v1/accounts/${id}/following?limit=80${cursor ? `&max_id=${cursor}` : ''}`, bg).catch(() => null);
     if (!r || r.status !== 200) break;
     for (const a of r.data as { acct?: string; id?: unknown }[]) {
       const f = fullAcct(a.acct); if (f) accts.push(f);
@@ -68,6 +71,7 @@ export async function following(userId: string, token: string, handle: string | 
     next = r.next;
   }
   const value = { accts, ids, complete };
+  if (opts.background && !complete) return value;
   cache.set(userId, { at: Date.now(), account, value });
   if (cache.size > 2000) cache.delete(cache.keys().next().value!);
   return value;
