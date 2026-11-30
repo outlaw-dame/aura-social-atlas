@@ -3,6 +3,7 @@ import { createContext, useContext, useEffect, useRef, useState, type ReactNode 
 import { useQueryClient } from '@tanstack/react-query';
 import { clearKeptFeeds } from '@/lib/kept-feeds';
 import { clearHomeCache } from '@/lib/home-timeline';
+import { clearDeviceFeedCache } from '@/lib/device-feed-cache';
 import { supabase } from '@/integrations/supabase/client';
 import { readOAuthError } from '@/lib/bonfire-auth';
 import { observeSession } from '@/lib/auth-session';
@@ -73,7 +74,7 @@ export function AtlasAuthProvider({ children }: { children: ReactNode }) {
     previousUser.current = userId ?? null;
     if (priorId && priorId !== userId) {
       // Home kept on this device for the prior account goes too (signing out, or switching account).
-      clearHomeCache(priorId); clearKeptFeeds(priorId);
+      clearHomeCache(priorId); clearKeptFeeds(priorId); void clearDeviceFeedCache(priorId);
       forgetAccount(queryClient, priorId);
     }
   }, [userId, queryClient]);
@@ -99,7 +100,7 @@ export function AtlasAuthProvider({ children }: { children: ReactNode }) {
 
   const signOut = async () => {
     if (session?.user.id) {
-      clearHomeCache(session.user.id); clearKeptFeeds(session.user.id); forgetAccount(queryClient, session.user.id);
+      clearHomeCache(session.user.id); clearKeptFeeds(session.user.id); forgetAccount(queryClient, session.user.id); void clearDeviceFeedCache(session.user.id);
       // The semantic index holds posts this account was shown: it goes with the account (the downloaded model stays).
       const uid = session.user.id;
       void import('@/lib/semantic/index-store').then(m => m.clearIndex(uid)).catch(() => {});
