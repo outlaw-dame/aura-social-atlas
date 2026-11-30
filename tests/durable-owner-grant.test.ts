@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'bun:test';
-import { accountKey } from '../src/lib/fedizen-rate-limit';
+import { accountKey, grantSha256 } from '../src/lib/fedizen-rate-limit';
+import { readFileSync } from 'node:fs';
 import {
   captureOwnerGrantWitness, durableOwnerGrantWitnessEnabled, isCurrentOwnerGrantWitness,
   type FreshOwnerGrant,
@@ -28,6 +29,10 @@ describe('durable owner-grant witness, multi-process simulation', () => {
     const db=async(id:string):Promise<FreshOwnerGrant>=>rows.get(id)??{connected:false,generation:null,grantKey:null};
     const open=await captureOwnerGrantWitness(ownerA,'token-x',db,true);
     expect(open?.mode).toBe('verified');
+    if (open?.mode !== 'verified') throw new Error('Missing verified witness');
+    expect(open.fullGrantSha256).toBe(await grantSha256('token-x'));
+    expect(open.fullGrantSha256).toMatch(/^[0-9a-f]{64}$/);
+    expect(open.fullGrantSha256).not.toContain('token-x');
     rows.delete(ownerA);
     const stale=await captureOwnerGrantWitness(ownerA,'token-x',db,true);
     expect(stale).toBeNull();
@@ -83,5 +88,20 @@ describe('durable owner-grant witness, multi-process simulation', () => {
     const provider=await remote;
     const publish=await isCurrentOwnerGrantWitness(old,read);
     expect(publish ? provider : {posts:[]}).toEqual({posts:[]});
+  });
+});
+
+describe('server-only constant-work postflight', () => {
+  test('only exact TRUE from one indexed SQL owner+fingerprint+generation lookup can authorize publish', () => {
+    const witness = readFileSync('src/lib/durable-owner-grant.server.ts', 'utf8');
+    const sql = readFileSync('supabase/migrations/20261130183000_fedizen_owner_grant_witness.sql', 'utf8');
+    expect(witness).toContain("rpc('atlas_fedizen_grant_matches'");
+    expect(witness).toContain('return !error && data === true');
+    expect(witness).toContain('AbortSignal.timeout(2_500)');
+    expect(sql).toContain('WHERE user_id = p_user_id');
+    expect(sql).toContain('cache_generation = p_generation');
+    expect(sql).toContain("REVOKE ALL ON FUNCTION public.atlas_fedizen_grant_matches");
+    expect(sql).toContain('SECURITY INVOKER');
+    expect(sql).not.toContain('SECURITY DEFINER');
   });
 });
