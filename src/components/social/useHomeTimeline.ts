@@ -57,7 +57,25 @@ export function useHomeTimeline(data: FedizenHome | undefined, enabled: boolean,
   // Never continue old pages until latest success proves overlapping posts.
   const savedFirstPage = !!data?.savedAt || !!(data as (FedizenHome & { kept?: boolean }) | undefined)?.kept;
   const older = useOlderPages(key, data?.posts ?? NO_POSTS, data?.next,
-    (max: string) => pageFn({ data: { expectedAtlasUserId: id!, max } }).catch(() => ({ posts: [] as FedizenPost[], error: 'unavailable' as const })),
+    async (max: string) => {
+      const ownerId = id!;
+      const issuedEpoch = deviceCacheEpoch(ownerId);
+      const page = await pageFn({ data: { expectedAtlasUserId: ownerId, max } })
+        .catch(() => ({ posts: [] as FedizenPost[], error: 'unavailable' as const }));
+      // Older cursors are independently authorized. An old grant's late
+      // response cannot enter this (or a new) owner's cache after a fence.
+      if (activeUser.current !== ownerId || deviceCacheEpoch(ownerId) !== issuedEpoch)
+        return { posts: [] as FedizenPost[], error: 'unavailable' as const };
+      // A definitive 401/403 on pagination is as authoritative as a 401/403
+      // on the newest page. Throwing inside useOlderPages alone would retain
+      // already-visible old pages and their native/IndexedDB representations.
+      if (homeDenialRequiresRevocation(
+        page.error, ownerId, activeUser.current, issuedEpoch, deviceCacheEpoch(ownerId),
+      )) {
+        await revokeOwnerDeviceFeeds(qc, ownerId);
+      }
+      return page;
+    },
     !!id && enabled && !savedFirstPage);
   const posts = useMemo(() => [...(data?.posts ?? []), ...older.posts], [data?.posts, older.posts]);
   const loadOlder = older.loadMore;
