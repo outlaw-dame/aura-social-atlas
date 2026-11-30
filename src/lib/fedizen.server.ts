@@ -1196,6 +1196,10 @@ export async function fedizenSend(token: string, method: 'POST' | 'PUT' | 'DELET
     console.error('Fedizen write unreachable', { why: transportDetail(e) });
     return { status: 503, data: null };
   }
+  // A 429 is instance-wide transport feedback, not owner payload. Record it
+  // even when this grant was retired during the in-flight write, so other
+  // owners cannot dispatch into Fedizen's Retry-After. Record exactly once.
+  if (response.status === 429) fedizenInstanceBudget.noteLimited(noteRateLimited(account, response.headers.get('retry-after')));
   forgetAccountReads(account); // and again once the write is done, in case a read landed in between
   // The upstream mutation may have committed, but its owner disconnected
   // while the response was pending. Discard the entire reply before parsing.
@@ -1206,7 +1210,6 @@ export async function fedizenSend(token: string, method: 'POST' | 'PUT' | 'DELET
   if (!response.ok) {
     await response.body?.cancel().catch(() => {});
     if (!isUsableAccountGrant(account) || !isCurrentGrantEpoch(account, grantEpoch)) return { status: 401, data: null };
-    if (response.status === 429) fedizenInstanceBudget.noteLimited(noteRateLimited(account, response.headers.get('retry-after')));
     return { status: response.status, data: null };
   }
   try {
@@ -1261,6 +1264,9 @@ export async function fedizenUpload(token: string, file: Blob, name: string, des
   } catch {
     return { status: (isUsableAccountGrant(account) && isCurrentGrantEpoch(account, grantEpoch)) ? 503 : 401 };
   }
+  // A retired upload's body remains forbidden, but its upstream 429 still
+  // requires a shared cooldown for every active Atlas owner.
+  if (response.status === 429) fedizenInstanceBudget.noteLimited(noteRateLimited(account, response.headers.get('retry-after')));
   if (!isUsableAccountGrant(account) || !isCurrentGrantEpoch(account, grantEpoch)) {
     await response.body?.cancel().catch(() => {});
     return { status: 401 };
@@ -1268,7 +1274,6 @@ export async function fedizenUpload(token: string, file: Blob, name: string, des
   if (!response.ok) {
     await response.body?.cancel().catch(() => {});
     if (!isUsableAccountGrant(account) || !isCurrentGrantEpoch(account, grantEpoch)) return { status: 401 };
-    if (response.status === 429) fedizenInstanceBudget.noteLimited(noteRateLimited(account, response.headers.get('retry-after')));
     return { status: response.status };
   }
   try {
