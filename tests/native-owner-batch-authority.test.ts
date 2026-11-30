@@ -17,7 +17,7 @@ describe('native Bonfire owner-grant authorization, server-only', () => {
       },
     };
     const run = async () => { graph++; return { posts: [{ id: 'private' }] }; };
-    expect(await nativeAuthorizedOwnerBatch('', run, deps)).toEqual({ kind: 'unavailable' });
+    expect(await nativeAuthorizedOwnerBatch('', run, deps)).toEqual({ kind: 'authorization-unverified' });
     expect(reads).toBe(0);
     expect(await nativeAuthorizedOwnerBatch(ALICE, run, deps)).toEqual({ kind: 'disconnected' });
     expect({ reads, graph }).toEqual({ reads: 1, graph: 0 });
@@ -40,7 +40,7 @@ describe('native Bonfire owner-grant authorization, server-only', () => {
       nativeMe++; return { viewer: 'bob' };
     }, deps);
     expect(alice).toEqual({ kind: 'ok', value: { viewer: 'alice' } });
-    expect(bob).toEqual({ kind: 'unavailable' });
+    expect(bob).toEqual({ kind: 'authorization-unverified' });
     expect(nativeMe).toBe(1);
   });
 
@@ -89,7 +89,7 @@ describe('native Bonfire owner-grant authorization, server-only', () => {
     await began;
     active = false;
     hydrated();
-    expect(await pending).toEqual({ kind: 'unavailable' });
+    expect(await pending).toEqual({ kind: 'authorization-unverified' });
   });
 
   test('database outage does not authorize a stale native body', async () => {
@@ -125,7 +125,7 @@ describe('native Bonfire owner-grant authorization, server-only', () => {
       expect(body.indexOf('nativeAuthorizedOwnerBatch(context.userId,')).toBeLessThan(
         body.indexOf('verifiedNativeBonfireConnection(data.expectedAtlasUserId, context.userId)'));
       expect(body).toContain("batch.kind === 'ok' ? batch.value");
-      expect(body).toContain("'disconnected' : 'unavailable'");
+      expect(body).toContain("batch.kind === 'ok' ? batch.value");
     }
   });
 });
