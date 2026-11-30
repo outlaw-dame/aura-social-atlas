@@ -22,9 +22,12 @@ import { markDeleted } from './useOwnPosts';
  */
 export const LIVE_POST_EVENT = 'atlas-live-post';
 export const LIVE_NOTICE_EVENT = 'atlas-live-notification';
+/** The live hub says an open conversation changed (detail: { statusId, gone }): read it again. */
+export const LIVE_THREAD_EVENT = 'atlas-live-thread';
 
-type LiveState = { connected: boolean; posts: boolean; unseen: number | null };
-let state: LiveState = { connected: false, posts: false, unseen: null };
+/** `hub`: the id of the person's live hub this tab reads, while it reads one (conversations ask it to watch them). */
+type LiveState = { connected: boolean; posts: boolean; unseen: number | null; hub: string | null };
+let state: LiveState = { connected: false, posts: false, unseen: null, hub: null };
 const listeners = new Set<() => void>();
 const set = (p: Partial<LiveState>) => { state = { ...state, ...p }; listeners.forEach(l => l()); };
 const OFFSET_KEY = (uid: string) => `atlas-live-offset:${uid}`;
@@ -39,6 +42,24 @@ export function hubUrl(path: string, base: string): string {
   const u = new URL(path, base);
   if (u.origin !== new URL(base).origin || !/^\/api\/live-stream\/[0-9a-f-]{36}$/.test(u.pathname)) throw new Error('Unexpected live address');
   return u.toString();
+}
+
+/**
+ * Asks the person's live hub to watch a conversation this tab has open, or to stop (live-hub.server.ts
+ * watchConversation). `sig`: what the tab read (thread-live.ts sigOfThread), so the hub starts from it. Whether it
+ * watches now; false whenever it can't, and the tab reads the conversation itself as before.
+ */
+export async function watchConversationLive(hubId: string, statusId: string, on: boolean, sig?: string): Promise<boolean> {
+  try {
+    const token = (await supabase.auth.getSession()).data.session?.access_token;
+    if (!token) return false;
+    const r = await fetch('/api/live-stream/watch', {
+      method: 'POST', cache: 'no-store', keepalive: !on,
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ hubId, statusId, on, ...(sig ? { sig } : {}) }),
+    });
+    return r.ok && on;
+  } catch { return false; }
 }
 
 export const useLiveState = () => useSyncExternalStore(l => { listeners.add(l); return () => { listeners.delete(l); }; }, () => state, () => state);
@@ -71,6 +92,7 @@ export function LiveUpdates() {
       else if (event === 'ready') { set({ connected: true, posts: d.posts === true }); wait = 2000; }
       else if (event === 'post' && d.post && typeof d.post === 'object') window.dispatchEvent(new CustomEvent<{ post: FedizenPost; edited: boolean }>(LIVE_POST_EVENT, { detail: { post: d.post as FedizenPost, edited: d.edited === true } }));
       else if (event === 'delete' && typeof d.id === 'string') markDeleted(d.id);
+      else if (event === 'thread' && typeof d.statusId === 'string') window.dispatchEvent(new CustomEvent<{ statusId: string; gone: boolean }>(LIVE_THREAD_EVENT, { detail: { statusId: d.statusId, gone: d.gone === true } }));
       else if (event === 'notification') {
         void qc.invalidateQueries({ queryKey: ['fedizen-notification-groups', user.id] });
         void qc.invalidateQueries({ queryKey: ['fedizen-follow-requests'] });
@@ -96,13 +118,13 @@ export function LiveUpdates() {
         url: hubUrl(streamUrl, window.location.href), live: 'sse', json: true, offset, signal,
         headers: { Authorization: bearer },
       });
-      set({ connected: true, ...(typeof posts === 'boolean' ? { posts } : {}) });
+      set({ connected: true, hub: id, ...(typeof posts === 'boolean' ? { posts } : {}) });
       wait = 2000;
       res.subscribeJson(batch => {
         for (const e of batch.items) if (e && typeof e.type === 'string') handleEvent(e.type, e);
         save(user.id, { hub: id, offset: batch.offset });
       });
-      await res.closed;
+      await res.closed.finally(() => set({ hub: null }));
       return 'read';
     };
     const connect = async () => {
@@ -133,13 +155,13 @@ export function LiveUpdates() {
       if (!stop && !document.hidden && !off) { timer = setTimeout(() => void connect(), wait); wait = Math.min(60_000, wait * 2); }
     };
     const visible = () => {
-      if (document.hidden) { ctrl?.abort(); clearTimeout(timer); set({ connected: false }); }
+      if (document.hidden) { ctrl?.abort(); clearTimeout(timer); set({ connected: false, hub: null }); }
       else if (!ctrl || ctrl.signal.aborted) { wait = 2000; void connect(); }
     };
     void connect();
     document.addEventListener('visibilitychange', visible);
     window.addEventListener('online', visible);
-    return () => { stop = true; ctrl?.abort(); clearTimeout(timer); document.removeEventListener('visibilitychange', visible); window.removeEventListener('online', visible); set({ connected: false, posts: false, unseen: null }); };
+    return () => { stop = true; ctrl?.abort(); clearTimeout(timer); document.removeEventListener('visibilitychange', visible); window.removeEventListener('online', visible); set({ connected: false, posts: false, unseen: null, hub: null }); };
   }, [user, qc]);
   return null;
 }
