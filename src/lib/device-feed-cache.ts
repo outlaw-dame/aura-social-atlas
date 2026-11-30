@@ -123,6 +123,24 @@ export function cacheableFeedSnapshot<T extends { posts?: unknown[]; error?: unk
 
 type FeedAnswer = { posts: unknown[]; error?: unknown; kept?: unknown };
 
+/** Version of the durable per-owner fence witnessed during authenticated
+ * hydration. A writer MUST present that same generation to commit. This is
+ * stronger than comparing timestamps: stale in-memory data can be updated
+ * after another tab clears the account and would otherwise look "new". */
+export async function readDeviceCacheFence(uid: string): Promise<number | null> {
+  if (!uid) return null;
+  const generation = epochOf(uid);
+  try {
+    await clearing.get(uid);
+    const db = await openDatabase();
+    const version = await settled<number>(db, [FENCES], 'readonly', (tx, set) => {
+      const req = tx.objectStore(FENCES).get(uid);
+      req.onsuccess = () => set((req.result as DurableFence | undefined)?.clearedAt ?? 0);
+    }, 0);
+    return generation === epochOf(uid) ? version : null;
+  } catch { return null; }
+}
+
 /** Returns a dated snapshot, so TanStack Query preserves original staleness. */
 export async function readDeviceFeed<T extends FeedAnswer>(uid: string, feed: DeviceFeed,
   ownerHandle: string, now = Date.now()): Promise<{ data: T & { kept: true }; savedAt: number } | null> {
@@ -172,8 +190,10 @@ export async function readIndexedPost<P>(uid: string, statusId: string, ownerHan
 
 /** Stores only a valid complete page. Older writes cannot replace newer pages. */
 export async function writeDeviceFeed<T extends FeedAnswer>(uid: string, feed: DeviceFeed,
-  ownerHandle: string, data: T, savedAt = Date.now(), expectedEpoch = epochOf(uid)): Promise<boolean> {
+  ownerHandle: string, data: T, savedAt = Date.now(), expectedEpoch = epochOf(uid),
+  expectedFence: number | null = null): Promise<boolean> {
   if (!uid || !ownerHandle || expectedEpoch !== epochOf(uid) ||
+      expectedFence === null || !Number.isFinite(expectedFence) || expectedFence < 0 ||
       (feed === 'home' && (data as { accountHandle?: unknown }).accountHandle !== ownerHandle) ||
       !cacheAgeValid(savedAt, Date.now(), DEVICE_FEED_MAX_AGE_MS) || !cacheableFeedSnapshot(feed, data)) return false;
   const generation = expectedEpoch;
@@ -187,7 +207,7 @@ export async function writeDeviceFeed<T extends FeedAnswer>(uid: string, feed: D
       const fence = tx.objectStore(FENCES).get(uid);
       fence.onsuccess = () => {
         const clearedAt = (fence.result as DurableFence | undefined)?.clearedAt ?? 0;
-        if (!passesDurableFence(savedAt, clearedAt) || generation !== epochOf(uid)) return;
+        if (clearedAt !== expectedFence || !passesDurableFence(savedAt, clearedAt) || generation !== epochOf(uid)) return;
         const prev = feedStore.get([uid, feed]);
         prev.onsuccess = () => {
         const existing = prev.result as Snapshot<T> | undefined;
