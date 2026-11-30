@@ -129,7 +129,7 @@ describe('bounded owner-scoped private batch publication', () => {
     expect(older).toContain('{ freshProvider: true }');
     const local = source.slice(source.indexOf('export const getFedizenLocal'),
       source.indexOf('export const getCircleFeed'));
-    expect(local).toContain("'\/api\/v1\/timelines\/local?limit=20'".replaceAll('\\/','/')); // exact fixed path
+    expect(local).toContain("'/api/v1/timelines/local?limit=20'");
     expect(local).toContain("data.max, true");
   });
 });
