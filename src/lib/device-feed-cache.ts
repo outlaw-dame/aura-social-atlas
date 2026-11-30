@@ -67,7 +67,10 @@ function openDatabase(): Promise<IDBDatabase> {
         posts.createIndex('byUser', 'uid');
         posts.createIndex('byUserAge', ['uid', 'savedAt']);
       }
-      if (!db.objectStoreNames.contains(FENCES)) db.createObjectStore(FENCES, { keyPath: 'uid' });
+      if (!db.objectStoreNames.contains(FENCES)) {
+        const fences = db.createObjectStore(FENCES, { keyPath: 'uid' });
+        fences.createIndex('byAge', 'clearedAt');
+      }
     };
     req.onblocked = () => { rejected = true; reject(new Error('IndexedDB upgrade blocked')); };
     req.onerror = () => { rejected = true; reject(req.error); };
@@ -113,7 +116,7 @@ export function cacheableFeedSnapshot<T extends { posts?: unknown[]; error?: unk
       !Array.isArray(home.notices) || home.savedAt !== undefined) return false;
   }
   const missing = (data as { missing?: unknown }).missing;
-  if (Array.isArray(missing) && missing.length > 0) return false;
+  if (feed === 'foryou' && (!Array.isArray(missing) || missing.length > 0)) return false;
   try { return new TextEncoder().encode(JSON.stringify(data)).byteLength <= FEED_MAX_BYTES[feed]; }
   catch { return false; }
 }
@@ -229,6 +232,8 @@ export async function writeDeviceFeed<T extends FeedAnswer>(uid: string, feed: D
 export function clearDeviceFeedCache(uid: string): Promise<void> {
   if (!uid) return Promise.resolve();
   epochs.set(uid, epochOf(uid) + 1);
+  // Persisted fences still protect a writer if its idle owner's RAM entry is evicted.
+  while (epochs.size > 1_000) epochs.delete(epochs.keys().next().value!);
   for (const listener of epochListeners.get(uid) ?? []) listener();
   const old = clearing.get(uid);
   const p = (async () => {
@@ -241,6 +246,16 @@ export function clearDeviceFeedCache(uid: string): Promise<void> {
         existing.onsuccess = () => {
           const previousAt = (existing.result as DurableFence | undefined)?.clearedAt ?? 0;
           fenceStore.put({ uid, clearedAt: Math.max(previousAt + 1, Date.now()) } satisfies DurableFence);
+        };
+        // After the longest usable saved page has expired, old writers fail the
+        // normal six-hour age check even without their old tombstone. Bound the
+        // fence ledger without a global unbounded sweep.
+        const expired = fenceStore.index('byAge').openCursor(
+          IDBKeyRange.upperBound(Date.now() - DEVICE_FEED_MAX_AGE_MS - 60 * 60_000));
+        let trimmed = 0;
+        expired.onsuccess = () => {
+          const cursor = expired.result;
+          if (cursor && trimmed < 32) { trimmed++; cursor.delete(); cursor.continue(); }
         };
         for (const store of [FEEDS, POSTS]) {
           const req = tx.objectStore(store).index('byUser').openCursor(IDBKeyRange.only(uid));
