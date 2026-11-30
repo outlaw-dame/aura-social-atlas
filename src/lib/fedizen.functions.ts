@@ -55,7 +55,12 @@ export const getFedizenStatus = createServerFn({ method: 'GET' }).middleware([re
  * This does NOT attest to current Fedizen block/mute/delete/visibility state.
  */
 export const getFedizenDeviceCacheStatus = createServerFn({ method: 'GET' })
-  .middleware([requireSupabaseAuth]).handler(async ({ context }) => {
+  .middleware([requireSupabaseAuth])
+  .inputValidator(d => z.object({ expectedAtlasUserId: z.string().uuid() }).strict().parse(d))
+  .handler(async ({ data, context }) => {
+    // A delayed hydrate from the preceding Atlas account must never be
+    // mistaken for the newly authenticated session's provider grant.
+    assertFedizenSessionIntent(data.expectedAtlasUserId, context.userId);
     const { deviceCacheConnection } = await import('./fedizen.server');
     const c = await deviceCacheConnection(context.userId);
     return {
