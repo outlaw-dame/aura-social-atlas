@@ -3,7 +3,7 @@ import { DEVICE_FEED_FRESH_MS, deviceCacheEpoch, readDeviceFeed, writeDeviceFeed
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { useQueries, useQuery, useQueryClient, type InfiniteData } from '@tanstack/react-query';
 import { useServerFn } from '@tanstack/react-start';
-import { getCircleFeed, getFedizenHome, getFedizenLocal, getFedizenStatus, getFedizenTagFeed, getFollowedTags, getForYou, type ForYouCursors } from '@/lib/fedizen.functions';
+import { getCircleFeed, getFedizenLocal, getFedizenStatus, getFedizenTagFeed, getFollowedTags, getForYou, type FedizenHome, type ForYouCursors } from '@/lib/fedizen.functions';
 import { useOlderPages } from './useOlderPages';
 import type { NativeBonfireSnapshot } from '@/lib/bonfire-private.functions';
 import { mergeNativeBonfirePages, selectBonfireHome } from '@/lib/bonfire-native-presentation';
@@ -185,25 +185,23 @@ export type FeedTab = { id: FeedKind; label: string; hint?: string; circle?: boo
 export function useFeedTabs(active: FeedKind | null, { nativeFollowing = false }: { nativeFollowing?: boolean } = {}): FeedTab[] {
   const { user } = useAtlasAuth();
   const uid = user?.id;
-  const home = useServerFn(getFedizenHome), circle = useServerFn(getCircleFeed);
+  const circle = useServerFn(getCircleFeed);
   const pinned = usePinnedCircles(uid);
   const seen = useFeedsSeen(uid);
-  const following = useQuery({
-    queryKey: ['fedizen-home', uid],
-    queryFn: () => { if (!uid) throw new Error('Atlas user is not signed in.'); return home({ data: { expectedAtlasUserId: uid } }); },
-    enabled: !!uid && active === 'following', staleTime: 60_000,
-  });
+  // This controller only observes each feed's existing query; the selected view owns network reads.
+  // In particular, do not independently refetch Home with a 60s staleTime: its view has its own live checks.
+  const following = useQuery<FedizenHome>({ queryKey: ['fedizen-home', uid], enabled: false });
   const native = useQuery<InfiniteData<NativeBonfireSnapshot>>({ queryKey: ['bonfire-native-home', uid], enabled: false });
   const followingPosts = following.data
     ? (nativeFollowing ? selectBonfireHome(following.data, mergeNativeBonfirePages(following.data, native.data?.pages)).posts : following.data.posts)
     : undefined;
-  const forYou = useForYou(!!uid && active === 'foryou');
-  const articles = useQuery({ queryKey: ['bonfire-articles'], queryFn: () => getRecentArticles(), enabled: active === 'articles', staleTime: 5 * 60_000 });
+  const forYou = useQuery<{ posts: FedizenPost[] }>({ queryKey: ['fedizen-foryou', uid], enabled: false });
+  const articles = useQuery({ queryKey: ['bonfire-articles'], queryFn: () => getRecentArticles(), enabled: false, staleTime: 5 * 60_000 });
   // The Articles tab shows its own paged query (useArticles): once it has loaded, the dot follows what that tab shows,
   // so a newer preview never marks unseen articles as seen. This only observes the query the view starts.
   const articlesFeed = useQuery<InfiniteData<RecentArticlesResult>>({ queryKey: ['bonfire-articles', 'feed'], enabled: false });
   const shownArticles = articlesFeed.data?.pages[0] && !articlesFeed.data.pages[0].error ? articlesFeed.data.pages[0].articles : articles.data?.articles;
-  const local = useQuery({ queryKey: ['fedizen-public'], queryFn: () => getFedizenPublic(), enabled: active === 'local', staleTime: 60_000 });
+  const local = useQuery({ queryKey: ['fedizen-public'], queryFn: () => getFedizenPublic(), enabled: false, staleTime: 60_000 });
   // Connected, Local shows Fedizen's local timeline read through the person's account (useLocalFeed): its dot follows
   // that. This only observes the query the view starts.
   const localMine = useQuery<{ posts: FedizenPost[]; error?: unknown }>({ queryKey: ['fedizen-local', uid], enabled: false });
@@ -211,7 +209,7 @@ export function useFeedTabs(active: FeedKind | null, { nativeFollowing = false }
   const circles = useQueries({ queries: pinned.map(c => ({
     queryKey: ['fedizen-circle-feed', uid, c.id],
     queryFn: () => { if (!uid) throw new Error('Nothing to read.'); return circle({ data: { expectedAtlasUserId: uid, id: c.id } }); },
-    enabled: !!uid && active === circleFeed(c.id), staleTime: 60_000,
+    enabled: false, staleTime: 60_000,
   })) });
   const newest: Record<string, string | undefined> = {
     following: newestOf(followingPosts), foryou: newestOf(forYou.data?.posts),
