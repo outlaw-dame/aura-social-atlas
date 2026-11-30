@@ -426,6 +426,10 @@ export type Database = {
       [_ in never]: never
     }
     Functions: {
+      atlas_fedizen_grant_matches: {
+        Args: { p_user_id: string; p_grant_sha256: string; p_generation: string }
+        Returns: boolean
+      }
       atlas_disconnect_fedizen_grant: {
         Args: { p_user_id: string; p_grant_sha256: string }
         Returns: boolean
