@@ -134,18 +134,30 @@ describe("strict block and mute reads wait out a short limit; other reads don't"
   });
 });
 
-describe("posts read moments ago are reused, but never hide the reader's own change", () => {
-  test("a second read of the same post within 30 s doesn't call Fedizen", async () => {
+describe("individual status bodies are provider-authoritative, not a retained cache", () => {
+  test("a second status read asks Fedizen again; externally removed posts cannot be replayed", async () => {
     let calls = 0;
     globalThis.fetch = mock(async () => {
       calls += 1;
-      return new Response(JSON.stringify(status("01POST")));
+      return calls === 1
+        ? new Response(JSON.stringify(status("01POST")))
+        : new Response(JSON.stringify({ error: "gone" }), { status: 404 });
     }) as typeof fetch;
     expect((await fedizenGet("token-a", "/api/v1/statuses/01POST")).status).toBe(200);
-    const again = await fedizenGet("token-a", "/api/v1/statuses/01POST");
-    expect(again.status).toBe(200);
-    expect((again.data[0] as { id: string }).id).toBe("01POST");
-    expect(calls).toBe(1);
+    const removed = await fedizenGet("token-a", "/api/v1/statuses/01POST");
+    expect(removed.status).toBe(404);
+    expect(removed.data).toEqual([]);
+    expect(calls).toBe(2);
+  });
+
+  test("freshProvider is not bypassed by the old single-status cache", async () => {
+    let calls = 0;
+    globalThis.fetch = mock(async () => new Response(JSON.stringify(status("01POST", ++calls > 1)))) as typeof fetch;
+    const before = await fedizenGet("token-a", "/api/v1/statuses/01POST");
+    const after = await fedizenGet("token-a", "/api/v1/statuses/01POST", { freshProvider: true });
+    expect((before.data[0] as { favourited: boolean }).favourited).toBe(false);
+    expect((after.data[0] as { favourited: boolean }).favourited).toBe(true);
+    expect(calls).toBe(2);
   });
 
   test("each account has its own copy", async () => {
