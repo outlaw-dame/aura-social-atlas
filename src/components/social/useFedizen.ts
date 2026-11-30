@@ -2,7 +2,7 @@ import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-quer
 import { useServerFn } from '@tanstack/react-start';
 import { useEffect, useRef, useState } from 'react';
 import { clearKeptFeeds } from '@/lib/kept-feeds';
-import { clearHomeCache, savedHome } from '@/lib/home-timeline';
+import { clearHomeCache } from '@/lib/home-timeline';
 import { clearDeviceFeedCache, deviceCacheEpoch, writeDeviceFeed } from '@/lib/device-feed-cache';
 import { useAtlasAuth } from './AuthState';
 import { disconnectFedizen, getFedizenHome, getFedizenMessages, startFedizenConnect, type FedizenHome } from '@/lib/fedizen.functions';
@@ -39,14 +39,18 @@ export function useFedizen() {
     queryKey: key,
     queryFn: async () => {
       if (!id) throw new Error('Atlas user is not signed in.');
-      const r = await home({ data: { expectedAtlasUserId: id } });
-      const answer = savedHome(r, qc.getQueryData<FedizenHome>(key), qc.getQueryState(key)?.dataUpdatedAt ?? 0);
+      const answer = await home({ data: { expectedAtlasUserId: id } });
+      // A failed upstream read is NOT authorization for an older device or
+      // process snapshot: return the current error with an empty feed.
       fullHomeRead.current = answer;
       return answer;
     },
     enabled: !!id && device.ready,
-    staleTime: Infinity,
-    refetchOnWindowFocus: false,
+    // Home cannot be eternally fresh: remote Fedizen moderation/deletion can
+    // change without Atlas making a mutation. This is a bounded best-effort
+    // recheck, NOT a substitute for provider-issued policy revisions.
+    staleTime: 30_000,
+    refetchOnWindowFocus: true,
   });
   // Store only a complete, current, owner-matching server answer, not the
   // restored copy or the server's fallback during upstream failure.
@@ -78,8 +82,9 @@ export function useFedizen() {
   }, [id, device.ready, device.ownerHandle, device.grantGeneration,
     device.fenceVersion, q.data, q.dataUpdatedAt]);
 
-  // Cached Home is never allowed to override a changed connection, changed
-  // native-read flag, or revoked grant. Reconciliation reads ONLY Atlas status.
+  // A same-grant owner status check does not authorize disk content. The
+  // device hook clears prior renderable Home data on mount and never inserts
+  // a restored page. Reconciliation may only patch an already fetched result.
   useEffect(() => {
     if (!id || !device.ready || !device.status) return;
     const { refetch, patch } = reconcileCachedHome(qc.getQueryData<FedizenHome>(key), device.status);
