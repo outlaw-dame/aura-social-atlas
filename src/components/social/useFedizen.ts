@@ -1,12 +1,12 @@
 import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useServerFn } from '@tanstack/react-start';
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { clearKeptFeeds } from '@/lib/kept-feeds';
 import { clearHomeCache } from '@/lib/home-timeline';
 import { clearDeviceFeedCache, deviceCacheEpoch, writeDeviceFeed } from '@/lib/device-feed-cache';
 import { useAtlasAuth } from './AuthState';
 import { disconnectFedizen, getFedizenHome, getFedizenMessages, startFedizenConnect, type FedizenHome } from '@/lib/fedizen.functions';
-import { getNativeBonfireSnapshot, getNativeBonfireHomeContinuation, getNativeHomeDetails } from '@/lib/bonfire-private.functions';
+import { getNativeBonfireSnapshot, getNativeBonfireHomeContinuation, getNativeHomeDetails, type NativeBonfireSnapshot } from '@/lib/bonfire-private.functions';
 import { mergeNativeBonfirePages, nativeCardsToRead, nextNativeHomeCursor, reconcileCachedHome, scopedNativeDetails, withNativeDetails, reconcileNativeContinuationStatus, shouldRequestNativeBonfireHome } from '@/lib/bonfire-native-presentation';
 import { isEmbeddedPreview } from '@/lib/bonfire-auth';
 import { broadcastDeviceCacheClear } from '@/lib/device-cache-signals';
@@ -185,6 +185,52 @@ export function useFedizen() {
       posts: { ...(previous.scope === detailScope ? previous.posts : {}), ...result.posts },
     }));
   }, [details.data, detailScope]);
+  // Native Home's periodic preview is NOT a grant/REST authorization lease.
+  // The REST Home check remains active on return to a native Home tab, but
+  // never automatically refetches the visible first page on ordinary focus.
+  const lastNativeAuthorityCheck = useRef(0);
+  useEffect(() => {
+    if (!id || !device.ready || !safeHome?.connected ||
+      !shouldRequestNativeBonfireHome(true, safeHome)) return;
+    let active = true;
+    const checkOnReturn = () => {
+      if (!active || document.hidden) return;
+      const now = Date.now();
+      if (now - lastNativeAuthorityCheck.current < 30_000) return;
+      lastNativeAuthorityCheck.current = now;
+      // This REST read is owner-bound and provider-fresh. A definitive
+      // 401/403 enters the existing Home denial path. Avoid an additional
+      // steady timer: the native preview uses its existing cadence.
+      void q.refetch();
+    };
+    document.addEventListener('visibilitychange', checkOnReturn);
+    window.addEventListener('online', checkOnReturn);
+    window.addEventListener('focus', checkOnReturn);
+    return () => {
+      active = false;
+      document.removeEventListener('visibilitychange', checkOnReturn);
+      window.removeEventListener('online', checkOnReturn);
+      window.removeEventListener('focus', checkOnReturn);
+    };
+  }, [id, device.ready, safeHome?.connected, safeHome?.nativeReadEnabled, q.refetch]);
+
+  const onNativeAuthorityFailure = useCallback((status: NativeBonfireSnapshot['status']) => {
+    if (!id || status === 'available' || status === 'unavailable') return;
+    if (status === 'disconnected') {
+      // A revoked provider grant invalidates both REST and native Home as
+      // well as older cursor/detail replies in this account.
+      void revokeOwnerDeviceFeeds(qc, id);
+      return;
+    }
+    // Optional native capability/identity failure is NOT proof of REST grant
+    // loss. Hide native and REST bodies until a fresh REST read succeeds,
+    // rather than falling back to a pre-check copy.
+    qc.setQueryData<FedizenHome | undefined>(key, previous => previous
+      ? { ...reconcileNativeContinuationStatus(previous, status)!, posts: [], notices: [] }
+      : previous);
+    void q.refetch();
+  }, [id, qc, q.refetch]);
+
   const embedded = typeof window !== 'undefined' && isEmbeddedPreview();
 
   return {
@@ -196,6 +242,7 @@ export function useFedizen() {
     /** When the first page was fetched (or saved on this device, when Home opened on that). */
     updatedAt: q.dataUpdatedAt,
     native: withNativeDetails(merged, readDetails),
+    onNativeAuthorityFailure,
     /** Reads native Home again from its first page (after new posts were found). */
     refreshNative: () => (shouldRequestNativeBonfireHome(!!id && device.ready, safeHome) ? nativeQuery.refetch().then(() => undefined) : Promise.resolve()),
     loadingMoreNative: nativeQuery.isFetchingNextPage,
