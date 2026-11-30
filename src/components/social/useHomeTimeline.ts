@@ -103,7 +103,20 @@ export function useHomeTimeline(data: FedizenHome | undefined, enabled: boolean,
     const firstPageAtDispatch = qc.getQueryData<FedizenHome & { kept?: boolean }>(key);
     try {
       const r = await latestFn({ data: { expectedAtlasUserId: id } }).catch(() => null);
-      if (!r || 'error' in r && r.error) return false;
+      if (!r) return false;
+      // An explicit provider 401/403 or removed Atlas grant must NOT leave
+      // the Home that the owner is no longer allowed to access onscreen.
+      // Transient 429/unavailable is not evidence of revocation.
+      if ('error' in r && r.error) {
+        if ((r.error === 'expired' || r.error === 'not-connected' ||
+             r.error === 'needs-permission') &&
+            deviceCacheEpoch(id) === startedAtEpoch &&
+            qc.getQueryData(key) === firstPageAtDispatch) {
+          setPending({ posts: [], gap: false });
+          await revokeOwnerDeviceFeeds(qc, id);
+        }
+        return false;
+      }
       // A Fedizen disconnect, mute, OAuth re-grant or complete Home refresh
       // may have occurred while the newest page was in flight. Do not merge
       // the old response into a newer owner or moderation generation.
