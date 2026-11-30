@@ -174,8 +174,8 @@ export type FeedTab = { id: FeedKind; label: string; hint?: string; circle?: boo
 
 /**
  * The Feeds tabs — Following, For You, Articles, Local, then pinned circles — each with a dot when it has posts newer
- * than the person last saw there (as Particle marks its topics). Every feed is read through the same queries its view
- * uses, so the dots cost no extra requests once a view has loaded, and the open feed counts as seen as it updates.
+ * than the person last saw there (as Particle marks its topics). Inactive tabs subscribe to existing cached
+ * query results without initiating a remote fetch. The selected feed still loads normally.
  */
 /**
  * `active` is null until the view has restored the feed it was on, so the default tab isn't counted as seen.
@@ -191,19 +191,19 @@ export function useFeedTabs(active: FeedKind | null, { nativeFollowing = false }
   const following = useQuery({
     queryKey: ['fedizen-home', uid],
     queryFn: () => { if (!uid) throw new Error('Atlas user is not signed in.'); return home({ data: { expectedAtlasUserId: uid } }); },
-    enabled: !!uid, staleTime: 60_000,
+    enabled: !!uid && active === 'following', staleTime: 60_000,
   });
   const native = useQuery<InfiniteData<NativeBonfireSnapshot>>({ queryKey: ['bonfire-native-home', uid], enabled: false });
   const followingPosts = following.data
     ? (nativeFollowing ? selectBonfireHome(following.data, mergeNativeBonfirePages(following.data, native.data?.pages)).posts : following.data.posts)
     : undefined;
-  const forYou = useForYou(!!uid);
-  const articles = useQuery({ queryKey: ['bonfire-articles'], queryFn: () => getRecentArticles(), staleTime: 5 * 60_000 });
+  const forYou = useForYou(!!uid && active === 'foryou');
+  const articles = useQuery({ queryKey: ['bonfire-articles'], queryFn: () => getRecentArticles(), enabled: active === 'articles', staleTime: 5 * 60_000 });
   // The Articles tab shows its own paged query (useArticles): once it has loaded, the dot follows what that tab shows,
   // so a newer preview never marks unseen articles as seen. This only observes the query the view starts.
   const articlesFeed = useQuery<InfiniteData<RecentArticlesResult>>({ queryKey: ['bonfire-articles', 'feed'], enabled: false });
   const shownArticles = articlesFeed.data?.pages[0] && !articlesFeed.data.pages[0].error ? articlesFeed.data.pages[0].articles : articles.data?.articles;
-  const local = useQuery({ queryKey: ['fedizen-public'], queryFn: () => getFedizenPublic(), staleTime: 60_000 });
+  const local = useQuery({ queryKey: ['fedizen-public'], queryFn: () => getFedizenPublic(), enabled: active === 'local', staleTime: 60_000 });
   // Connected, Local shows Fedizen's local timeline read through the person's account (useLocalFeed): its dot follows
   // that. This only observes the query the view starts.
   const localMine = useQuery<{ posts: FedizenPost[]; error?: unknown }>({ queryKey: ['fedizen-local', uid], enabled: false });
@@ -211,7 +211,7 @@ export function useFeedTabs(active: FeedKind | null, { nativeFollowing = false }
   const circles = useQueries({ queries: pinned.map(c => ({
     queryKey: ['fedizen-circle-feed', uid, c.id],
     queryFn: () => { if (!uid) throw new Error('Nothing to read.'); return circle({ data: { expectedAtlasUserId: uid, id: c.id } }); },
-    enabled: !!uid, staleTime: 60_000,
+    enabled: !!uid && active === circleFeed(c.id), staleTime: 60_000,
   })) });
   const newest: Record<string, string | undefined> = {
     following: newestOf(followingPosts), foryou: newestOf(forYou.data?.posts),
