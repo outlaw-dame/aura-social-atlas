@@ -114,8 +114,10 @@ const PAGE_QUERY = (fields: string) => `query($after:[Cursor!]){categories(limit
 const cursorOk = (c: unknown): c is string => typeof c === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(c);
 
 /** One page of the groups Fedizen knows (its own and those mirrored from other servers), newest first. */
-export async function listGroups(after?: string): Promise<{ groups: Group[]; next: string | null } | null> {
-  const d = await gql<Page>(PAGE_QUERY(GROUP_FIELDS), { after: after ? [after] : null });
+export async function listGroups(
+  after?: string, budgetClass: BudgetClass = 'ordinary',
+): Promise<{ groups: Group[]; next: string | null } | null> {
+  const d = await gql<Page>(PAGE_QUERY(GROUP_FIELDS), { after: after ? [after] : null }, budgetClass);
   if (!d?.categories) return null;
   const info = d.categories.pageInfo;
   return { groups: groupsFromBonfire(d.categories.edges), next: info?.hasNextPage && cursorOk(info.endCursor) ? info.endCursor : null };
@@ -203,7 +205,9 @@ async function allGroups(): Promise<{ groups: Group[]; complete: boolean } | nul
   let after: string | undefined;
   let complete = false;
   for (let i = 0; i < MAX_PAGES; i++) {
-    const page = await listGroups(after);
+    // Directory enumeration is background maintenance, not an interactive
+    // Home read; it cannot consume the ordinary/priority slots.
+    const page = await listGroups(after, 'background');
     if (!page) { if (!i) return null; break; }
     groups.push(...page.groups.filter(g => g.type === 'group'));
     if (!page.next) { complete = true; break; }
