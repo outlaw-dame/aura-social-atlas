@@ -56,9 +56,11 @@ export function useDeviceFeedReady(uid: string | undefined, feed: DeviceFeed): {
       const handle = status.connected && typeof status.handle === 'string' && status.handle
         ? status.handle : null;
       const previousOwner = qc.getQueryData<string | null>(['fedizen-cache-owner', uid]);
-      if (previousOwner !== undefined && previousOwner !== handle) {
-        // A different Fedizen account can be connected to the SAME Atlas uid.
-        // First cancel every stale account-bound response; never let an old
+      if (previousOwner === undefined || previousOwner !== handle) {
+        // The first verified identity is not enough to trust an unscoped
+        // in-memory query, and the Fedizen account can change under the same
+        // Atlas uid. Cancel every stale owner response before hydration.
+        // Never let an old
         // in-flight query settle after the new identity was verified.
         const mine = { predicate: (q: { queryKey: readonly unknown[] }) => q.queryKey.includes(uid) &&
           q.queryKey[0] !== 'fedizen-status' };
