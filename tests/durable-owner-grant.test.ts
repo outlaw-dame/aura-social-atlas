@@ -3,6 +3,7 @@ import { accountKey, grantSha256 } from '../src/lib/fedizen-rate-limit';
 import { readFileSync } from 'node:fs';
 import {
   captureOwnerGrantWitness, durableOwnerGrantWitnessEnabled, isCurrentOwnerGrantWitness,
+  mayPublishAfterDurableGrantCheck,
   type FreshOwnerGrant,
 } from '../src/lib/durable-owner-grant.server';
 
@@ -103,5 +104,45 @@ describe('server-only constant-work postflight', () => {
     expect(sql).toContain("REVOKE ALL ON FUNCTION public.atlas_fedizen_grant_matches");
     expect(sql).toContain('SECURITY INVOKER');
     expect(sql).not.toContain('SECURITY DEFINER');
+  });
+});
+
+describe('same-process social mutation during durable SQL await', () => {
+  const witness = { mode: 'legacy' as const };
+
+  test('rechecks the local read epoch after a delayed successful SQL witness', async () => {
+    let current = true;
+    let release!: (accepted: boolean) => void;
+    const outstanding = new Promise<boolean>(resolve => { release = resolve; });
+    let entered!: () => void;
+    const began = new Promise<void>(resolve => { entered = resolve; });
+    const pending = mayPublishAfterDurableGrantCheck(() => current, witness, async () => {
+      entered();
+      return outstanding;
+    });
+    await began;
+    // Another same-process moderator wrote during the PostgreSQL network wait.
+    current = false;
+    release(true); // DB grant is valid, but thread content is not.
+    expect(await pending).toBe(false);
+  });
+
+  test('a denied SQL witness cannot be overridden by a still-valid local epoch', async () => {
+    expect(await mayPublishAfterDurableGrantCheck(() => true, witness,
+      async () => false)).toBe(false);
+  });
+
+  test('a previously retired local epoch avoids an unnecessary database call', async () => {
+    let calls = 0;
+    expect(await mayPublishAfterDurableGrantCheck(() => false, witness, async () => {
+      calls++;
+      return true;
+    })).toBe(false);
+    expect(calls).toBe(0);
+  });
+
+  test('a stable local epoch and DB witness permit the verified result', async () => {
+    expect(await mayPublishAfterDurableGrantCheck(() => true, witness,
+      async () => true)).toBe(true);
   });
 });
