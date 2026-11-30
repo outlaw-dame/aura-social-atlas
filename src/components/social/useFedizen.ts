@@ -47,6 +47,11 @@ export function useFedizen() {
       return answer;
     },
     enabled: !!id && device.ready,
+    // The disk write witness stores the exact queryFn result. TanStack's
+    // default deep structural sharing may otherwise substitute a prior
+    // object even after a successful provider read; preserve exact identity
+    // for this bounded first-page authority query only.
+    structuralSharing: false,
     // Home cannot be eternally fresh. The VISIBLE Home view's current-head
     // check is the one authoritative focus revalidation: a separate automatic
     // query refetch here can replace the first page before that check detects
@@ -237,7 +242,7 @@ export function useFedizen() {
     signedIn: !!id,
     /** The Atlas account Home belongs to (positions and markers are kept under it). */
     userId: id,
-    loading: !!id && (!device.ready || q.isLoading || !safeHome),
+    loading: !!id && !q.isError && (!device.ready || q.isLoading || !safeHome),
     data: safeHome,
     /** When the first page was fetched (or saved on this device, when Home opened on that). */
     updatedAt: q.dataUpdatedAt,
