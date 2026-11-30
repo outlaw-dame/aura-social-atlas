@@ -17,6 +17,17 @@ describe('provider-authoritative, provisional device cache', () => {
       home: ['fedizen-home', uid], foryou: ['fedizen-foryou', uid], local: ['fedizen-local', uid],
     } as const;
     for (const key of Object.values(keys)) qc.setQueryData(key, { posts: [{ id: 'now-blocked' }] });
+    const derived = [
+      ['fedizen-home', uid, 'older', 'cursor'],
+      ['fedizen-foryou', uid, 'older', 'cursor'],
+      ['fedizen-local', uid, 'older', 'cursor'],
+      ['bonfire-native-home', uid],
+      ['bonfire-native-home', uid, 'pages'],
+      ['bonfire-native-details', uid, 'status'],
+    ] as const;
+    for (const key of derived) qc.setQueryData(key, { posts: [{ id: 'now-blocked-older' }] });
+    qc.setQueryData(['fedizen-circle-feed', uid, 'unrelated'], { posts: [{ id: 'keep-other-feed' }] });
+    qc.setQueryData(['bonfire-native-home', other], { posts: [{ id: 'other-owner-native' }] });
     qc.setQueryData(['fedizen-home', other], { posts: [{ id: 'other-owner' }] });
     qc.setQueryData(['fedizen-messages', uid], { messages: ['unrelated'] });
     qc.setQueryData(['content-filters', uid], { filters: ['retain'] });
@@ -26,6 +37,9 @@ describe('provider-authoritative, provisional device cache', () => {
       await discardUnverifiedFirstPage(qc, uid, feed);
       expect(qc.getQueryData(key)).toBeUndefined();
     }
+    for (const key of derived) expect(qc.getQueryData(key)).toBeUndefined();
+    expect(qc.getQueryData(['fedizen-circle-feed', uid, 'unrelated'])).toEqual({ posts: [{ id: 'keep-other-feed' }] });
+    expect(qc.getQueryData(['bonfire-native-home', other])).toEqual({ posts: [{ id: 'other-owner-native' }] });
     expect(qc.getQueryData(['fedizen-home', other])).toEqual({ posts: [{ id: 'other-owner' }] });
     expect(qc.getQueryData(['fedizen-messages', uid])).toEqual({ messages: ['unrelated'] });
     expect(qc.getQueryData(['content-filters', uid])).toEqual({ filters: ['retain'] });
