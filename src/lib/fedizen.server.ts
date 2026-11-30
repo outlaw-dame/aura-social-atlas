@@ -1,7 +1,8 @@
 import { forgetMicrocache, microcached, reuseFor } from './fedizen-microcache';
-import { fedizenReadBudget } from './fedizen-read-budget';
+import { FEDIZEN_READ_BUDGET, fedizenReadBudget } from './fedizen-read-budget';
+import { fedizenInstanceBudget } from './fedizen-instance-budget';
 import { fedizenReadMetrics, type LocalReadRefusal } from './fedizen-read-telemetry';
-import { BREAKER, mayAskFedizen, noteFedizenAnswered, noteFedizenTimeout, noteFedizenUnreached, reopenFedizenReads } from './fedizen-breaker';
+import { BREAKER, mayAskFedizen, noteFedizenAnswered, noteFedizenTimeout, noteFedizenUnreached, reopenFedizenReads, fedizenPaused } from './fedizen-breaker';
 import { noteFedizenFetch as noteFetch } from './fedizen-request-stages.server';
 import { FEDIZEN_USER_AGENT, transportDetail, type FedizenTransportFailure } from './fedizen-http';
 import { FEDIZEN, FEDIZEN_API_SCOPE } from './fedizen-feed';
@@ -798,10 +799,14 @@ export async function fedizenGet(token: string, path: string, opts: { requireCom
     return { status: 401, data: [], failure: 'refused' };
   }
   const callerEpoch = accountReadEpoch(account);
+  const strictModeration = !!opts.requireCompleteModeration && (path.startsWith('/api/v1/blocks?') || path.startsWith('/api/v1/mutes?'));
   // Reads must not create an unbounded collection of sleeping request
   // handlers during Retry-After; clients can try later. Writes retain
-  // their separate bounded hold policy below.
-  if (waitLeft(account) > 0) {
+  // their separate bounded hold policy below. The one exception is a
+  // strict block/mute read: failing it closes Spotlight and origin replies
+  // until the hold ends, so a short hold (≤ 2 s) is waited out. These are
+  // few (two lists per person, cached by moderation-cache) and bounded.
+  if (strictModeration ? !(await holdForLimit(account, FEDIZEN_READ_BUDGET.moderationHoldMs)) : waitLeft(account) > 0) {
     fedizenReadMetrics.recordRefusal('cooldown');
     return { status: 429, data: [], failure: 'refused' };
   }
@@ -815,8 +820,18 @@ export async function fedizenGet(token: string, path: string, opts: { requireCom
   const answer = await microcached<BudgetReadResult>(account, `${opts.requireCompleteModeration ? 'strict ' : ''}${path}`, reuseFor(path), () =>
     fedizenReadBudget.schedule<BudgetReadResult>(
       account,
-      opts.requireCompleteModeration && (path.startsWith('/api/v1/blocks?') || path.startsWith('/api/v1/mutes?')) ? 'moderation' : 'ordinary',
-      () => sendRead(token, path, account, read, isStatus, opts),
+      strictModeration ? 'moderation' : 'ordinary',
+      async () => {
+        // Fedizen's limit is 60 requests a minute for all of Atlas (fedizen-instance-budget.ts): a read with no
+        // room left in it is refused here rather than sent to be refused there. Single posts are details.
+        // While reads are paused (fedizen-breaker.ts) nothing is sent, so nothing is spent: otherwise the pause's
+        // refused reads would fill the minute and keep the probe and the reads after it from going out.
+        if (fedizenPaused()) return { status: 503, data: [], failure: 'unreachable' as const };
+        if (!(await fedizenInstanceBudget.admit(strictModeration ? 'priority' : isStatus ? 'detail' : 'ordinary'))) {
+          return { status: 429, data: [], failure: 'refused' as const, localRefusal: 'budget' as const };
+        }
+        return sendRead(token, path, account, read, isStatus, opts);
+      },
       () => {
         // Distinguish provider-side 429s from Atlas rejecting a request
         // locally. An improved upstream 429 graph alone can hide overload.
@@ -902,6 +917,7 @@ async function sendRead(token: string, path: string, account: string, read: (typ
     await response.body?.cancel().catch(() => {});
     if (response.status === 429) {
       const ms = noteRateLimited(account, response.headers.get('retry-after'));
+      fedizenInstanceBudget.noteLimited(ms);
       console.warn('Fedizen rate limited', { route: readRoute(path), waitSeconds: Math.round(ms / 1000) });
     } else console.warn('Fedizen read refused', { route: readRoute(path), status: response.status });
     return { status: response.status, data: [], failure: 'refused' };
@@ -1067,6 +1083,7 @@ export async function fedizenSend(token: string, method: 'POST' | 'PUT' | 'DELET
   if (!isUsableAccountGrant(account)) return { status: 401, data: null };
   // Whatever this account changes, its earlier reads may no longer be true (its own like, boost or reply).
   forgetAccountReads(account);
+  fedizenInstanceBudget.spend(); // a write is never refused here, but reads make room for it
   let response: Response;
   try {
     response = await fetch(`${FEDIZEN}${path}`, {
@@ -1084,7 +1101,7 @@ export async function fedizenSend(token: string, method: 'POST' | 'PUT' | 'DELET
   forgetAccountReads(account); // and again once the write is done, in case a read landed in between
   if (!response.ok) {
     await response.body?.cancel().catch(() => {});
-    if (response.status === 429) noteRateLimited(account, response.headers.get('retry-after'));
+    if (response.status === 429) fedizenInstanceBudget.noteLimited(noteRateLimited(account, response.headers.get('retry-after')));
     return { status: response.status, data: null };
   }
   try {
@@ -1117,6 +1134,7 @@ export async function fedizenUpload(token: string, file: Blob, name: string, des
   if (description.trim()) form.set('description', description.trim());
   const account = await accountKey(token);
   if (!(await holdForLimit(account))) return { status: 429 };
+  fedizenInstanceBudget.spend();
   let response: Response;
   try {
     response = await fetch(`${FEDIZEN}/api/v2/media`, {
@@ -1133,7 +1151,7 @@ export async function fedizenUpload(token: string, file: Blob, name: string, des
   }
   if (!response.ok) {
     await response.body?.cancel().catch(() => {});
-    if (response.status === 429) noteRateLimited(account, response.headers.get('retry-after'));
+    if (response.status === 429) fedizenInstanceBudget.noteLimited(noteRateLimited(account, response.headers.get('retry-after')));
     return { status: response.status };
   }
   try {

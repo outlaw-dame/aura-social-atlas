@@ -15,7 +15,7 @@ describe('a page waits for the longest extra, not their sum', () => {
     expect(enrich).toMatch(/const \[enriched, parents\] = await Promise\.all\(\[\s*withArticleAuthorsAndFaces\(posts, budgetMs\),\s*token \? replyParents\(/);
     const fns = readFileSync('src/lib/fedizen.functions.ts', 'utf8');
     expect(fns).toMatch(/const \[posts, notices\] = await Promise\.all\(\[\s*withArticleAuthors\(fromStatuses\(home\.data as never\), 2000, t\.access_token\),\s*withActorAvatars\(/);
-    expect(fns).toMatch(/const \[hydrated, enriched\] = await Promise\.all\(\[inPool\(posts, 8, hydrate\), withArticleAuthors\(posts\)\]\)/);
+    expect(fns).toMatch(/const \[hydrated, enriched\] = await Promise\.all\(\[inPool\(posts, PER_ACCOUNT_READS, hydrate\), withArticleAuthors\(posts\)\]\)/);
   });
 
   test('a pool keeps n going at once, starts the next as one finishes, and keeps order', async () => {

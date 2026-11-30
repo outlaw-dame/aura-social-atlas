@@ -9,3 +9,5 @@ minimumReleaseAgeExcludes = ["@lovable.dev/vite-tanstack-config", "@lovable.dev/
 # relay/ is a separate package with its own dependencies and test preload (relay/bunfig.toml, which blocks the network);
 # its tests run there (cd relay && bun test, and the relay CI workflow), not in the app's test run.
 pathIgnorePatterns = ["relay/**"]
+# Each test starts with a full minute of Atlas's Fedizen request budget (see the file).
+preload = ["./tests/setup-instance-budget.ts"]
