@@ -105,3 +105,12 @@ export class FedizenInstanceBudget {
 }
 
 export const fedizenInstanceBudget = new FedizenInstanceBudget();
+
+/**
+ * The same count for Fedizen's GraphQL endpoint, which Bonfire v1.1.0 limits on its own: 60 requests a minute per
+ * client address, counted apart from the Mastodon API's (bonfire_api_graphql Plugs.Limits, the `:graphql` entry of
+ * `:bonfire, :rate_limit`; RATE_LIMIT_GRAPHQL_MAX on Fedizen's side). Signed-out reads count too: it is by address.
+ * A query asking for many things at once (aliases) is still one request, which is why per-post reads are batched
+ * through it (bonfire-status-batch.server.ts).
+ */
+export const fedizenGraphqlBudget = new FedizenInstanceBudget();

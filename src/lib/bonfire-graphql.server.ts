@@ -1,5 +1,6 @@
 import { FEDIZEN_USER_AGENT, transportDetail } from './fedizen-http';
 import { accountKey, forgetAccountReads, isUsableAccountGrant, noteRateLimited, waitLeft } from './fedizen-rate-limit';
+import { fedizenGraphqlBudget } from './fedizen-instance-budget';
 /**
  * Server-only Bonfire GraphQL transport.
  *
@@ -55,7 +56,22 @@ export type BonfireGraphQLRequest<T> = {
    * `variables` (JSON) and one part per file, where the variable's value is that part's name.
    */
   files?: Record<string, { blob: Blob; name: string }>;
+  /**
+   * For a query asking for several things by alias (bonfire-status-batch.server.ts): Bonfire answers a thing the
+   * reader may not see, or that is gone, with `null` at its alias and a `not_found` error naming it. With this set,
+   * such an answer is accepted (those aliases stay null) when every error is exactly that; any other error still
+   * fails the whole request. Never for a page, where a missing part must not look like a complete one.
+   */
+  tolerateNotFound?: boolean;
 };
+
+/** Every error is Bonfire's "not found" for one top-level alias: `{ code: 'not_found', path: ['s3'] }`. */
+function onlyNotFound(errors: unknown): boolean {
+  return Array.isArray(errors) && errors.length > 0 && errors.length <= 64 && errors.every(e =>
+    !!e && typeof e === 'object' && (e as { code?: unknown }).code === 'not_found' &&
+    Array.isArray((e as { path?: unknown }).path) && (e as { path: unknown[] }).path.length === 1 &&
+    typeof (e as { path: unknown[] }).path[0] === 'string');
+}
 
 function wait(milliseconds: number, signal?: AbortSignal): Promise<void> {
   if (signal?.aborted) return Promise.reject(new BonfireGraphQLError('cancelled'));
@@ -121,7 +137,7 @@ async function readBoundedJson(response: Response): Promise<unknown> {
 export async function requestBonfireGraphQL<T>(request: BonfireGraphQLRequest<T>): Promise<T> {
   const {
     document, operation, variables, accessToken, validate, signal,
-    fetchImpl = fetch, waitImpl = wait, files,
+    fetchImpl = fetch, waitImpl = wait, files, tolerateNotFound,
   } = request;
   if (!document.trim() || (operation !== 'query' && operation !== 'mutation')) {
     throw new BonfireGraphQLError('invalid-response');
@@ -145,6 +161,10 @@ export async function requestBonfireGraphQL<T>(request: BonfireGraphQLRequest<T>
       // into a known rate limit; mutations remain single-attempt.
       if (accessToken && !isUsableAccountGrant(account)) throw new BonfireGraphQLError('http', 401);
       if (waitLeft(account) > 0) throw new BonfireGraphQLError('http', 429);
+      // Fedizen's GraphQL has its own 60 requests a minute for all of Atlas (fedizen-instance-budget.ts): a query
+      // with no room left is refused here; a write is the reader's own action, counted and always sent.
+      if (operation === 'mutation') fedizenGraphqlBudget.spend();
+      else if (!(await fedizenGraphqlBudget.admit('ordinary'))) throw new BonfireGraphQLError('http', 429);
       const pause = () => waitImpl(Math.random() * Math.min(1000, 200 * 2 ** attempt), signal);
       let response: Response;
       try {
@@ -186,6 +206,7 @@ export async function requestBonfireGraphQL<T>(request: BonfireGraphQLRequest<T>
         if (response.status === 429) {
           await response.body?.cancel().catch(() => {});
           const ms = noteRateLimited(account, response.headers.get('retry-after'));
+          fedizenGraphqlBudget.noteLimited(ms);
           console.warn('Fedizen rate limited', { route: 'graphql', operation, waitSeconds: Math.round(ms / 1000) });
           throw new BonfireGraphQLError('http', 429);
         }
@@ -216,7 +237,7 @@ export async function requestBonfireGraphQL<T>(request: BonfireGraphQLRequest<T>
         throw new BonfireGraphQLError('invalid-response');
       }
       const obj = envelope as Record<string, unknown>;
-      if (obj.errors !== undefined && obj.errors !== null) {
+      if (obj.errors !== undefined && obj.errors !== null && !(tolerateNotFound && operation === 'query' && onlyNotFound(obj.errors))) {
         // Never log GraphQL errors, which can contain private data.
         // Partial data is not safe to present as a complete page.
         throw new BonfireGraphQLError('graphql');
