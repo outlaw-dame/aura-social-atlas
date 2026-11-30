@@ -169,6 +169,17 @@ describe('provider-authoritative Home first-page reconciliation', () => {
     }
   });
 
+  test('older-page provider denials fence the entire owner feed; stale in-flight pages cannot rehydrate', () => {
+    const hook = code('src/components/social/useHomeTimeline.ts');
+    expect(hook).toContain('const issuedEpoch = deviceCacheEpoch(ownerId)');
+    expect(hook).toContain('activeUser.current !== ownerId || deviceCacheEpoch(ownerId) !== issuedEpoch');
+    expect(hook).toContain('page.error, ownerId, activeUser.current, issuedEpoch, deviceCacheEpoch(ownerId)');
+    expect(hook).toContain('await revokeOwnerDeviceFeeds(qc, ownerId)');
+    expect(homeDenialRequiresRevocation('expired', 'owner-a', 'owner-a', 1, 1)).toBe(true);
+    expect(homeDenialRequiresRevocation('needs-permission', 'owner-a', 'owner-a', 1, 1)).toBe(true);
+    expect(homeDenialRequiresRevocation('rate-limited', 'owner-a', 'owner-a', 1, 1)).toBe(false);
+  });
+
   test('post removals revoke all owner feed families, including native Home and older cursor pages', () => {
     const hook = code('src/components/social/useHomeTimeline.ts');
     expect(hook).toContain('homeHeadHasMissingEntries([...waiting.posts, ...cached.posts], r.posts)');
