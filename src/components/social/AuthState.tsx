@@ -3,7 +3,7 @@ import { createContext, useContext, useEffect, useRef, useState, type ReactNode 
 import { useQueryClient } from '@tanstack/react-query';
 import { clearKeptFeeds } from '@/lib/kept-feeds';
 import { clearHomeCache } from '@/lib/home-timeline';
-import { clearDeviceFeedCache } from '@/lib/device-feed-cache';
+import { clearDeviceFeedCache, readDeviceCacheFence } from '@/lib/device-feed-cache';
 import { broadcastDeviceCacheClear, subscribeDeviceCacheClears } from '@/lib/device-cache-signals';
 import { supabase } from '@/integrations/supabase/client';
 import { readOAuthError } from '@/lib/bonfire-auth';
@@ -69,6 +69,38 @@ export function AtlasAuthProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const userId = session?.user?.id;
+  const currentUserId = useRef<string | null>(null);
+  currentUserId.current = userId ?? null;
+
+  // Check a durable fence when a suspended tab resumes. Browser processes
+  // can miss BroadcastChannel and storage events during prolonged suspension.
+  // The check is local IndexedDB, not a new Fedizen REST request.
+  useEffect(() => {
+    let checking = false;
+    const inspect = async () => {
+      if (document.hidden || checking) return;
+      const uid = currentUserId.current;
+      if (!uid) return;
+      const baseline = queryClient.getQueryData<number | null>(['atlas-device-fence', uid]);
+      if (typeof baseline !== 'number') return;
+      checking = true;
+      const current = await readDeviceCacheFence(uid);
+      checking = false;
+      if (currentUserId.current !== uid || current === baseline) return;
+      // A different tab cleared the account, or disk has become unavailable.
+      // In both cases discard previously authorized UI and demand fresh reads.
+      clearHomeCache(uid); clearKeptFeeds(uid);
+      void clearDeviceFeedCache(uid);
+      forgetAccount(queryClient, uid);
+    };
+    const visible = () => { if (!document.hidden) void inspect(); };
+    window.addEventListener('focus', visible);
+    document.addEventListener('visibilitychange', visible);
+    return () => {
+      window.removeEventListener('focus', visible);
+      document.removeEventListener('visibilitychange', visible);
+    };
+  }, [queryClient]);
 
   // A second tab can sign out or replace the Fedizen grant without this tab
   // receiving a React auth event immediately. Invalidate synchronously in
