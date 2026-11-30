@@ -77,7 +77,9 @@ describe('server-authoritative Local conditional protocol', () => {
     const source = readFileSync('src/components/social/useFeeds.ts', 'utf8');
     expect(source).toContain('device.status?.conditionalLocalEnabled');
     expect(source).toContain('saved?.kept === true');
-    expect(source).toContain('current !== saved || epoch !== deviceCacheEpoch(id)');
+    expect(source).toContain('current !== previousVisible');
+    expect(source).toContain('fence !== device.fenceVersion');
+    expect(source).toContain('epoch !== deviceCacheEpoch(id)');
     expect(source).toContain('(await localPageDigest(saved)) !== cached.digest');
     expect(source).toContain('lastServerResult.current = fresh');
     const fn = readFileSync('src/lib/fedizen.server.ts', 'utf8');
