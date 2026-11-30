@@ -39,7 +39,13 @@ export async function nativeAuthorizedOwnerBatch<T>(
   deps: NativeOwnerBatchDependencies = live,
 ): Promise<NativeAuthorizedBatch<T>> {
   if (!ownerId) return { kind: 'authorization-unverified' };
-  const grant = await deps.readGrant(ownerId);
+  let grant: { access_token: string } | null;
+  try { grant = await deps.readGrant(ownerId); }
+  catch {
+    // A failed Atlas authority lookup is NOT a definitive disconnect and
+    // must not enter the transient GraphQL-error cache-preservation path.
+    return { kind: 'authorization-unverified' };
+  }
   if (!grant?.access_token) return { kind: 'disconnected' };
   const checked = await deps.authorizedBatch(ownerId, grant.access_token, read);
   return checked.authorized
