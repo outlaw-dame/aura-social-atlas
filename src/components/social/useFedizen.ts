@@ -2,19 +2,20 @@ import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-quer
 import { useServerFn } from '@tanstack/react-start';
 import { useEffect, useRef, useState } from 'react';
 import { clearKeptFeeds } from '@/lib/kept-feeds';
-import { clearHomeCache, readHomeCache, savedHome, writeHomeCache } from '@/lib/home-timeline';
-import { clearDeviceFeedCache } from '@/lib/device-feed-cache';
+import { clearHomeCache, savedHome } from '@/lib/home-timeline';
+import { clearDeviceFeedCache, deviceCacheEpoch, writeDeviceFeed } from '@/lib/device-feed-cache';
 import { useAtlasAuth } from './AuthState';
-import { disconnectFedizen, getFedizenHome, getFedizenMessages, getFedizenStatus, startFedizenConnect, type FedizenHome } from '@/lib/fedizen.functions';
+import { disconnectFedizen, getFedizenHome, getFedizenMessages, startFedizenConnect, type FedizenHome } from '@/lib/fedizen.functions';
 import { getNativeBonfireSnapshot, getNativeBonfireHomeContinuation, getNativeHomeDetails } from '@/lib/bonfire-private.functions';
 import { mergeNativeBonfirePages, nativeCardsToRead, nextNativeHomeCursor, reconcileCachedHome, withNativeDetails, reconcileNativeContinuationStatus, shouldRequestNativeBonfireHome } from '@/lib/bonfire-native-presentation';
 import { isEmbeddedPreview } from '@/lib/bonfire-auth';
+import { broadcastDeviceCacheClear } from '@/lib/device-cache-signals';
+import { useDeviceFeedReady } from './useDeviceFeedCache';
 
 /** Personal, server-authorized Fedizen feed; cached only under the Atlas user ID. */
 export function useFedizen() {
   const { user } = useAtlasAuth();
   const qc = useQueryClient();
-  const statusFn = useServerFn(getFedizenStatus);
   const home = useServerFn(getFedizenHome), start = useServerFn(startFedizenConnect), drop = useServerFn(disconnectFedizen);
   const nativeHome = useServerFn(getNativeBonfireSnapshot);
   const nativeContinuation = useServerFn(getNativeBonfireHomeContinuation);
@@ -24,49 +25,57 @@ export function useFedizen() {
   const pending = useRef(false);
   const id = user?.id;
   const key = ['fedizen-home', id] as const;
-  // Home opens on what was last seen on this device (lib/home-timeline), then the reader's background check
-  // (useHomeTimeline) finds what's new, so the feed is never swapped out from under someone mid-read.
-  const cached = typeof window !== 'undefined' && id ? readHomeCache<FedizenHome>(id) : null;
+  // Home now shares an account+Fedizen-handle-bound IndexedDB store with
+  // For You and Local. The authenticated Atlas status read runs BEFORE any
+  // persisted Home can become visible. Legacy unbound localStorage is removed.
+  const device = useDeviceFeedReady(id, 'home');
   const q = useQuery({
     queryKey: key,
     queryFn: async () => {
       if (!id) throw new Error('Atlas user is not signed in.');
       const r = await home({ data: { expectedAtlasUserId: id } });
-      // Fedizen didn't answer and the server had no Home to fall back on: keep the posts already on screen (or kept on
-      // this device), marked with when they were read, rather than an empty page (savedHome, lib/home-timeline).
       return savedHome(r, qc.getQueryData<FedizenHome>(key), qc.getQueryState(key)?.dataUpdatedAt ?? 0);
     },
-    enabled: !!id,
-    ...(cached?.data.connected ? { initialData: cached.data, initialDataUpdatedAt: cached.savedAt } : {}),
+    enabled: !!id && device.ready,
     staleTime: Infinity,
     refetchOnWindowFocus: false,
   });
-  // Keep it for next time: only a connected, error-free Home, and only under this Atlas account.
+  // Store only a complete, current, owner-matching server answer, not the
+  // restored copy or the server's fallback during upstream failure.
   useEffect(() => {
-    if (!id || !q.data) return;
-    if (!q.data.connected) { clearHomeCache(id); clearKeptFeeds(id); void clearDeviceFeedCache(id); return; }
-    if (q.data.error || q.data.savedAt) return;
-    const t = setTimeout(() => writeHomeCache(id, q.data), 800);
+    if (!id || !device.ready || !q.data) return;
+    if (!q.data.connected) {
+      clearHomeCache(id);
+      clearKeptFeeds(id);
+      void clearDeviceFeedCache(id);
+      return;
+    }
+    if (!device.ownerHandle || q.data.accountHandle !== device.ownerHandle ||
+      q.data.error || q.data.savedAt || !q.data.posts.length || !q.dataUpdatedAt) return;
+    const generation = deviceCacheEpoch(id);
+    const response = q.data;
+    const savedAt = q.dataUpdatedAt;
+    const t = setTimeout(() => {
+      void writeDeviceFeed(id, 'home', device.ownerHandle!, response, savedAt, generation);
+    }, 800);
     return () => clearTimeout(t);
-  }, [id, q.data]);
-  // A Home opened from this device's copy isn't read again, so ask the server once whether native reads are on and
-  // the connection still stands: a changed switch updates only that field; a lost or different connection re-reads.
-  const fromCache = !!cached?.data.connected;
-  const status = useQuery({
-    queryKey: ['fedizen-home-status', id] as const,
-    queryFn: () => statusFn(),
-    enabled: !!id && fromCache,
-    staleTime: 60_000,
-    refetchOnWindowFocus: false,
-  });
+  }, [id, device.ready, device.ownerHandle, q.data, q.dataUpdatedAt]);
+
+  // Cached Home is never allowed to override a changed connection, changed
+  // native-read flag, or revoked grant. Reconciliation reads ONLY Atlas status.
   useEffect(() => {
-    if (!id || !status.data) return;
-    const { refetch, patch } = reconcileCachedHome(qc.getQueryData<FedizenHome>(key), status.data);
+    if (!id || !device.ready || !device.status) return;
+    const { refetch, patch } = reconcileCachedHome(qc.getQueryData<FedizenHome>(key), device.status);
     if (refetch) void qc.refetchQueries({ queryKey: key, exact: true });
-    else if (patch) qc.setQueryData<FedizenHome | undefined>(key, prev => (prev ? { ...prev, ...patch } : prev));
+    else if (patch) qc.setQueryData<FedizenHome | undefined>(key, prev => prev ? { ...prev, ...patch } : prev);
     // key is derived from id.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [id, status.data, qc]);
+  }, [id, device.ready, device.status, qc]);
+  // Hide old in-memory Home while verifying the owner. If the identity changed,
+  // never reveal the previous Fedizen account's cards during revalidation.
+  const safeHome = device.ready && device.status && q.data &&
+    (q.data.connected === false || (device.status.connected &&
+      q.data.accountHandle === device.ownerHandle)) ? q.data : undefined;
   const nativeKey = ['bonfire-native-home', id] as const;
   const nativeQuery = useInfiniteQuery({
     queryKey: nativeKey,
@@ -94,13 +103,13 @@ export function useFedizen() {
     },
     getNextPageParam: (_last, pages, _lastParam, pageParams) =>
       nextNativeHomeCursor(pages, pageParams),
-    enabled: shouldRequestNativeBonfireHome(!!id, q.data),
+    enabled: shouldRequestNativeBonfireHome(!!id && device.ready, safeHome),
     staleTime: 60_000,
     retry: false,
   });
   // Cards that weren't read in time on the first load (GraphQL-only, Share only): their details are read right after,
   // with a longer allowance, and replace them in place.
-  const merged = mergeNativeBonfirePages(q.data ?? { connected: false, accountHandle: null, posts: [], notices: [] }, nativeQuery.data?.pages);
+  const merged = mergeNativeBonfirePages(safeHome ?? { connected: false, accountHandle: null, posts: [], notices: [] }, nativeQuery.data?.pages);
   // Details already read stay applied while the next set is fetched, and aren't asked for again.
   const [readDetails, setReadDetails] = useState<Record<string, import('@/lib/fedizen-feed').FedizenPost>>({});
   const toRead = nativeCardsToRead(merged).filter(ref => !readDetails[ref]);
@@ -126,18 +135,18 @@ export function useFedizen() {
     signedIn: !!id,
     /** The Atlas account Home belongs to (positions and markers are kept under it). */
     userId: id,
-    loading: !!id && q.isLoading,
-    data: q.data,
+    loading: !!id && (!device.ready || q.isLoading || !safeHome),
+    data: safeHome,
     /** When the first page was fetched (or saved on this device, when Home opened on that). */
     updatedAt: q.dataUpdatedAt,
     native: withNativeDetails(merged, readDetails),
     /** Reads native Home again from its first page (after new posts were found). */
-    refreshNative: () => (shouldRequestNativeBonfireHome(!!id, q.data) ? nativeQuery.refetch().then(() => undefined) : Promise.resolve()),
+    refreshNative: () => (shouldRequestNativeBonfireHome(!!id && device.ready, safeHome) ? nativeQuery.refetch().then(() => undefined) : Promise.resolve()),
     loadingMoreNative: nativeQuery.isFetchingNextPage,
     hasMoreNative: nativeQuery.hasNextPage,
     moreNativeError: nativeQuery.isFetchNextPageError,
     loadMoreNative: () => {
-      if (id && shouldRequestNativeBonfireHome(true, q.data) && nativeQuery.hasNextPage && !nativeQuery.isFetching) {
+      if (id && shouldRequestNativeBonfireHome(device.ready, safeHome) && nativeQuery.hasNextPage && !nativeQuery.isFetching) {
         void nativeQuery.fetchNextPage();
       }
     },
@@ -147,7 +156,7 @@ export function useFedizen() {
     actionBusy,
     embedded,
     queryError: q.isError,
-    retry: () => { void q.refetch(); if (shouldRequestNativeBonfireHome(!!id, q.data)) void nativeQuery.refetch(); },
+    retry: () => { void q.refetch(); if (shouldRequestNativeBonfireHome(!!id && device.ready, safeHome)) void nativeQuery.refetch(); },
     connect: async () => {
       if (!id || pending.current) return;
       pending.current = true;
@@ -161,6 +170,10 @@ export function useFedizen() {
         }
         // The redirect target is returned by our server, which checks the
         // exact callback and request Origin before registering OAuth state.
+        // A reconnect can replace the Fedizen owner even if the Atlas UID remains.
+        clearHomeCache(id); clearKeptFeeds(id);
+        await clearDeviceFeedCache(id);
+        broadcastDeviceCacheClear(id);
         window.location.assign(result.url);
       } catch {
         setActionError({ userId: id, message: 'Could not connect to Fedizen. Please try again.' });
@@ -199,6 +212,7 @@ export function useFedizen() {
         // Never reuse the previous Fedizen identity after disconnect/reconnect.
         qc.removeQueries({ queryKey: ['fedizen-cache-identity', id], exact: true });
         await clearDeviceFeedCache(id);
+        broadcastDeviceCacheClear(id);
       } catch {
         setActionError({ userId: id, message: 'Could not disconnect Fedizen. Please try again.' });
       } finally {
