@@ -19,7 +19,8 @@ describe('metadata-only cross-tab invalidation notice', () => {
     expect(validCacheNotice({ ...notice, sender: 'x'.repeat(81) }, now)).toBe(false);
     expect(validCacheNotice({ ...notice, serial: 0 }, now)).toBe(false);
     expect(validCacheNotice({ ...notice, serial: NaN }, now)).toBe(false);
-    expect(validCacheNotice({ ...notice, at: now - 120_001 }, now)).toBe(false);
+    // Delayed sign-out notice must still invalidate a tab waking from suspension.
+    expect(validCacheNotice({ ...notice, at: now - 24 * 60 * 60_000 }, now)).toBe(true);
     expect(validCacheNotice({ ...notice, at: now + 5_001 }, now)).toBe(false);
   });
 
