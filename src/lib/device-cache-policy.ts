@@ -61,6 +61,17 @@ export async function revokeOwnerDeviceFeeds(qc: QueryClient, uid: string): Prom
   // Cancel an in-flight authorized response before it can reinsert the
   // pre-mutation content. Remove the old pages including older cursors.
   await qc.cancelQueries(select);
-  qc.removeQueries(select);
+  // A mounted QueryObserver may keep presenting its previous result after
+  // removeQueries; deleting it also makes the caller's subsequent invalidate
+  // miss the active query entirely. Reset active owners synchronously (empty
+  // state) and let their observers fetch a new authoritative provider result.
+  // Inactive entries have no reader and can be removed without refetching.
+  const active = { ...select, type: 'active' as const };
+  const inactive = { ...select, type: 'inactive' as const };
+  const refreshing = qc.resetQueries(active, { cancelRefetch: true });
+  qc.removeQueries(inactive);
+  // Never delay a moderation action on an unreachable provider; resetQueries
+  // has already cleared the old active result synchronously.
+  void refreshing.catch(() => {});
   await disk;
 }
