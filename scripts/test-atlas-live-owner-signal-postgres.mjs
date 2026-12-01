@@ -105,6 +105,13 @@ try {
   assert.equal(policy.cmd,'SELECT');
   assert.match(policy.roles,/authenticated/);
   assert.match(policy.qual,/atlas-server-owner-grant-changes/);
+  const [sendPolicy] = await replica.unsafe(
+    "SELECT permissive,roles::text AS roles,cmd,with_check FROM pg_policies WHERE schemaname='realtime' AND tablename='messages' AND policyname='atlas_restrict_owner_grant_broadcast_send'"
+  );
+  assert.equal(sendPolicy.permissive,'RESTRICTIVE');
+  assert.equal(sendPolicy.cmd,'INSERT');
+  assert.match(sendPolicy.roles,/authenticated/);
+  assert.match(sendPolicy.with_check,/atlas-server-owner-grant-changes/);
   assert.equal((await replica.unsafe(
     "SELECT count(*)::int AS n FROM pg_publication_tables WHERE tablename='fedizen_connections'"
   ))[0].n,0,'never replicate the bearer-bearing connection table');
@@ -182,6 +189,30 @@ try {
   assert.equal((await eventRows(replica)).length,4,
     'synthetic Realtime failure must not invent a delivered hint');
   await writer.unsafe('ALTER TABLE realtime.messages DROP CONSTRAINT atlas_test_no_broadcast');
+
+  // A future unrelated app feature might grant broad Realtime access.
+  // Both RESTRICTIVE policies must still isolate this server-only topic:
+  // Realtime allows a channel join with EITHER SELECT or INSERT permission.
+  await writer.unsafe(`
+    GRANT USAGE ON SCHEMA realtime TO authenticated;
+    GRANT SELECT, INSERT ON realtime.messages TO authenticated;
+    CREATE POLICY atlas_test_future_broad_read ON realtime.messages
+      FOR SELECT TO authenticated USING (true);
+    CREATE POLICY atlas_test_future_broad_send ON realtime.messages
+      FOR INSERT TO authenticated WITH CHECK (true);
+  `);
+  await replica.unsafe('SET ROLE authenticated');
+  try {
+    const [unseen] = await replica.unsafe(
+      "SELECT count(*)::int AS n FROM realtime.messages WHERE topic='atlas-server-owner-grant-changes'"
+    );
+    assert.equal(unseen.n,0,'future SELECT policy cannot expose owner retirement messages');
+    await assert.rejects(replica.unsafe(
+      "INSERT INTO realtime.messages(payload,event,topic,private) VALUES ('{}'::jsonb,'retire','atlas-server-owner-grant-changes',true)"
+    ),e=>e?.code==='42501','future INSERT policy cannot forge owner retirement events');
+  } finally {
+    await replica.unsafe('RESET ROLE');
+  }
 
   // The SQL test's message log is only a Realtime stub. It cannot certify
   // actual Supabase WebSocket subscription delivery or authorization.
