@@ -76,10 +76,16 @@ function useKeep(id: string | undefined, feed: KeptFeed, ownerHandle: string | n
 export function useFollowedTags(): ReadonlySet<string> {
   const { user } = useAtlasAuth();
   const read = useServerFn(getFollowedTags);
+  const qc = useQueryClient();
   const id = user?.id;
   const q = useQuery({
     queryKey: ['fedizen-followed-tags', id],
-    queryFn: () => read({ data: { expectedAtlasUserId: id! } }),
+    queryFn: async () => {
+      const owner = id!;
+      const epoch = deviceCacheEpoch(owner);
+      return evictRefusedOwnerRead(qc, owner, epoch,
+        await read({ data: { expectedAtlasUserId: owner } }));
+    },
     enabled: !!id, staleTime: q => (q.state.data?.error ? 0 : 5 * 60_000),
     select: d => new Set(d.tags),
   });
@@ -92,10 +98,16 @@ const NO_VARIANTS: Readonly<Record<string, string>> = {};
 export function useTagVariants(): Readonly<Record<string, string>> {
   const { user } = useAtlasAuth();
   const read = useServerFn(getFollowedTags);
+  const qc = useQueryClient();
   const id = user?.id;
   const q = useQuery({
     queryKey: ['fedizen-followed-tags', id],
-    queryFn: () => read({ data: { expectedAtlasUserId: id! } }),
+    queryFn: async () => {
+      const owner = id!;
+      const epoch = deviceCacheEpoch(owner);
+      return evictRefusedOwnerRead(qc, owner, epoch,
+        await read({ data: { expectedAtlasUserId: owner } }));
+    },
     enabled: !!id, staleTime: q => (q.state.data?.error ? 0 : 5 * 60_000),
     select: d => d.variants ?? NO_VARIANTS,
   });
@@ -121,10 +133,16 @@ export function useTagLine(p: Pick<FedizenPost, 'paragraphs' | 'relayed'>, reaso
 export function useTagFeed(tag: string | null) {
   const { user } = useAtlasAuth();
   const read = useServerFn(getFedizenTagFeed);
+  const qc = useQueryClient();
   const id = user?.id;
   return useQuery({
     queryKey: ['fedizen-tag-feed', id, tag],
-    queryFn: () => read({ data: { expectedAtlasUserId: id!, tag: tag! } }),
+    queryFn: async () => {
+      const owner = id!;
+      const epoch = deviceCacheEpoch(owner);
+      return evictRefusedOwnerRead(qc, owner, epoch,
+        await read({ data: { expectedAtlasUserId: owner, tag: tag! } }));
+    },
     // A feed is fresh for a minute; a failure isn't, so reopening the tag (or remounting) asks Fedizen again.
     enabled: !!id && !!tag, staleTime: q => (q.state.data?.error ? 0 : 60_000),
   });
@@ -241,7 +259,13 @@ export function useTagFeedOlder(tag: string | null, d: { posts: FedizenPost[]; n
   const { user } = useAtlasAuth();
   const read = useServerFn(getFedizenTagFeed);
   const id = user?.id;
-  return useOlderPages(['fedizen-tag-feed', id, tag], d?.posts ?? EMPTY, d?.next, (max: string) => read({ data: { expectedAtlasUserId: id!, tag: tag!, max } }), !!id && !!tag && !!d && !d.error);
+  const qc = useQueryClient();
+  return useOlderPages(['fedizen-tag-feed', id, tag], d?.posts ?? EMPTY, d?.next, async (max: string) => {
+    const owner = id!;
+    const epoch = deviceCacheEpoch(owner);
+    return evictRefusedOwnerRead(qc, owner, epoch,
+      await read({ data: { expectedAtlasUserId: owner, tag: tag!, max } }));
+  }, !!id && !!tag && !!d && !d.error);
 }
 
 /** A pinned circle's feed further down. */

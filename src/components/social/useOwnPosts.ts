@@ -73,7 +73,14 @@ export function useEditPost(statusId: string | null) {
   const read = useServerFn(getFedizenPostSource), write = useServerFn(editFedizenPost);
   const source = useQuery({
     queryKey: ['fedizen-post-source', user?.id, statusId],
-    queryFn: () => read({ data: { expectedAtlasUserId: user!.id, statusId: statusId! } }),
+    queryFn: async () => {
+      const owner = user!.id;
+      const epoch = deviceCacheEpoch(owner);
+      const response = await read({ data: { expectedAtlasUserId: owner, statusId: statusId! } });
+      await evictRefusedOwnerRead(qc, owner, epoch,
+        { error: response.ok ? undefined : response.error });
+      return response;
+    },
     enabled: !!user && !!statusId, staleTime: 0, gcTime: 0,
   });
   const [error, setError] = useState<string | null>(null);
@@ -169,12 +176,18 @@ export function useFollowRequests() {
 export function useSearchPosts(q: string) {
   const { user } = useAtlasAuth();
   const search = useServerFn(searchFedizenPosts);
+  const qc = useQueryClient();
   const runner = useAiRunner();
   const term = q.trim();
   const on = !!user && term.length >= 2;
   const plain = useQuery({
     queryKey: ['fedizen-search-posts', user?.id, term, []],
-    queryFn: () => search({ data: { expectedAtlasUserId: user!.id, q: term } }),
+    queryFn: async () => {
+      const owner = user!.id;
+      const epoch = deviceCacheEpoch(owner);
+      return evictRefusedOwnerRead(qc, owner, epoch,
+        await search({ data: { expectedAtlasUserId: owner, q: term } }));
+    },
     enabled: on, staleTime: 60_000,
   });
   const wordings = useQuery({
@@ -185,7 +198,12 @@ export function useSearchPosts(q: string) {
   const related = runner.ready ? wordings.data ?? [] : [];
   const expanded = useQuery({
     queryKey: ['fedizen-search-posts', user?.id, term, related],
-    queryFn: () => search({ data: { expectedAtlasUserId: user!.id, q: term, related } }),
+    queryFn: async () => {
+      const owner = user!.id;
+      const epoch = deviceCacheEpoch(owner);
+      return evictRefusedOwnerRead(qc, owner, epoch,
+        await search({ data: { expectedAtlasUserId: owner, q: term, related } }));
+    },
     enabled: on && related.length > 0, staleTime: 60_000,
   });
   const r = related.length && expanded.data && !expanded.data.error ? expanded : plain;
@@ -271,9 +289,15 @@ export function useReport() {
 export function useWhoReacted(statusId: string | null, kind: 'like' | 'boost') {
   const { user } = useAtlasAuth();
   const read = useServerFn(getWhoReacted);
+  const qc = useQueryClient();
   const q = useQuery({
     queryKey: ['fedizen-who-reacted', user?.id, statusId, kind],
-    queryFn: () => read({ data: { expectedAtlasUserId: user!.id, statusId: statusId!, kind } }),
+    queryFn: async () => {
+      const owner = user!.id;
+      const epoch = deviceCacheEpoch(owner);
+      return evictRefusedOwnerRead(qc, owner, epoch,
+        await read({ data: { expectedAtlasUserId: owner, statusId: statusId!, kind } }));
+    },
     enabled: !!user && !!statusId, staleTime: 30_000,
   });
   return { people: q.data?.people ?? [], loading: q.isLoading, error: q.data?.error ? problem(q.data.error) : q.isError ? problem('unavailable') : null };
@@ -283,7 +307,13 @@ export function useWhoReacted(statusId: string | null, kind: 'like' | 'boost') {
 export function useLikedPosts(enabled = true) {
   const { user } = useAtlasAuth();
   const read = useServerFn(getLikedPosts);
-  const q = useQuery({ queryKey: ['fedizen-liked', user?.id], queryFn: () => read({ data: { expectedAtlasUserId: user!.id } }), enabled: !!user && enabled, staleTime: 60_000 });
+  const qc = useQueryClient();
+  const q = useQuery({ queryKey: ['fedizen-liked', user?.id], queryFn: async () => {
+    const owner = user!.id;
+    const epoch = deviceCacheEpoch(owner);
+    return evictRefusedOwnerRead(qc, owner, epoch,
+      await read({ data: { expectedAtlasUserId: owner } }));
+  }, enabled: !!user && enabled, staleTime: 60_000 });
   return { posts: q.data?.posts ?? [], loading: q.isLoading, error: q.data?.error ? problem(q.data.error) : q.isError ? problem('unavailable') : null, signedIn: !!user };
 }
 
