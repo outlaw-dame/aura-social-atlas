@@ -55,10 +55,14 @@ delivery is guaranteed. SQL authorization witnesses must independently
 deny old bearer/generation usage.
 
 `realtime.messages` is Supabase-managed, partitioned and RLS-enabled.
-The migration installs a **RESTRICTIVE SELECT policy for anon and
-authenticated** on the exact owner-grant topic (including Realtime's
-`realtime:` prefix form). The policy cannot be bypassed by future
-permissive policies for unrelated channels. The Nitro backend uses the
+The migration installs **RESTRICTIVE SELECT and INSERT policies for
+anon and authenticated** on the exact owner-grant topic (including
+Realtime's `realtime:` prefix form). Supabase Realtime can authorize a
+private-channel join on *either* read or write permission: restricting
+both prevents a future broad client-policy change from allowing a
+browser to receive **or forge** a server-only retirement. The disposable
+PostgreSQL test installs simulated future permissive SELECT/INSERT
+policies and proves both access paths remain denied. The Nitro backend uses the
 existing service-role Supabase client, which can execute
 `realtime.send`, read Realtime messages and bypass RLS, as confirmed
 by read-only inspection of the connected Atlas staging Supabase database.
@@ -104,8 +108,8 @@ two independent SQL connections, with a local `realtime.send` emulation
 that adds Supabase's generated message ID and **swallows message insertion
 failures** exactly as the installed live Supabase function does. It verifies
 private flag/topic, two application-defined UUIDs plus server-generated
-ID, canonical old generation, trigger invoker mode, restrictive RLS
-policy, service-role-only EXECUTE grant, rollback semantics, owner B
+ID, canonical old generation, trigger invoker mode, restrictive read/write RLS
+policies, service-role-only EXECUTE grant, rollback semantics, owner B
 isolation, same-bearer reconsent, bearer replacement and atomic grant
 DELETE. It also proves that a deliberately failed Realtime insert can
 coexist with a successfully committed grant change. This test **does not**
