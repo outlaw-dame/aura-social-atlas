@@ -1,0 +1,74 @@
+name: One-time verified Lovable dependency lockfile prune
+
+on:
+  push:
+    branches:
+      - build/prune-unused-lovable-packages-20261201
+
+# Limited to this disposable same-repository feature branch. Delete this
+# write-capable workflow from the branch before merging into main.
+permissions:
+  contents: write
+
+jobs:
+  regenerate-lock:
+    if: github.repository == 'outlaw-dame/aura-social-atlas' && github.ref == 'refs/heads/build/prune-unused-lovable-packages-20261201'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Check out ONLY the dedicated dependency-cleanup branch
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: true
+          fetch-depth: 1
+      - name: Use the pinned public Bun package manager
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: '1.4.3'
+      - name: Regenerate using public npm and verify frozen install
+        run: |
+          set -euo pipefail
+          cp bun.lock /tmp/atlas-original-public-lock.txt
+          bun install --lockfile-only --registry=https://registry.npmjs.org/
+          bun install --frozen-lockfile --registry=https://registry.npmjs.org/
+          node --input-type=module <<'NODE'
+          import { readFileSync } from 'node:fs';
+          const before = readFileSync('/tmp/atlas-original-public-lock.txt','utf8');
+          const after = readFileSync('bun.lock','utf8');
+          const pkg = (text) => new Map(
+            [...text.matchAll(/^    "([^"]+)": \["([^"]+)",[^\n]+$/gm)]
+              .map(m => [m[1], {version:m[2], hash:m[0].match(/sha512-[A-Za-z0-9+/=]+/)?.[0] ?? null}])
+          );
+          const old = pkg(before), current = pkg(after);
+          if (old.size < 500 || current.size < 500)
+            throw Error('Unexpected lockfile package shape, refusing regeneration');
+          if (current.size >= old.size) throw Error('Obsolete graph was not pruned');
+          for (const [name, entry] of current) {
+            const previous = old.get(name);
+            if (!previous || previous.version !== entry.version || previous.hash !== entry.hash)
+              throw Error('Package version/integrity drift: ' + name);
+          }
+          if (after.includes('@lovable.dev') || after.includes('lovable-core-prod') ||
+              after.includes('sandbox-npm-cache') || after.includes('pkg.dev'))
+            throw Error('Retired registry or package still present');
+          const manifest = JSON.parse(readFileSync('package.json','utf8'));
+          const deps = {...manifest.dependencies,...manifest.devDependencies};
+          if (Object.keys(deps).some(name=>name.startsWith('@lovable.dev/')))
+            throw Error('Deprecated direct dependency still declared');
+          console.log('PASS: pruned ' + (old.size-current.size) + ' unused package entries; ' +
+            current.size + ' existing package names/versions/SRI hashes retained');
+          NODE
+          bun test tests/public-npm-lockfile.test.ts tests/oss-vite-active.test.ts tests/auth-runtime.test.ts
+      - name: Commit only verified Bun-generated lockfile to the SAME branch
+        run: |
+          set -euo pipefail
+          git diff --exit-code -- package.json bunfig.toml
+          if git diff --quiet -- bun.lock; then
+            echo "Expected a pruned bun.lock but Bun made no change"
+            exit 1
+          fi
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add -- bun.lock
+          git commit -m "build(lock): prune retired Lovable SDK graph with Bun-generated frozen lock"
+          git push origin "HEAD:refs/heads/build/prune-unused-lovable-packages-20261201"
