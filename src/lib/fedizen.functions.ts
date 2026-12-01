@@ -144,20 +144,32 @@ export const getFedizenHome = createServerFn({ method: 'GET' }).middleware([requ
   const { tokenFor, fedizenGet } = await import('./fedizen.server');
   const t = await tokenFor(context.userId);
   if (!t) return { connected: false, accountHandle: null, nativeReadEnabled: false, posts: [], notices: [] };
-  const [home, notes] = await Promise.all([fedizenGet(t.access_token, '/api/v1/timelines/home?limit=20'), fedizenGet(t.access_token, '/api/v1/notifications?limit=20')]);
+  // A freshly opened personalized Home needs current provider authorization,
+  // not an older Atlas process-microcached response (#344). This costs one
+  // provider GET per source on opening, not one GET per rendered status.
+  const [home, notes] = await Promise.all([
+    fedizenGet(t.access_token, '/api/v1/timelines/home?limit=20', { freshProvider: true }),
+    fedizenGet(t.access_token, '/api/v1/notifications?limit=20', { freshProvider: true }),
+  ]);
   const error = fedizenReadError(home.status, notes.status);
-  const { keepHome, keptHome } = await import('./home-keep.server');
-  // Fedizen didn't answer Home (it isn't a refusal of access): the Home read last time, marked with when.
-  if (home.status !== 200 && error === 'unavailable') {
-    const kept = keptHome(context.userId);
-    if (kept) return { connected: true, accountHandle: t.account_handle, canWrite: hasScope(t.scope, 'write'), nativeReadEnabled: process.env['ATLAS_BONFIRE_NATIVE_GRAPHQL_READS'] === 'verified', posts: kept.posts, notices: kept.notices, ...(kept.next ? { next: kept.next } : {}), savedAt: kept.at };
+  // #344: Fedizen has not certified feed-wide content + moderation revisions.
+  // Never re-emit a 30-minute process-kept Home on failure: older cached
+  // bodies may have been deleted, re-audienced or blocked elsewhere.
+  // Any provider authorization denial (including notifications from the
+  // same grant) also withholds the entire personalized Home response.
+  if (home.status !== 200 || notes.status === 401 || notes.status === 403) {
+    return {
+      connected: true, accountHandle: t.account_handle,
+      canWrite: hasScope(t.scope, 'write'),
+      nativeReadEnabled: process.env['ATLAS_BONFIRE_NATIVE_GRAPHQL_READS'] === 'verified',
+      posts: [], notices: [], error: error ?? 'unavailable',
+    };
   }
   // Posts' extras and notices' faces at the same time (each has its own time budget).
   const [posts, notices] = await Promise.all([
     withArticleAuthors(fromStatuses(home.data as never), 2000, t.access_token),
     withActorAvatars(fromNotifications(notes.data as never)),
   ]);
-  if (home.status === 200) keepHome(context.userId, { posts, notices, ...(home.next ? { next: home.next } : {}) });
   return {
     connected: true,
     accountHandle: t.account_handle,
@@ -301,7 +313,11 @@ export const getFedizenHomePage = createServerFn({ method: 'GET' }).middleware([
     if (!PAGE_CURSOR.test(cursor)) return { posts: [], error: 'unavailable' };
     const t = await tokenFor(context.userId);
     if (!t) return { posts: [], error: 'not-connected' };
-    const r = await fedizenGet(t.access_token, `/api/v1/timelines/home?limit=20&max_id=${cursor}`).catch(() => null);
+    // An older cursor is never certified by a current first-page digest.
+    // Bypass the per-owner process microcache so every requested older page
+    // is fetched under the current provider bearer. Still not a substitute
+    // for provider-wide content revision certification (#344).
+    const r = await fedizenGet(t.access_token, `/api/v1/timelines/home?limit=20&max_id=${cursor}`, { freshProvider: true }).catch(() => null);
     if (!r || r.status !== 200) return { posts: [], error: r ? problem(r.status) : 'unavailable' };
     // A page the reader hasn't reached yet: link previews' creators within a short budget, so it never waits long.
     return { posts: await withArticleAuthors(fromStatuses(r.data as never), 800, t.access_token), ...(r.next ? { next: r.next } : {}) };

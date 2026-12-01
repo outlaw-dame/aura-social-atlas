@@ -2,18 +2,17 @@ import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-quer
 import { useServerFn } from '@tanstack/react-start';
 import { useEffect, useRef, useState } from 'react';
 import { clearKeptFeeds } from '@/lib/kept-feeds';
-import { clearHomeCache, readHomeCache, savedHome, writeHomeCache } from '@/lib/home-timeline';
+import { clearHomeCache } from '@/lib/home-timeline';
 import { useAtlasAuth } from './AuthState';
-import { disconnectFedizen, getFedizenHome, getFedizenMessages, getFedizenStatus, startFedizenConnect, type FedizenHome } from '@/lib/fedizen.functions';
+import { disconnectFedizen, getFedizenHome, getFedizenMessages, startFedizenConnect, type FedizenHome } from '@/lib/fedizen.functions';
 import { getNativeBonfireSnapshot, getNativeBonfireHomeContinuation, getNativeHomeDetails } from '@/lib/bonfire-private.functions';
-import { mergeNativeBonfirePages, nativeCardsToRead, nextNativeHomeCursor, reconcileCachedHome, withNativeDetails, reconcileNativeContinuationStatus, shouldRequestNativeBonfireHome } from '@/lib/bonfire-native-presentation';
+import { mergeNativeBonfirePages, nativeCardsToRead, nextNativeHomeCursor, withNativeDetails, reconcileNativeContinuationStatus, shouldRequestNativeBonfireHome } from '@/lib/bonfire-native-presentation';
 import { isEmbeddedPreview } from '@/lib/bonfire-auth';
 
 /** Personal, server-authorized Fedizen feed; cached only under the Atlas user ID. */
 export function useFedizen() {
   const { user } = useAtlasAuth();
   const qc = useQueryClient();
-  const statusFn = useServerFn(getFedizenStatus);
   const home = useServerFn(getFedizenHome), start = useServerFn(startFedizenConnect), drop = useServerFn(disconnectFedizen);
   const nativeHome = useServerFn(getNativeBonfireSnapshot);
   const nativeContinuation = useServerFn(getNativeBonfireHomeContinuation);
@@ -23,49 +22,26 @@ export function useFedizen() {
   const pending = useRef(false);
   const id = user?.id;
   const key = ['fedizen-home', id] as const;
-  // Home opens on what was last seen on this device (lib/home-timeline), then the reader's background check
-  // (useHomeTimeline) finds what's new, so the feed is never swapped out from under someone mid-read.
-  const cached = typeof window !== 'undefined' && id ? readHomeCache<FedizenHome>(id) : null;
+  // #344: an on-device Home snapshot has no provider-certified visibility,
+  // deletion, audience or moderation revision. Do NOT hydrate or rewrite
+  // personalized posts from localStorage before an authorized provider read.
+  // Remove any old disk snapshots when this account mounts.
+  useEffect(() => {
+    if (id) { clearHomeCache(id); clearKeptFeeds(id); }
+  }, [id]);
   const q = useQuery({
     queryKey: key,
-    queryFn: async () => {
+    queryFn: () => {
       if (!id) throw new Error('Atlas user is not signed in.');
-      const r = await home({ data: { expectedAtlasUserId: id } });
-      // Fedizen didn't answer and the server had no Home to fall back on: keep the posts already on screen (or kept on
-      // this device), marked with when they were read, rather than an empty page (savedHome, lib/home-timeline).
-      return savedHome(r, qc.getQueryData<FedizenHome>(key), qc.getQueryState(key)?.dataUpdatedAt ?? 0);
+      return home({ data: { expectedAtlasUserId: id } });
     },
     enabled: !!id,
-    ...(cached?.data.connected ? { initialData: cached.data, initialDataUpdatedAt: cached.savedAt } : {}),
-    staleTime: Infinity,
+    staleTime: 0,
+    gcTime: 0,
+    retry: false,
+    refetchOnMount: 'always',
     refetchOnWindowFocus: false,
   });
-  // Keep it for next time: only a connected, error-free Home, and only under this Atlas account.
-  useEffect(() => {
-    if (!id || !q.data) return;
-    if (!q.data.connected) { clearHomeCache(id); clearKeptFeeds(id); return; }
-    if (q.data.error || q.data.savedAt) return;
-    const t = setTimeout(() => writeHomeCache(id, q.data), 800);
-    return () => clearTimeout(t);
-  }, [id, q.data]);
-  // A Home opened from this device's copy isn't read again, so ask the server once whether native reads are on and
-  // the connection still stands: a changed switch updates only that field; a lost or different connection re-reads.
-  const fromCache = !!cached?.data.connected;
-  const status = useQuery({
-    queryKey: ['fedizen-home-status', id] as const,
-    queryFn: () => statusFn(),
-    enabled: !!id && fromCache,
-    staleTime: 60_000,
-    refetchOnWindowFocus: false,
-  });
-  useEffect(() => {
-    if (!id || !status.data) return;
-    const { refetch, patch } = reconcileCachedHome(qc.getQueryData<FedizenHome>(key), status.data);
-    if (refetch) void qc.refetchQueries({ queryKey: key, exact: true });
-    else if (patch) qc.setQueryData<FedizenHome | undefined>(key, prev => (prev ? { ...prev, ...patch } : prev));
-    // key is derived from id.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [id, status.data, qc]);
   const nativeKey = ['bonfire-native-home', id] as const;
   const nativeQuery = useInfiniteQuery({
     queryKey: nativeKey,

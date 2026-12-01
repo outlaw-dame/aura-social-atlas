@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useInfiniteQuery } from '@tanstack/react-query';
 import { appendOlder } from '@/lib/home-timeline';
 
@@ -13,16 +13,24 @@ export function checkedOlderPage<P, C>(page: Page<P, C>): Page<P, C> {
 /**
  * A feed's older pages, below its first: read from the cursor the first page ended on, one page ahead of the reader
  * (the next page is asked for as soon as the one before it arrives on screen, and again as the reader nears the end),
- * and kept in the query cache, so switching tabs or reopening the feed doesn't read them again. Pages that overlap
- * (posts arrived in between) show each post once.
+ * within one mounted view only. Remounting MUST ask the provider again:
+ * the current first-page digest cannot certify prior older windows (#344).
+ * Pages that overlap (posts arrived in between) show each post once.
  */
 export function useOlderPages<P extends { id: string }, C>(key: readonly unknown[], first: P[], start: C | undefined, read: (cursor: C) => Promise<Page<P, C>>, enabled: boolean) {
+  // A new mounted feed must NEVER hydrate older bodies read on an earlier
+  // visit: no complete owner-scoped provider revision certifies their
+  // visibility after external deletes, audience changes or moderation edits.
+  // useId is stable across renders and SSR hydration, scoped to this hook
+  // instance. gcTime=0 evicts it when the last observer unmounts.
+  const instance = useId();
   const q = useInfiniteQuery({
-    queryKey: [...key, 'older', start ?? null],
+    queryKey: [...key, 'older', start ?? null, instance],
     queryFn: async ({ pageParam }) => checkedOlderPage(await read(pageParam as C)),
     initialPageParam: start as C,
     getNextPageParam: (last: Page<P, C>) => last.next,
-    enabled: enabled && start != null, staleTime: 5 * 60_000, retry: false,
+    enabled: enabled && start != null, staleTime: 0, gcTime: 0,
+    refetchOnMount: 'always', refetchOnWindowFocus: false, retry: false,
   });
   const pages = q.data?.pages;
   const posts = useMemo(() => (pages ?? []).reduce<P[]>((all, pg) => appendOlder(all, pg.posts), first).slice(first.length), [pages, first]);

@@ -1,0 +1,53 @@
+import { describe, expect, test } from 'bun:test';
+import { readFileSync } from 'node:fs';
+import { checkedOlderPage } from '../src/components/social/useOlderPages';
+
+const source = (file: string) => readFileSync(file, 'utf8');
+
+describe('P0 #344: provider-unverified personalized feed windows cannot be replayed', () => {
+  test('older page transport errors must not turn into empty successful terminal pages', () => {
+    const ok = { posts: [{ id: 'current' }], next: 'next' };
+    expect(checkedOlderPage(ok)).toBe(ok);
+    for (const error of ['unavailable', 'expired', 'rate-limited', 'needs-permission']) {
+      expect(() => checkedOlderPage({ posts: [], next: 'old-cursor', error })).toThrow('Older feed page unavailable');
+    }
+  });
+
+  test('a new mounted reader uses a distinct older-page cache scope with immediate eviction', () => {
+    const s = source('src/components/social/useOlderPages.ts');
+    expect(s).toContain('const instance = useId()');
+    expect(s).toContain("queryKey: [...key, 'older', start ?? null, instance]");
+    expect(s).toContain('staleTime: 0, gcTime: 0');
+    expect(s).toContain("refetchOnMount: 'always'");
+    expect(s).toContain('retry: false');
+    expect(s).not.toContain('staleTime: 5 * 60_000');
+  });
+
+  test('Home and For You never hydrate localStorage bodies before provider authorization', () => {
+    const home = source('src/components/social/useFedizen.ts');
+    expect(home).toContain('clearHomeCache(id); clearKeptFeeds(id);');
+    for (const unsafe of ['readHomeCache<', 'writeHomeCache(', 'savedHome(', 'initialData: cached.data'])
+      expect(home).not.toContain(unsafe);
+    expect(home).toContain("refetchOnMount: 'always'");
+    const feeds = source('src/components/social/useFeeds.ts');
+    expect(feeds).not.toContain('readKeptFeed<');
+    expect(feeds).not.toContain('writeKeptFeed(');
+    expect(feeds).not.toContain('initialData: kept.data');
+    expect(feeds).toContain('clearKeptFeeds(id)');
+  });
+
+  test('first Home and cursor reads get fresh provider authorization, with no stale server fallback', () => {
+    const api = source('src/lib/fedizen.functions.ts');
+    const first = api.slice(api.indexOf('export const getFedizenHome ='),
+      api.indexOf('/**\n * Activity, grouped'));
+    expect(first).toContain("fedizenGet(t.access_token, '/api/v1/timelines/home?limit=20', { freshProvider: true })");
+    expect(first).toContain("fedizenGet(t.access_token, '/api/v1/notifications?limit=20', { freshProvider: true })");
+    expect(first).toContain('if (home.status !== 200 || notes.status === 401 || notes.status === 403)');
+    expect(first).not.toContain('keptHome(context.userId)');
+    expect(first).not.toContain('keepHome(context.userId');
+    const older = api.slice(api.indexOf('export const getFedizenHomePage'),
+      api.indexOf('export const getFedizenHomeLatest'));
+    expect(older).toContain('{ freshProvider: true }');
+    expect(older).toContain('if (!r || r.status !== 200) return { posts: []');
+  });
+});

@@ -45,8 +45,11 @@ describe('For You and Local kept on this device', () => {
 
   test('older pages wait for the fresh read, not the copy', () => {
     const src = readFileSync('src/components/social/useFeeds.ts', 'utf8');
-    expect(src).toMatch(/!d\.error && !\(d as \{ kept\?: true \}\)\.kept\);/);
-    expect(src).toMatch(/!q\.data\.error && !\(q\.data as \{ kept\?: true \}\)\.kept\);/);
+    // New older pages need a live first page, never a disk-restored one.
+    expect(src).toContain('!!id && !!d && !d.error);');
+    expect(src).toContain('!!id && !!q.data && !q.data.error);');
+    expect(src).not.toContain('initialData: kept.data');
+    expect(src).not.toContain('readKeptFeed<');
   });
 });
 
