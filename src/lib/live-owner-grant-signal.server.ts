@@ -147,7 +147,8 @@ function retire(mine: number) {
   if (stale && provider) {
     void Promise.resolve().then(() => provider.removeChannel(stale))
       .catch(() => undefined)
-      .finally(scheduleRetry);
+      // A slow SDK removal must not resurrect subscriptions after shutdown.
+      .finally(() => { if (serial === mine + 1) scheduleRetry(); });
   } else {
     scheduleRetry();
   }
