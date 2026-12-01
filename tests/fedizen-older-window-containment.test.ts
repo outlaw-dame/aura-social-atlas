@@ -31,6 +31,9 @@ describe('P0 #344: provider-unverified personalized feed windows cannot be repla
       expect(home).not.toContain(unsafe);
     expect(home).toContain("refetchOnMount: 'always'");
     expect(home).toContain('q.isFetchedAfterMount && q.isSuccess ? q.data : undefined;');
+    expect(home).toContain('nativeQuery.isFetchedAfterMount && nativeQuery.isSuccess');
+    expect(home).toContain('details.isFetchedAfterMount && details.isSuccess');
+    expect(home).toContain('staleTime: 0, gcTime: 0, refetchOnMount: \'always\'');
     const feeds = source('src/components/social/useFeeds.ts');
     expect(feeds).not.toContain('readKeptFeed<');
     expect(feeds).not.toContain('writeKeptFeed(');

@@ -77,12 +77,16 @@ export function useFedizen() {
     getNextPageParam: (_last, pages, _lastParam, pageParams) =>
       nextNativeHomeCursor(pages, pageParams),
     enabled: shouldRequestNativeBonfireHome(!!id, safeHome),
-    staleTime: 60_000,
+    // No provider-certified revision for prior native GraphQL Home pages.
+    // A previous mount/query observer's success cannot authorize them.
+    staleTime: 0, gcTime: 0, refetchOnMount: 'always',
     retry: false,
   });
   // Cards that weren't read in time on the first load (GraphQL-only, Share only): their details are read right after,
   // with a longer allowance, and replace them in place.
-  const merged = mergeNativeBonfirePages(safeHome ?? { connected: false, accountHandle: null, posts: [], notices: [] }, nativeQuery.data?.pages);
+  const verifiedNativePages = nativeQuery.isFetchedAfterMount && nativeQuery.isSuccess
+    ? nativeQuery.data?.pages : undefined;
+  const merged = mergeNativeBonfirePages(safeHome ?? { connected: false, accountHandle: null, posts: [], notices: [] }, verifiedNativePages);
   // Details already read stay applied while the next set is fetched, and aren't asked for again.
   const [readDetails, setReadDetails] = useState<Record<string, import('@/lib/fedizen-feed').FedizenPost>>({});
   const toRead = nativeCardsToRead(merged).filter(ref => !readDetails[ref]);
@@ -93,14 +97,18 @@ export function useFedizen() {
       const r = await nativeDetails({ data: { expectedAtlasUserId: id, statusIds: toRead } });
       return r.status === 'available' ? r.posts : {};
     },
-    enabled: !!id && toRead.length > 0,
-    staleTime: 5 * 60_000,
+    enabled: !!id && toRead.length > 0 && !!safeHome,
+    // A prior enrichment from GraphQL/REST may have become invisible after
+    // an external edit, delete, circle/membership or moderator action.
+    staleTime: 0, gcTime: 0, refetchOnMount: 'always',
     retry: false,
     refetchOnWindowFocus: false,
   });
+  const verifiedDetails = details.isFetchedAfterMount && details.isSuccess
+    ? details.data : undefined;
   useEffect(() => {
-    if (details.data && Object.keys(details.data).length) setReadDetails(d => ({ ...d, ...details.data }));
-  }, [details.data]);
+    if (verifiedDetails && Object.keys(verifiedDetails).length) setReadDetails(d => ({ ...d, ...verifiedDetails }));
+  }, [verifiedDetails]);
   useEffect(() => { setReadDetails({}); }, [id]);
   const embedded = typeof window !== 'undefined' && isEmbeddedPreview();
 
