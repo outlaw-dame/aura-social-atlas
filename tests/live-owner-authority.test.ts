@@ -212,7 +212,7 @@ describe('canonical owner-bound live stream authority', () => {
     expect(read).toContain('const allowed = await liveMayPublish(authority)');
     expect(session).toContain('readyHubFor(cfg, userId, 3_000, authority)');
     expect(session).toContain('await liveMayPublish(authority)');
-    expect(fallback).toContain('liveStream(userId, request.signal, authority)');
+    expect(fallback).toContain('liveStream(userId, abort.signal, authority)');
     expect(live).toContain('liveGrantMatches(authority, t)');
     expect(live).toContain('await liveMayPublish(authority)');
     expect(live).toContain('MAX_PENDING_LIVE_EVENTS = 64');
