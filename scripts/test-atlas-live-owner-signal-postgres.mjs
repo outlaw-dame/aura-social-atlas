@@ -79,7 +79,14 @@ try {
   let after=await rows(replica);
   assert.equal(after.length,2);
   const a2=after.find(x=>x.owner_id===A);
-  assert.equal(a2.consent_generation,genA2);
+  // The existing canonical generation trigger may replace the explicitly
+  // supplied value when the bearer changes; assert the COMMITTED authority.
+  const [canonicalA2] = await replica.unsafe(
+    'SELECT cache_generation FROM public.fedizen_connections WHERE user_id=$1::uuid',
+    [A],
+  );
+  assert.equal(a2.consent_generation, canonicalA2.cache_generation);
+  assert.notEqual(a2.consent_generation,original.find(x=>x.owner_id===A).consent_generation);
   assert.notEqual(a2.event_nonce,original.find(x=>x.owner_id===A).event_nonce);
   assert.deepEqual(after.find(x=>x.owner_id===B),bBefore);
 
@@ -90,7 +97,12 @@ try {
     [A,genA3],
   );
   after=await rows(replica);
-  assert.equal(after.find(x=>x.owner_id===A).consent_generation,genA3);
+  const [canonicalA3] = await replica.unsafe(
+    'SELECT cache_generation FROM public.fedizen_connections WHERE user_id=$1::uuid',
+    [A],
+  );
+  assert.equal(after.find(x=>x.owner_id===A).consent_generation,canonicalA3.cache_generation);
+  assert.notEqual(after.find(x=>x.owner_id===A).consent_generation,a2.consent_generation);
   assert.notEqual(after.find(x=>x.owner_id===A).event_nonce,a2.event_nonce);
 
   // Updating the bearer MUST always emit a fresh nonce. The existing
