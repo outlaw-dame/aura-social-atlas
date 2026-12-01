@@ -1,5 +1,15 @@
 # Removing the legacy Lovable Vite wrapper — isolated upstream parity gate
 
+## Retired SDK lockfile-prune stage (#369)
+
+The subsequent isolated PR #369 removes both unused `@lovable.dev` package declarations and the inactive OAuth bridge. An isolated Bun 1.4.3 regeneration from public npm initially pruned 35 orphaned entries with 799 retained names/versions/SRI hashes unchanged. Full CI then exposed an undeclared Node WebSocket test fixture that depended on transitive `ws` from the old wrapper. Atlas now declares the **previously locked `ws@8.22.0`** as an exact dev dependency, with its original SHA-512 checksum. A second regeneration proved the 799 retained entries unchanged and restored only that exact `ws` package: **800 entries total, 34 fewer than the original 834**. The temporary write-capable generation workflow was deleted before final review. This stage becomes the active repository state only after #369 merges and Railway successfully deploys it. Keep historical sections below for the audit trail; they do not authorize reintroducing Lovable.
+
+
+## Subsequent active-build cutover (separate PR #367)
+
+After the #365 candidate built and booted successfully, #367 switches `vite.config.ts` to **re-export** the same upstream plugin configuration. The enhanced parity job now additionally requires a real SSR `/auth` HTTP 200 and Atlas's HTML security headers, not just static files. Existing pinned package versions remain unchanged. The obsolete Lovable packages are *not* yet removed from `package.json`/`bun.lock`; those are reserved for a later frozen-lockfile cleanup PR. This paragraph supersedes the initial "candidate only" status below **once #367 has passed all CI, merged and successfully deployed to Railway**. Do not treat a passing build in GitHub as acceptance of production OAuth, cookies or all server functions.
+
+
 ## Active runtime (verified 2026-12-01)
 
 Atlas deploys GitHub `main` via Railway Node/Nitro and uses its own Supabase Auth/PostgreSQL. Lovable is retired: the login and database-target fallbacks were removed in #361. The remaining `@lovable.dev/vite-tanstack-config` package is a *build-only* wrapper; deleting it without a working replacement could break SSR and server functions.

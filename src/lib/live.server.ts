@@ -14,6 +14,7 @@
  * Durable Stream so tabs resume without missing events).
  */
 import { FEDIZEN, fromStatuses } from './fedizen-feed';
+import { onLocalOwnerConnectionChange } from './owner-connection-change.server';
 import { fromBonfireSse, fromMastoFrame, readSse, toSse, type LiveEvent } from './live-events';
 
 const MAX_MS = 25 * 60_000, HEARTBEAT_MS = 25_000;
@@ -45,6 +46,23 @@ export type Outgoing = { type: string } & Record<string, unknown>;
 const WS_OPEN_MS = 8_000;
 
 /**
+ * Local, owner-scoped active upstream registry. A server connection change
+ * terminates existing personal sockets even if the 15-second token cache has
+ * expired. This cannot revoke sockets on OTHER Railway replicas (#325).
+ * Never retain access tokens in the registry.
+ */
+const activeLiveByOwner = new Map<string, Set<() => void>>();
+export function closeLiveUpstreamsForOwner(ownerId: string): number {
+  const current = activeLiveByOwner.get(ownerId);
+  if (!current) return 0;
+  const closing = [...current];
+  for (const close of closing) close();
+  return closing.length;
+}
+onLocalOwnerConnectionChange(closeLiveUpstreamsForOwner);
+
+
+/**
  * Opens Fedizen's stream for `userId` and passes each event to `out`, in order: `ready` (with whether posts come too)
  * once connected, `off` (and the end) when there's no connection to Fedizen or access ended. `done` is called once,
  * when the upstream ends for any reason. Returns a function that closes it.
@@ -55,9 +73,15 @@ export function openUpstream(userId: string, out: (e: Outgoing) => void, done: (
   const finish = () => {
     if (closed) return;
     closed = true;
+    const live = activeLiveByOwner.get(userId);
+    live?.delete(finish);
+    if (live?.size === 0) activeLiveByOwner.delete(userId);
     cleanups.forEach(f => { try { f(); } catch { /* already gone */ } });
     done();
   };
+  const live = activeLiveByOwner.get(userId) ?? new Set<() => void>();
+  live.add(finish);
+  activeLiveByOwner.set(userId, live);
   let check: ((raw: unknown) => unknown | null) | null = null;
   // Events go out in the order they came in.
   let queue = Promise.resolve();
@@ -89,6 +113,7 @@ export function openUpstream(userId: string, out: (e: Outgoing) => void, done: (
       const res = await fetch(`${STREAM}?stream=user`, { headers: { ...auth, Upgrade: 'websocket', 'Sec-WebSocket-Protocol': t.access_token }, redirect: 'manual' });
       const ws = (res as Response & { webSocket?: CfSocket | null }).webSocket;
       if (res.status === 101 && ws) {
+        if (closed) { try { ws.close(1000, 'owner-changed'); } catch { /* gone */ } return; }
         ws.accept();
         cleanups.push(() => ws.close(1000, 'done'));
         ws.addEventListener('message', onFrame);
