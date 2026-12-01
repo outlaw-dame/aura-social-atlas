@@ -37,7 +37,6 @@ const GB = '20000000-0000-4000-8000-000000000003';
 const sha = value => createHash('sha256').update(value).digest('hex');
 const HA = sha('synthetic-owner-a-only');
 const HB = sha('synthetic-owner-b-only');
-const owner = name => name === 'A' ? A : B;
 const HEX = /^[a-f0-9]{64}$/;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 
@@ -82,6 +81,8 @@ function launch() {
   let nextId = 1;
   let readyResolve, readyReject;
   const ready = new Promise((resolve, reject) => { readyResolve = resolve; readyReject = reject; });
+  const readyTimer = setTimeout(() => readyReject(new Error('WORKER_START_TIMEOUT')), 4000);
+  ready.then(() => clearTimeout(readyTimer), () => clearTimeout(readyTimer));
   const pending = new Map();
   const rejectPending = () => {
     readyReject(new Error('WORKER_UNAVAILABLE'));
