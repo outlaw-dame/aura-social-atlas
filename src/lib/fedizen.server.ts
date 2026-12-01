@@ -324,8 +324,10 @@ export async function connectionFor(
  * The person's Fedizen connection, kept for CONNECTION_MS: every server function needs it, and a page asks for
  * several at once (Home, For You, notifications, circles…), each of which used to read it from Supabase again. Only
  * in this server's memory, never shared between people, and forgotten at once when the person connects or
- * disconnects here (forgetConnection), so a disconnect takes effect on the next request. (With more than one replica,
- * another replica could keep using a just-disconnected token for up to CONNECTION_MS; Fedizen has revoked it by then.)
+ * disconnects here (forgetConnection). On other replicas, a cached token can remain
+ * for up to CONNECTION_MS even after PostgreSQL deletion; remote OAuth
+ * revocation and the separate durable-grant witness must be treated as
+ * independent controls. Never claim this cache is cross-replica safe (#325).
  */
 const CONNECTION_MS = 15_000;
 type ConnectionValue = Awaited<ReturnType<typeof connectionFor>>;
@@ -491,8 +493,12 @@ async function issuingApps(db: Awaited<ReturnType<typeof admin>>, userId: string
 }
 
 /**
- * Disconnects Fedizen: revokes the grant at Fedizen, so the token stops working there too, then deletes Atlas's copy.
- * The local copy goes even if Fedizen can't be reached; the person can still revoke Atlas in Fedizen's settings.
+ * Disconnects Fedizen: withdraw Atlas's exact grant from PostgreSQL BEFORE
+ * waiting for the external OAuth issuer. On another app replica a revoked
+ * token can remain cached for 15 seconds; a slow or failed /oauth/revoke
+ * must not extend the lifetime of the canonical connection row as well.
+ * A provider revocation failure cannot restore the locally deleted grant.
+ * The remaining cross-process cached-token delivery race is tracked in #325.
  */
 export async function disconnect(userId: string): Promise<{ revoked: boolean }> {
   // Fence known owner grants synchronously, BEFORE a potentially slow
@@ -505,23 +511,28 @@ export async function disconnect(userId: string): Promise<{ revoked: boolean }> 
     // A DB failure cannot be mistaken for a confirmed disconnect.
     const conn = await connectionFor(db, userId);
     if (conn?.access_token) retireAccountGrant(await accountKey(conn.access_token));
-    let revoked = false;
-    if (conn?.access_token) revoked = await revokeFedizenToken(conn.access_token, await issuingApps(db, userId));
-    // One atomic SQL operation compares the existing row to a SHA-256
-    // fingerprint and deletes only the exact old grant. Never place a raw
-    // OAuth bearer in a PostgREST URL filter, logs or a client-visible field.
-    // Missing migration/error must fail closed, not fall back to an unsafe
-    // unconditional owner delete.
-    if (conn?.access_token) {
+    if (!conn?.access_token) return { revoked: false };
+    // Resolve the issuing OAuth registration WHILE the row exists; only the
+    // registration metadata is retained. Never revoke a newly replaced grant
+    // if our compare-and-delete fails.
+    const apps = await issuingApps(db, userId);
+    const { withdrawThenRevoke } = await import('./fedizen-disconnect-order');
+    const revoked = await withdrawThenRevoke(async () => {
+      // Atomic service-role SQL CAS: no bearer in URL parameters or logs.
+      // Missing migration, DB failure or concurrent owner replacement
+      // prevents external token revocation as well as false success.
       const { data, error } = await db.rpc('atlas_disconnect_fedizen_grant', {
         p_user_id: userId,
         p_grant_sha256: await grantSha256(conn.access_token),
       });
       if (error) throw new Error('Could not disconnect Fedizen account.');
-      if (data !== true) throw new Error('Fedizen connection changed during disconnect.');
-    }
-    await forgetConnection(userId);
-    if (conn?.access_token) retireAccountGrant(await accountKey(conn.access_token));
+      if (data !== true) return false;
+      // Fence THIS process immediately at successful withdrawal. The DB row
+      // is already gone for other replicas, even if Fedizen then hangs.
+      await forgetConnection(userId);
+      retireAccountGrant(await accountKey(conn.access_token));
+      return true;
+    }, () => revokeFedizenToken(conn.access_token, apps));
     return { revoked };
   } finally {
     // Keep the retirement tombstone (separate bounded table), but release

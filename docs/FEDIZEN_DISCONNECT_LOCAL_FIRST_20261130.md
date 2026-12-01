@@ -1,0 +1,29 @@
+# Atlas P0: withdraw Fedizen grant before remote OAuth revocation
+
+**Date:** November 30, 2026 Eastern. **Branch:** `security/fedizen-withdraw-before-oauth-revoke-20261130`. **Scope:** narrowly extract one proven security fix from the separate unmerged Phase 10–14 stack, without its feature flags or database migration.
+
+## Previous failure mode on deployed main
+
+The existing `disconnect(userId)` locally retired the process-known token, then awaited Fedizen's external `POST /oauth/revoke` (up to 8 seconds per OAuth client registration) **before** executing `atlas_disconnect_fedizen_grant` on the canonical `fedizen_connections` row. A different Railway replica could continue to obtain that still-present grant until the remote operation returned, including when the issuer never confirms revocation. The process-local `changingConnections` set does not cross replicas.
+
+## Fix and durable invariant
+
+The connection change still begins with local token/moderation fencing and a server-only `connectionFor` read. To preserve the issuing OAuth registration, metadata is retrieved while the old owner row exists. The handler then calls `withdrawThenRevoke`:
+
+1. **Withdraw** with one service-role `atlas_disconnect_fedizen_grant(p_user_id, p_grant_sha256)` RPC, matching the exact old bearer hash atomically. Missing migration, SQL failure or false CAS means the remote revoke callback **never starts**. A concurrent replacement cannot be deleted by the old token's SHA. No raw bearer travels in a URL, log or client response.
+2. **Fence the local process immediately after the successful CAS** via `forgetConnection(userId)` and `retireAccountGrant(key)`; the owner row has already been removed from PostgreSQL.
+3. **Only then** attempt the existing bounded, best-effort `revokeFedizenToken(token, apps)`. It uses the issuing OAuth client's credentials and the fixed Fedizen origin, no automatic replay of ambiguous remote writes. An upstream failure yields `{revoked:false}` while the Atlas row stays deleted.
+
+The coordinator is a pure, minimal two-callback helper so tests can freeze the remote request **after** the local CAS: the other owner remains unchanged, the stale row is demonstrably gone, rejected CAS means zero revoke traffic, and a remote failure cannot roll back Atlas authority.
+
+## Known residuals / no false release claim
+
+- **#325 remains OPEN:** another replica might hold the old OAuth bearer in its 15-second token cache or a private batch until a durable, enabled grant witness rejects it; the unmerged Phase 10–14 SQL pre/postflight is OFF and itself cannot close the final delivery race. The local-first CAS removes the long *remote revoke delay* from the canonical DB row, not all stale-body/stream risks.
+- **#344 remains OPEN:** current provider does not expose an accepted durable, owner-scoped revision for already cached older posts after edits, deletes, audience or moderation changes. Grant deletion is not a content revision.
+- Remote bearer revocation's best-effort status remains separate from Atlas's local deletion. A previously issued bearer might still be valid directly at Fedizen if its issuer is unreachable; OAuth owner should be able to revoke it at Fedizen.
+- The issuing OAuth registration lookup happens before the atomic CAS, while the old row exists. The improvement closes the potentially much longer network wait, but cannot certify cross-replica linearizability during this metadata lookup. Further work must include a fully fenced distributed owner-grant admission contract.
+- An OAuth provider unexpectedly reissuing the exact same bearer during concurrent reconnection, provider 401/403 behavior and two-real-Railway-replica failure tests remain mandatory acceptance scenarios. No assertion of completed production certification without them.
+
+## Acceptance and risk controls
+
+The candidate is isolated from the stacked security branch; it uses the already present SQL CAS migration, has no additional persistent state or dependency, sends no new external request, and never retries remote mutations. Test locally/CI: `bun test tests/fedizen-disconnect-order.test.ts tests/fedizen-grant-retirement.test.ts`, full Bun security tests, TypeScript, Atlas and Device Lab builds, PostgreSQL tests. Require independent exact-head security review of the caller, auth ownership, branch protection, tests and migration ACL; then two consented accounts across actual replicas, slow/failed issuer and concurrent rotation under staging before claiming #325 done. Do not enable dormant Phase 10–14 features or migrate production as part of this extraction.

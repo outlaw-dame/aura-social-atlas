@@ -1,0 +1,88 @@
+import { describe, expect, test } from 'bun:test';
+import { readFileSync } from 'node:fs';
+import { withdrawThenRevoke } from '../src/lib/fedizen-disconnect-order';
+
+describe('Fedizen local-first disconnect / P0 #325', () => {
+  test('a slow or failing remote issuer cannot keep the Atlas row authorized', async () => {
+    const rows = new Map([['alice', 'old-token'], ['bob', 'bob-token']]);
+    let enterRemote!: () => void, finishRemote!: () => void;
+    const remoteStarted = new Promise<void>(resolve => { enterRemote = resolve; });
+    const remoteWait = new Promise<void>(resolve => { finishRemote = resolve; });
+    const calls: string[] = [];
+    const result = withdrawThenRevoke(
+      async () => {
+        calls.push('local-CAS');
+        return rows.delete('alice');
+      },
+      async () => {
+        calls.push('remote-started');
+        enterRemote();
+        await remoteWait; // controlled failed /oauth/revoke, no timer/sleep
+        calls.push('remote-failed');
+        return false;
+      },
+    );
+    await remoteStarted;
+    expect(rows.has('alice')).toBe(false);
+    expect(rows.get('bob')).toBe('bob-token');
+    expect(calls).toEqual(['local-CAS', 'remote-started']);
+    finishRemote();
+    expect(await result).toBe(false);
+    expect(rows.has('alice')).toBe(false);
+    expect(calls).toEqual(['local-CAS', 'remote-started', 'remote-failed']);
+  });
+
+  test('a concurrently replaced token is never revoked or deleted', async () => {
+    const rows = new Map([['alice', 'new-token']]);
+    let attemptedRemote = 0;
+    await expect(withdrawThenRevoke(
+      async () => {
+        if (rows.get('alice') !== 'old-token') return false;
+        return rows.delete('alice');
+      },
+      async () => { attemptedRemote++; return true; },
+    )).rejects.toThrow('Fedizen connection changed during disconnect.');
+    expect(rows.get('alice')).toBe('new-token');
+    expect(attemptedRemote).toBe(0);
+  });
+
+  test('missing/failed PostgreSQL CAS never calls the remote issuer', async () => {
+    for (const action of [
+      async () => false,
+      async (): Promise<boolean> => { throw new Error('DB_UNREACHABLE'); },
+    ]) {
+      let calls = 0;
+      await expect(withdrawThenRevoke(action, async () => { calls++; return true; })).rejects.toThrow();
+      expect(calls).toBe(0);
+    }
+  });
+
+  test('a confirmed local withdrawal is not rolled back if remote revoke throws', async () => {
+    let removed = false;
+    await expect(withdrawThenRevoke(
+      async () => { removed = true; return true; },
+      async (): Promise<boolean> => { throw new Error('issuer timeout'); },
+    )).rejects.toThrow('issuer timeout');
+    expect(removed).toBe(true);
+  });
+
+  test('the real owner handler commits the correct SHA-256 CAS before calling revoke', () => {
+    const server = readFileSync('src/lib/fedizen.server.ts', 'utf8');
+    const body = server.slice(server.indexOf('export async function disconnect('),
+      server.indexOf('/** Server-side schema projection', server.indexOf('export async function disconnect(')));
+    const apps = body.indexOf('await issuingApps(db, userId)');
+    const coordinator = body.indexOf('withdrawThenRevoke(async () =>');
+    const localDelete = body.indexOf("await db.rpc('atlas_disconnect_fedizen_grant'");
+    const localFence = body.indexOf('await forgetConnection(userId);', localDelete);
+    const remote = body.indexOf('() => revokeFedizenToken(conn.access_token, apps)');
+    expect(apps).toBeGreaterThan(0);
+    expect(apps).toBeLessThan(coordinator);
+    expect(coordinator).toBeLessThan(localDelete);
+    expect(localDelete).toBeLessThan(localFence);
+    expect(localFence).toBeLessThan(remote);
+    expect(body).toContain('p_grant_sha256: await grantSha256(conn.access_token)');
+    expect(body).toContain('if (data !== true) return false;');
+    expect(body).not.toContain('await revokeFedizenToken(conn.access_token, await issuingApps(db, userId))');
+    expect(body).not.toContain(".eq('access_token', conn.access_token)");
+  });
+});
