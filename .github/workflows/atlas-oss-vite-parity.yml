@@ -84,6 +84,6 @@ jobs:
             exit 1
           fi
           grep -Eq 'Sign in to Atlas|Sign in · Atlas' /tmp/atlas-auth.html
-          tr -d '\r' </tmp/atlas-auth.headers | grep -Eiq '^x-content-type-options: nosniff
+          tr -d '\r' </tmp/atlas-auth.headers | grep -Eiq '^x-content-type-options: nosniff$'
           tr -d '\r' </tmp/atlas-auth.headers | grep -Eiq '^content-security-policy: .*object-src'
           echo 'PASS: upstream pinned OSS Node build boots, serves static files, SSR /auth and Atlas security headers'
