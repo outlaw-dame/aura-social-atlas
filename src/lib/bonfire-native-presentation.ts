@@ -193,6 +193,22 @@ export function reconcileCachedHome(
   return (cached.nativeReadEnabled === true) === enabled ? { refetch: false } : { refetch: false, patch: { nativeReadEnabled: enabled } };
 }
 
+/** Query keys bind a REST-hydrated native card to BOTH currently loaded
+ * provider responses. Prior status bodies must never be silently reused
+ * when Home or native pages are re-read for the same Atlas owner (#344).
+ * These timestamps are LOCAL cache generations, NOT Fedizen authorization
+ * revisions and do not certify content while a page remains mounted.
+ * Keep refs separate (joining with commas admits ambiguous combinations).
+ */
+export function nativeDetailsQueryKey(
+  ownerId: string | undefined,
+  homeGeneration: number,
+  nativeGeneration: number,
+  refs: readonly string[],
+) {
+  return ['bonfire-native-details', ownerId, homeGeneration, nativeGeneration, ...refs] as const;
+}
+
 /**
  * Native Home with the details read after the first load (getNativeHomeDetails) in place of the GraphQL-only cards
  * they belong to. A card keeps its GraphQL id and booster; one still unread stays as it is.
