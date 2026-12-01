@@ -76,7 +76,18 @@ describe('Native GraphQL rollout avoids unnecessary authenticated requests', () 
     expect(shouldRequestNativeBonfireHome(false, { ...rest, nativeReadEnabled: true })).toBe(false);
     expect(shouldRequestNativeBonfireHome(true, { ...rest, connected: false, nativeReadEnabled: true })).toBe(false);
     expect(shouldRequestNativeBonfireHome(true, { ...rest, nativeReadEnabled: true, error: 'expired' })).toBe(false);
+    expect(shouldRequestNativeBonfireHome(true, { ...rest, nativeReadEnabled: true, error: 'unavailable' })).toBe(false);
     expect(shouldRequestNativeBonfireHome(true, { ...rest, nativeReadEnabled: false })).toBe(false);
+  });
+
+  test('REST provider refusal cannot be silently bypassed by cached native Home', () => {
+    for (const error of ['expired', 'unavailable'] as const) {
+      const denied = { ...rest, error, nativeReadEnabled: true };
+      expect(shouldRequestNativeBonfireHome(true, denied)).toBe(false);
+      expect(mergeNativeBonfirePages(denied, [native])).toBeUndefined();
+      expect(selectBonfireHome(denied, native).source).toBe('rest');
+      expect(selectBonfireHome(denied, native).posts).toEqual(denied.posts);
+    }
   });
 
   test('an explicitly operator-enabled authenticated connection may query native', () => {
