@@ -73,6 +73,21 @@ describe('owner-scoped live socket withdrawal', () => {
 });
 
 describe('Live updates stream', () => {
+  test('a pre-aborted HTTP live request never starts a provider lookup or upstream', async () => {
+    const oldServer = liveDeps.server;
+    let lookedUp = 0;
+    liveDeps.server = async () => { lookedUp++; return oldServer(); };
+    const abort = new AbortController();
+    abort.abort();
+    try {
+      const reader = liveStream('u1', abort.signal).getReader();
+      expect((await reader.read()).done).toBe(true);
+      expect(lookedUp).toBe(0);
+    } finally {
+      liveDeps.server = oldServer;
+    }
+  });
+
   test('not connected to Fedizen: says so and ends', async () => {
     const out = await readAll(liveStream('nobody', new AbortController().signal), () => false);
     expect(out).toContain('"type":"off","reason":"not-connected"');
