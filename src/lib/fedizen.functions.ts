@@ -841,8 +841,10 @@ export const getFollowedTags = createServerFn({ method: 'GET' }).middleware([req
   .inputValidator(d => me.parse(d))
   .handler(async ({ data, context }): Promise<{ tags: string[]; names?: string[]; full?: boolean; variants?: Record<string, string>; error?: Problem }> => {
     assertFedizenSessionIntent(data.expectedAtlasUserId, context.userId);
-    const c = await connection(context.userId);
+    const c = await connection(context.userId).catch(() => ({ error: 'authorization-unverified' as const }));
     if ('error' in c) return { tags: [], error: c.error };
+    return witnessedPrivateRead(context.userId, c.token,
+      async (): Promise<{ tags: string[]; names?: string[]; full?: boolean; variants?: Record<string, string>; error?: Problem }> => {
     const { fedizenGet } = await import('./fedizen.server');
     const r = await fedizenGet(c.token, '/api/v1/followed_tags?limit=200').catch(() => null);
     if (!r || r.status !== 200) return { tags: [], error: r ? problem(r.status) : 'unavailable' };
@@ -853,6 +855,7 @@ export const getFollowedTags = createServerFn({ method: 'GET' }).middleware([req
     const variants: Record<string, string> = {};
     for (const [tag, vs] of await storedVariants(context.userId)) if (tags.includes(tag)) for (const v of vs) variants[v] ??= tag;
     return { tags, names, full: names.length >= 200, variants };
+    }, error => ({ tags: [], error }));
   });
 
 /** Follow or unfollow a hashtag from the person's Fedizen account, as Mastodon does: one tap on the tag's page. */
@@ -966,11 +969,14 @@ export const getFedizenTagFeed = createServerFn({ method: 'GET' }).middleware([r
   .inputValidator(d => me.extend({ tag: z.string().regex(/^[\p{L}\p{N}_]{1,100}$/u), max: cursorInput.optional() }).parse(d))
   .handler(async ({ data, context }): Promise<{ posts: FedizenPost[]; next?: string; error?: Problem }> => {
     assertFedizenSessionIntent(data.expectedAtlasUserId, context.userId);
-    const c = await connection(context.userId);
+    const c = await connection(context.userId).catch(() => ({ error: 'authorization-unverified' as const }));
     if ('error' in c) return { posts: [], error: c.error };
-    const r = await timelinePage(c.token, `/api/v1/timelines/tag/${encodeURIComponent(data.tag)}?limit=20`, data.max);
+    return witnessedPrivateRead(context.userId, c.token,
+      async (): Promise<{ posts: FedizenPost[]; next?: string; error?: Problem }> => {
+    const r = await timelinePage(c.token, `/api/v1/timelines/tag/${encodeURIComponent(data.tag)}?limit=20`, data.max, true);
     if (r.status !== 200) return { posts: [], error: r.status ? problem(r.status) : 'unavailable' };
     return { posts: r.posts, ...(r.next ? { next: r.next } : {}) };
+    }, error => ({ posts: [], error }));
   });
 
 /** Fedizen's Local timeline (its own members' public posts) as the person reads it, so each post can be acted on;
@@ -1307,8 +1313,10 @@ export const getFedizenPostSource = createServerFn({ method: 'GET' }).middleware
   .inputValidator(d => me.extend({ statusId }).parse(d))
   .handler(async ({ data, context }): Promise<{ ok: true; text: string; cw: string } | { ok: false; error: Problem | 'not-found' }> => {
     assertFedizenSessionIntent(data.expectedAtlasUserId, context.userId);
-    const c = await connection(context.userId, true);
+    const c = await connection(context.userId, true).catch(() => ({ error: 'authorization-unverified' as const }));
     if ('error' in c) return { ok: false, error: c.error };
+    return witnessedPrivateRead(context.userId, c.token,
+      async (): Promise<{ ok: true; text: string; cw: string } | { ok: false; error: Problem | 'not-found' }> => {
     const { fedizenGet } = await import('./fedizen.server');
     const { htmlToParagraphs } = await import('./spotlight');
     const r = await fedizenGet(c.token, `/api/v1/statuses/${data.statusId}/source`).catch(() => null);
@@ -1317,6 +1325,7 @@ export const getFedizenPostSource = createServerFn({ method: 'GET' }).middleware
     const raw = src.text ?? '';
     const text = /<[a-z][^>]*>/i.test(raw) ? htmlToParagraphs(raw).join('\n\n') : raw;
     return { ok: true, text, cw: (src.spoiler_text ?? '').trim() };
+    }, error => ({ ok: false, error }));
   });
 
 /** Edits the text and content warning of one of your own posts (Mastodon PUT /statuses/:id; Bonfire update_status). */
@@ -1475,12 +1484,18 @@ export const searchFedizenPosts = createServerFn({ method: 'GET' }).middleware([
   .inputValidator(d => me.extend({ q: z.string().trim().min(2).max(200), related: z.array(z.string().trim().min(2).max(40)).max(4).default([]) }).parse(d))
   .handler(async ({ data, context }): Promise<{ posts: FedizenPost[]; error?: Problem; related?: string[] }> => {
     assertFedizenSessionIntent(data.expectedAtlasUserId, context.userId);
-    const c = await connection(context.userId);
+    const c = await connection(context.userId).catch(() => ({ error: 'authorization-unverified' as const }));
     if ('error' in c) return { posts: [], error: c.error };
+    return witnessedPrivateRead(context.userId, c.token,
+      async (): Promise<{ posts: FedizenPost[]; error?: Problem; related?: string[] }> => {
     const { fedizenGet } = await import('./fedizen.server');
     const seen = new Set([data.q.toLowerCase()]);
     const related = data.related.filter(t => { const k = t.toLowerCase(); if (seen.has(k)) return false; seen.add(k); return true; });
     const runs = await Promise.all([data.q, ...related].map(q => fedizenGet(c.token, `/api/v2/search?q=${encodeURIComponent(q)}&type=statuses&limit=20`).catch(() => null)));
+    // A current 401/403 from ANY parallel personalized search dominates
+    // other 200 responses. Never emit partial posts with a revoked grant.
+    const denied = runs.map(r => r?.status).find(status => status === 401 || status === 403);
+    if (denied) return { posts: [], error: problem(denied) };
     const first = runs[0];
     if (!first || first.status !== 200) {
       if (!runs.some(r => r?.status === 200)) return { posts: [], error: first ? problem(first.status) : 'unavailable' };
@@ -1496,6 +1511,7 @@ export const searchFedizenPosts = createServerFn({ method: 'GET' }).middleware([
     });
     const ranked = [...score.values()].sort((a, b) => Number(b.exact) - Number(a.exact) || b.hits - a.hits || b.at - a.at).slice(0, 30).map(x => x.status);
     return { posts: await withArticleAuthors(fromStatuses(ranked as never), 1500, c.token), ...(related.length ? { related } : {}) };
+    }, error => ({ posts: [], error }));
   });
 
 /* ── Mute, report, who reacted, liked posts, hashtag suggestions ──────────────────────────────────── */
@@ -1581,8 +1597,10 @@ export const getWhoReacted = createServerFn({ method: 'GET' }).middleware([requi
   .inputValidator(d => me.extend({ statusId, kind: z.enum(['like', 'boost']) }).parse(d))
   .handler(async ({ data, context }): Promise<{ people: (FedizenPerson & { acct?: string; actor?: string })[]; error?: Problem }> => {
     assertFedizenSessionIntent(data.expectedAtlasUserId, context.userId);
-    const c = await connection(context.userId);
+    const c = await connection(context.userId).catch(() => ({ error: 'authorization-unverified' as const }));
     if ('error' in c) return { people: [], error: c.error };
+    return witnessedPrivateRead(context.userId, c.token,
+      async (): Promise<{ people: (FedizenPerson & { acct?: string; actor?: string })[]; error?: Problem }> => {
     const { fedizenGet } = await import('./fedizen.server');
     const { fullAcct } = await import('./fedizen-feed');
     const { isPublicHttpsUrl } = await import('./article-author');
@@ -1593,6 +1611,7 @@ export const getWhoReacted = createServerFn({ method: 'GET' }).middleware([requi
       const acct = fullAcct(raw[i]?.acct), actor = [raw[i]?.uri, raw[i]?.url].find(u => isPublicHttpsUrl(u ?? undefined)) ?? undefined;
       return { ...p, ...(acct ? { acct } : {}), ...(actor ? { actor } : {}) };
     }) };
+    }, error => ({ people: [], error }));
   });
 
 /** Posts you liked, newest first (Mastodon /favourites). */
@@ -1600,11 +1619,14 @@ export const getLikedPosts = createServerFn({ method: 'GET' }).middleware([requi
   .inputValidator(d => me.parse(d))
   .handler(async ({ data, context }): Promise<{ posts: FedizenPost[]; error?: Problem }> => {
     assertFedizenSessionIntent(data.expectedAtlasUserId, context.userId);
-    const c = await connection(context.userId);
+    const c = await connection(context.userId).catch(() => ({ error: 'authorization-unverified' as const }));
     if ('error' in c) return { posts: [], error: c.error };
+    return witnessedPrivateRead(context.userId, c.token,
+      async (): Promise<{ posts: FedizenPost[]; error?: Problem }> => {
     const { fedizenGet } = await import('./fedizen.server');
     const r = await fedizenGet(c.token, '/api/v1/favourites?limit=40').catch(() => null);
     return r?.status === 200 ? { posts: await withArticleAuthors(fromStatuses(r.data as never).map(p => ({ ...p, liked: true })), 2000, c.token) } : { posts: [], error: r ? problem(r.status) : 'unavailable' };
+    }, error => ({ posts: [], error }));
   });
 
 /** Hashtags starting with what's typed after "#" (Mastodon v2 search, hashtags), for the composer. */
