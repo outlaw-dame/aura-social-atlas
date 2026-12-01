@@ -18,6 +18,12 @@ The coordinator is a pure, minimal two-callback helper so tests can freeze the r
 
 **Disposable database acceptance fixture:** `scripts/test-fedizen-disconnect-postgres.mjs` opens **two independent PostgreSQL connections** after applying the real ownership/CAS migrations. It pauses the simulated remote issuer after the writer's committed SHA-256 removal, then has the independent reader confirm the old row is absent and a second owner's row still exists. It also verifies stale CAS cannot revoke a replacement grant. The fixture refuses non-local/non-disposable connection URLs; no real OAuth request is sent. The `Fedizen OAuth ownership migration integration tests` GitHub Actions workflow now runs it on any disconnect-helper/handler change.
 
+## Issuer-metadata uncertainty containment
+
+Further review found that the post-CAS OAuth-registration selection treated an unavailable or malformed issuing-`client_id` read exactly like a verified legacy `null` value. Likewise, when a **known** issuer registration was absent, the selection could fall through to unrelated recent registrations. That is not a valid basis for remote token revocation, especially during consent rotation.
+
+The handler now distinguishes **known** (nonempty issuer ID: attempt only that registration), **verified legacy** (literal SQL `null`: at most four bounded fallback registrations), and **unknown** (SQL error, absent row, missing/malformed issuer field: no remote revoke). If the known registration cannot be found/read, do not attempt unrelated credentials. The exact old grant still gets locally withdrawn first through PostgreSQL CAS; the response reports `revoked:false` if issuer revocation cannot be verified. This is fail-closed, with no new provider calls or retry and no impact on a separate account's grant.
+
 ## Known residuals / no false release claim
 
 - **#325 remains OPEN:** another replica might hold the old OAuth bearer in its 15-second token cache or a private batch until a durable, enabled grant witness rejects it; the unmerged Phase 10–14 SQL pre/postflight is OFF and itself cannot close the final delivery race. The local-first CAS removes the long *remote revoke delay* from the canonical DB row, not all stale-body/stream risks.
