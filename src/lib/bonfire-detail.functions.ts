@@ -59,12 +59,16 @@ export const getNativeBonfireDetail = createServerFn({ method: 'GET' })
         const profile = await detailReads.readNativeBonfireProfile(
           connection.accessToken, data.selector,
         );
+        if (!(await connection.ownerBatch.mayPublish()))
+          return { ...base, status: 'authorization-required' };
         return { ...base, status: 'available', profile };
       }
 
       const post = await detailReads.readNativeBonfirePost(
         connection.accessToken, data.id,
       );
+      if (!(await connection.ownerBatch.mayPublish()))
+        return { ...base, status: 'authorization-required' };
       return { ...base, status: 'available', post };
     } catch {
       // Never expose private upstream errors, GraphQL selection sets, identities

@@ -99,6 +99,48 @@ describe('Atlas-to-Fedizen actual verified connection authorization boundary', (
     expect(f.me).not.toHaveBeenCalled();
   });
 
+  test('canonical owner refusal happens before any private GraphQL Me request', async () => {
+    const f = fixture();
+    const witness = mock(async () => null);
+    const result = await verifiedNativeBonfireConnection(A, A, {
+      ...f.dependencies, beginOwnerBatch: witness,
+    });
+    expect(result).toEqual({ status: 'authorization-required' });
+    expect(f.db).toHaveBeenCalledTimes(1);
+    expect(witness).toHaveBeenCalledTimes(1);
+    expect(f.me).not.toHaveBeenCalled();
+  });
+
+  test('revocation during the awaited GraphQL Me read refuses the linked account', async () => {
+    const f = fixture();
+    const mayPublish = mock(async () => false);
+    const result = await verifiedNativeBonfireConnection(A, A, {
+      ...f.dependencies,
+      beginOwnerBatch: async () => ({ mayPublish, mayWrite: async () => false }),
+    });
+    expect(result).toEqual({ status: 'authorization-required' });
+    expect(f.me).toHaveBeenCalledTimes(1);
+    expect(mayPublish).toHaveBeenCalledTimes(1);
+  });
+
+  test('a valid identity still carries a publisher witness for the later private response', async () => {
+    const f = fixture();
+    let authorized = true;
+    const result = await verifiedNativeBonfireConnection(A, A, {
+      ...f.dependencies,
+      beginOwnerBatch: async () => ({
+        mayPublish: async () => authorized,
+        mayWrite: async () => authorized,
+      }),
+    });
+    expect(result.status).toBe('available');
+    if (result.status !== 'available') throw Error('expected verified owner');
+    expect(await result.ownerBatch.mayPublish()).toBe(true);
+    authorized = false; // canonical disconnect on another process, AFTER Me
+    expect(await result.ownerBatch.mayPublish()).toBe(false);
+    expect(await result.ownerBatch.mayWrite()).toBe(false);
+  });
+
   test('the server-boundary error never includes A/B IDs or secrets', async () => {
     const f = fixture();
     let errorText = '';

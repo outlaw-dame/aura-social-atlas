@@ -97,6 +97,31 @@ describe('owner-bound SQL witness for private provider batches', () => {
     expect(await beginOwnerReadBatch(A, { access_token: token, cache_generation: G1 }, async () => true, true)).toBeNull();
   });
 
+  test('a legitimate GraphQL mutation invalidates read epochs but not its owner grant', async () => {
+    const token = 'mutation-with-uncached-profile';
+    const key = await accountKey(token);
+    const batch = await beginOwnerReadBatch(A, { access_token: token, cache_generation: G1 },
+      async () => true, true);
+    expect(batch).not.toBeNull();
+    forgetAccountReads(key); // GraphQL mutation does this BEFORE dispatch and after reply.
+    expect(await batch!.mayPublish()).toBe(false);
+    expect(await batch!.mayWrite()).toBe(true); // Same grant, no false failed write.
+  });
+
+  test('same-bearer reconsent and disconnect also refuse late mutation responses', async () => {
+    const token = 'mutation-revoked';
+    const key = await accountKey(token);
+    let authorized = true;
+    const batch = await beginOwnerReadBatch(A, { access_token: token, cache_generation: G1 },
+      async () => authorized, true);
+    expect(batch).not.toBeNull();
+    authorized = false; // Different replica deletes canonical owner row.
+    expect(await batch!.mayWrite()).toBe(false);
+    authorized = true;
+    retireAccountGrant(key); // Local disconnect fences grant epochs, too.
+    expect(await batch!.mayWrite()).toBe(false);
+  });
+
   test('off-by-default version adds no SQL work, but still fences local read epochs', async () => {
     let reads = 0;
     const check = async () => { reads++; throw Error('must not run'); };

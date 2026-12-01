@@ -84,11 +84,14 @@ export const getNativeBonfireSnapshot = createServerFn({ method: 'GET' })
         return { ...base, status: 'identity-unverified' };
       }
       const normalizedNotifications = native.normalizeNativeBonfireNotifications(notifications);
+      const posts = await hydratedHome(native, home, connection.accessToken);
+      if (!(await connection.ownerBatch.mayPublish()))
+        return { ...base, status: 'authorization-required' };
       return {
         status: 'available',
         identity: connection.identity,
         restAccountHandle: connection.accountHandle,
-        posts: await hydratedHome(native, home, connection.accessToken),
+        posts,
         notices: normalizedNotifications.notices,
         homeEndCursor: home.pageInfo.endCursor ?? null,
         homeHasNextPage: home.pageInfo.hasNextPage,
@@ -146,12 +149,15 @@ export const getNativeBonfireHomeContinuation = createServerFn({ method: 'GET' }
         (!home.pageInfo.endCursor || home.pageInfo.endCursor === data.after)) {
         return { ...base, status: 'unavailable' };
       }
+      const posts = await hydratedHome(native, home, connection.accessToken);
+      if (!(await connection.ownerBatch.mayPublish()))
+        return { ...base, status: 'authorization-required' };
       return {
         ...base,
         status: 'available',
         identity: connection.identity,
         restAccountHandle: connection.accountHandle,
-        posts: await hydratedHome(native, home, connection.accessToken),
+        posts,
         homeEndCursor: home.pageInfo.endCursor ?? null,
         homeHasNextPage: home.pageInfo.hasNextPage,
       };
@@ -186,6 +192,8 @@ export const getNativeHomeDetails = createServerFn({ method: 'POST' })
       }, 8000);
       const ids = [...found.keys()];
       const enriched = await withArticleAuthors(ids.map(id => found.get(id)!), 2000, connection.accessToken);
+      if (!(await connection.ownerBatch.mayPublish()))
+        return { status: 'authorization-required', posts: {} };
       return { status: 'available', posts: Object.fromEntries(ids.map((id, i) => [id, enriched[i]])) };
     } catch {
       return { status: 'unavailable', posts: {} };
@@ -213,6 +221,8 @@ export const getNativeBonfireHomeLatest = createServerFn({ method: 'GET' })
       if (home.viewerAccountId !== connection.identity?.accountId) {
         return { status: 'identity-unverified', posts: [] };
       }
+      if (!(await connection.ownerBatch.mayPublish()))
+        return { status: 'authorization-required', posts: [] };
       return { status: 'available', posts: native.nativeLatestPreview(home) };
     } catch {
       return { status: 'unavailable', posts: [] };

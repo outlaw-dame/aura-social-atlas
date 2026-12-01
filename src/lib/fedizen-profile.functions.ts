@@ -26,6 +26,8 @@ export const getMyFedizenProfile = createServerFn({ method: 'GET' }).middleware(
       const c = await verifiedNativeBonfireConnection(data.expectedAtlasUserId, context.userId);
       if (c.status !== 'available') return { profile: null, canWrite: false, error: problemOf(c.status) };
       const profile = await readMyFedizenProfile(c.accessToken, c.identity.user!.id);
+      if (!(await c.ownerBatch.mayPublish()))
+        return { profile: null, canWrite: false, error: 'authorization-required' };
       return profile ? { profile, canWrite: hasScope(c.scope, 'write') } : { profile: null, canWrite: false, error: 'unavailable' };
     } catch (e) {
       return { profile: null, canWrite: false, error: isRateLimited(e) ? 'rate-limited' : 'unavailable' };
@@ -47,7 +49,15 @@ export const saveMyFedizenProfile = createServerFn({ method: 'POST' }).middlewar
       const c = await verifiedNativeBonfireConnection(data.expectedAtlasUserId, context.userId);
       if (c.status !== 'available') return { ok: false, error: problemOf(c.status) };
       if (!hasScope(c.scope, 'write')) return { ok: false, error: 'needs-permission' };
+      // A grant can be disconnected while GraphQL Me is being resolved.
+      // Confirm canonical consent immediately before the non-repeatable write.
+      if (!(await c.ownerBatch.mayWrite()))
+        return { ok: false, error: 'authorization-required' };
       const saved = await updateMyFedizenProfile(c.accessToken, c.identity.user!.id, data.profile);
+      // The GraphQL mutation invalidates read epochs itself; the grant epoch
+      // is stable through legitimate writes, but rotates on disconnect.
+      if (!(await c.ownerBatch.mayWrite()))
+        return { ok: false, error: 'authorization-required' };
       return saved ? { ok: true, profile: saved } : { ok: false, error: 'rejected' };
     } catch (e) {
       return { ok: false, error: isRateLimited(e) ? 'rate-limited' : (e as { kind?: string })?.kind === 'graphql' ? 'rejected' : 'unavailable' };
@@ -77,7 +87,11 @@ export const saveMyFedizenProfileImage = createServerFn({ method: 'POST' }).midd
       const c = await verifiedNativeBonfireConnection(data.expectedAtlasUserId, context.userId);
       if (c.status !== 'available') return { ok: false, error: problemOf(c.status) };
       if (!hasScope(c.scope, 'write')) return { ok: false, error: 'needs-permission' };
+      if (!(await c.ownerBatch.mayWrite()))
+        return { ok: false, error: 'authorization-required' };
       const url = await updateMyFedizenProfileImage(c.accessToken, c.identity.user!.id, data.kind, data.file, data.name);
+      if (!(await c.ownerBatch.mayWrite()))
+        return { ok: false, error: 'authorization-required' };
       return { ok: true, url };
     } catch (e) {
       const status = (e as { status?: number })?.status;
@@ -105,8 +119,12 @@ export const blockFedizenServer = createServerFn({ method: 'POST' }).middleware(
       if (!hasScope(c.scope, 'write')) return { ok: false, error: 'needs-permission' };
       const server = await serverIdFor(data.acct);
       if (!server) return { ok: false, error: 'not-found' };
+      if (!(await c.ownerBatch.mayWrite()))
+        return { ok: false, error: 'authorization-required' };
       const outcome = await blockServer(c.accessToken, server);
       (await import('./moderation-cache.server')).forgetModeration(context.userId);
+      if (!(await c.ownerBatch.mayWrite()))
+        return { ok: false, error: 'authorization-required' };
       return { ok: true, outcome };
     } catch (e) {
       return { ok: false, error: isRateLimited(e) ? 'rate-limited' : (e as { kind?: string })?.kind === 'graphql' ? 'rejected' : 'unavailable' };
