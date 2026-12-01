@@ -133,7 +133,7 @@ describe('owner-bound SQL witness for private provider batches', () => {
     expect(reads).toBe(0);
   });
 
-  test('five personal read endpoints have paired pre-dispatch and publish fences', () => {
+  test('five base feeds and the thread reader each have owner-bound publication fences', () => {
     const server = readFileSync('src/lib/fedizen.functions.ts', 'utf8');
     const names = [
       'getFedizenMessages', 'getFedizenHome', 'getGroupedNotifications',
@@ -145,7 +145,13 @@ describe('owner-bound SQL witness for private provider batches', () => {
       expect(section).toContain('ownerBatch.mayPublish()');
     }
     expect(server.match(/beginOwnerReadBatch\(context.userId, t\)/g)?.length).toBe(5);
-    expect(server.match(/ownerBatch.mayPublish\(\)/g)?.length).toBe(5);
+    // The conversation reader has one pre-dispatch witness and two guarded
+    // return branches (fresh post-only and fresh full context), not one.
+    const thread = server.slice(server.indexOf('export const getFedizenThread ='),
+      server.indexOf('/** People asking to follow you', server.indexOf('export const getFedizenThread =')));
+    expect(thread).toContain('beginOwnerReadBatch(context.userId, c.grant)');
+    expect(thread.match(/ownerBatch.mayPublish\(\)/g)?.length).toBe(2);
+    expect(server.match(/ownerBatch.mayPublish\(\)/g)?.length).toBe(7);
     const latest = server.slice(server.indexOf('export const getFedizenHomeLatest ='));
     expect(latest).toContain('n?.status === 401 || n?.status === 403');
   });
