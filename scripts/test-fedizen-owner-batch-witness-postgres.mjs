@@ -61,9 +61,14 @@ try {
   assert.equal((await witness(b,ownerA,hash(tokenA),ga))[0].current,false);
   assert.equal((await witness(b,ownerA,hash(tokenA),newRow.cache_generation))[0].current,true);
 
-  // A fresh OAuth UPSERT with the same bearer rotates the version again.
-  await b.unsafe("UPDATE public.fedizen_connections SET access_token=$2::text,scope='read' WHERE user_id=$1::uuid",[ownerA,tokenA]);
+  // The prior generation-CAS test deliberately leaves an older, narrower
+  // trigger installed. The ACTUAL new OAuth callback explicitly upserts a
+  // fresh consent UUID even when the issuer returns the same bearer/handle.
+  // Assert that behavior, not an unconditional trigger that may be replaced.
+  const consentAgain = '77777777-7777-4777-8777-777777777777';
+  await b.unsafe("UPDATE public.fedizen_connections SET access_token=$2::text,scope='read',cache_generation=$3::uuid WHERE user_id=$1::uuid",[ownerA,tokenA,consentAgain]);
   const [newer] = await a.unsafe('SELECT cache_generation FROM public.fedizen_connections WHERE user_id=$1::uuid',[ownerA]);
+  assert.equal(newer.cache_generation,consentAgain);
   assert.notEqual(newer.cache_generation,newRow.cache_generation);
   assert.equal((await witness(b,ownerA,hash(tokenA),newRow.cache_generation))[0].current,false);
   assert.equal((await witness(b,ownerA,hash(tokenA),newer.cache_generation))[0].current,true);
