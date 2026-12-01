@@ -16,6 +16,8 @@ import { ownerWitnessEnabled } from './fedizen-owner-batch-witness.server';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const RETRY_MS = [2_000, 5_000, 15_000, 30_000, 60_000] as const;
+/** Never allow a silent/half-open subscription handshake to last forever. */
+export const LIVE_SIGNAL_JOIN_DEADLINE_MS = 15_000;
 const MAX_HANDLERS = 8;
 
 export type RemoteGrantRetirement = {
@@ -86,20 +88,41 @@ export const ownerSignalDeps = {
     // has RLS enabled, no public SELECT grant, and no client-side handler.
     return supabaseAdmin as unknown as RealtimeClient;
   },
+  /** Injectable for deterministic timeout and late-ACK tests, not a rollout control. */
+  joinDeadlineMs: LIVE_SIGNAL_JOIN_DEADLINE_MS,
 };
 
 let channel: Channel | null = null;
 let client: RealtimeClient | null = null;
 let starting = false;
+let joined = false;
+let joinTimer: ReturnType<typeof setTimeout> | null = null;
 let retryTimer: ReturnType<typeof setTimeout> | null = null;
 let attempts = 0;
 let serial = 0;
 
+/** No account IDs or other sensitive state escape server memory. */
+export function liveOwnerSignalState(): {
+  phase: 'disabled' | 'idle' | 'connecting' | 'subscribed' | 'retrying';
+  retryAttempts: number;
+} {
+  if (!ownerSignalDeps.enabled()) return { phase: 'disabled', retryAttempts: attempts };
+  return {
+    phase: retryTimer ? 'retrying' :
+      joined ? 'subscribed' : starting || channel ? 'connecting' : 'idle',
+    retryAttempts: attempts,
+  };
+}
+
+function clearJoinTimer() {
+  if (!joinTimer) return;
+  clearTimeout(joinTimer);
+  joinTimer = null;
+}
 function scheduleRetry() {
   if (!ownerSignalDeps.enabled() || retryTimer) return;
   const delay = RETRY_MS[Math.min(attempts++, RETRY_MS.length - 1)];
-  // Bounded exponential backoff, with jitter to avoid a simultaneous
-  // reconnect spike when multiple Railway replicas lose Realtime together.
+  // Jitter bounds the reconnect burst if several replicas lose Realtime.
   retryTimer = setTimeout(() => {
     retryTimer = null;
     ensureLiveOwnerGrantSignal();
@@ -107,14 +130,47 @@ function scheduleRetry() {
   (retryTimer as { unref?: () => void }).unref?.();
 }
 
-/** Exactly one subscriber per PROCESS; called lazily from active live paths. */
+/**
+ * Fence all callbacks from a failed JOIN before waiting on SDK removal.
+ * A lingering removeChannel() must not produce parallel unbounded channels;
+ * retry follows its completion. Canonical SQL still gates every private byte.
+ */
+function retire(mine: number) {
+  if (serial !== mine) return;
+  ++serial;
+  clearJoinTimer();
+  const stale = channel, provider = client;
+  channel = null;
+  client = null;
+  starting = false;
+  joined = false;
+  if (stale && provider) {
+    void Promise.resolve().then(() => provider.removeChannel(stale))
+      .catch(() => undefined)
+      .finally(scheduleRetry);
+  } else {
+    scheduleRetry();
+  }
+}
+
+/** Exactly one subscriber per process; created only from active live paths. */
 export function ensureLiveOwnerGrantSignal(): void {
   if (!ownerSignalDeps.enabled() || channel || starting || retryTimer) return;
   starting = true;
+  joined = false;
   const mine = ++serial;
-  void ownerSignalDeps.client().then(provider => {
-    if (serial !== mine) return;
-    if (!ownerSignalDeps.enabled()) { starting = false; return; }
+  const deadline = Number.isFinite(ownerSignalDeps.joinDeadlineMs)
+    ? Math.max(1, Math.min(ownerSignalDeps.joinDeadlineMs, LIVE_SIGNAL_JOIN_DEADLINE_MS))
+    : LIVE_SIGNAL_JOIN_DEADLINE_MS;
+  // Starts BEFORE resolving Supabase client import/creation. A provider that
+  // never resolves or never acknowledges SUBSCRIBED cannot lock this worker.
+  joinTimer = setTimeout(() => {
+    if (serial === mine && !joined) retire(mine);
+  }, deadline);
+  (joinTimer as { unref?: () => void }).unref?.();
+  void Promise.resolve().then(ownerSignalDeps.client).then(provider => {
+    if (serial !== mine) return; // response after timeout/reset, never resurrect
+    if (!ownerSignalDeps.enabled()) { retire(mine); return; }
     client = provider;
     const next = provider.channel('atlas-server-owner-grant-changes', {
       config: { private: true },
@@ -127,32 +183,29 @@ export function ensureLiveOwnerGrantSignal(): void {
     }).subscribe(status => {
       if (serial !== mine || channel !== next) return;
       if (status === 'SUBSCRIBED') {
+        joined = true;
         attempts = 0;
-        return;
+        clearJoinTimer();
+      } else if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT' || status === 'CLOSED') {
+        retire(mine);
       }
-      if (status !== 'CHANNEL_ERROR' && status !== 'TIMED_OUT' && status !== 'CLOSED') return;
-      // Reconnect must never turn off canonical per-chunk owner witnesses.
-      channel = null;
-      void Promise.resolve(provider.removeChannel(next)).catch(() => undefined)
-        .finally(() => { if (serial === mine) scheduleRetry(); });
     });
-  }).catch(() => {
-    if (serial !== mine) return;
-    starting = false;
-    channel = null;
-    scheduleRetry();
-  });
+  }).catch(() => retire(mine));
 }
 
-/** Tests only: stop the optional channel without affecting any owner grant. */
+/** Tests only: release the optional channel; never alter canonical grants. */
 export function _resetLiveOwnerGrantSignalForTests(): void {
-  serial++;
+  ++serial;
+  clearJoinTimer();
   if (retryTimer) clearTimeout(retryTimer);
   retryTimer = null;
   attempts = 0;
   starting = false;
+  joined = false;
   const old = channel, oldClient = client;
   channel = null;
   client = null;
-  if (old && oldClient) void oldClient.removeChannel(old).catch(() => undefined);
+  if (old && oldClient)
+    void Promise.resolve().then(() => oldClient.removeChannel(old))
+      .catch(() => undefined);
 }
