@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
-import { QueryClient } from '@tanstack/react-query';
+import { QueryClient, QueryObserver } from '@tanstack/react-query';
 import { bodylessProviderDenial } from '../src/lib/durable-owner-grant.server';
 import { deviceCacheEpoch } from '../src/lib/device-feed-cache';
 import { evictRefusedOwnerRead, isOwnerDeviceFeedQuery } from '../src/lib/device-cache-policy';
@@ -176,6 +176,48 @@ describe('Phase 14 private owner read families', () => {
       { groups: [], error: 'expired' });
     expect(deviceCacheEpoch(A)).toBe(after + 1);
     qc.clear();
+  });
+
+  test('mounted Activity denial mixed with a successful private observer cannot cycle owner purges', async () => {
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const startingEpoch = deviceCacheEpoch(A);
+    let deniedReads = 0;
+    let successfulReads = 0;
+    const activity = new QueryObserver(qc, {
+      queryKey: ['fedizen-notification-groups', A, 'all'],
+      retry: false,
+      queryFn: async () => {
+        deniedReads++;
+        const epoch = deviceCacheEpoch(A);
+        return evictRefusedOwnerRead(qc, A, epoch, 'fedizen-notification-groups:all',
+          { groups: [], error: 'needs-permission' as const });
+      },
+    });
+    const followRequests = new QueryObserver(qc, {
+      queryKey: ['fedizen-follow-requests', A],
+      retry: false,
+      queryFn: async () => {
+        successfulReads++;
+        const epoch = deviceCacheEpoch(A);
+        return evictRefusedOwnerRead(qc, A, epoch, 'fedizen-follow-requests',
+          { people: [{ id: 'allowed' }] });
+      },
+    });
+    const unFollow = followRequests.subscribe(() => {});
+    const unActivity = activity.subscribe(() => {});
+    try {
+      // Let the resetQueries-triggered concurrent queryFns settle. With the
+      // old owner-wide latch this alternation could indefinitely re-purge.
+      await new Promise(resolve => setTimeout(resolve, 80));
+      expect(successfulReads).toBeGreaterThan(0);
+      expect(deniedReads).toBeGreaterThan(0);
+      expect(deniedReads).toBeLessThan(5);
+      expect(deviceCacheEpoch(A)).toBe(startingEpoch + 1);
+    } finally {
+      unActivity();
+      unFollow();
+      qc.clear();
+    }
   });
 
   test('ambiguous provider denial shape containing private bodies is never trusted', () => {
