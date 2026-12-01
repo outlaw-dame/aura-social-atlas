@@ -1,104 +1,128 @@
-# Phase 18 — Cross-replica live grant retirement signal (owner-authoritative, opt-in)
+# Phase 18 — Committed private Broadcast for Atlas cross-replica live revocation
 
-**2026-12-01. Status: implementation and disposable SQL acceptance only. Production
-owner authorization issue #325 and Fedizen revision issue #344 remain OPEN.**
+**2026-12-01 | PR #373, release gates #325 and #344 OPEN.**
+**Two rollout flags OFF. Staging migration UNAPPLIED until reviewed acceptance.**
 
-## Threat and key decision
+## Threat and source-of-truth boundary
 
-Atlas has per-process live hubs, WebSocket/SSE upstreams and 15-second
-Supabase connection caches. When replica A commits owner-grant withdrawal,
-replica B might retain an old socket. The canonical SQL witness introduced in
-#371 refuses the **next private event/chunk** in verified mode, but a quiet
-socket may stay open until activity or a later retry.
+An Atlas web replica can hold a cached Fedizen bearer or live socket when
+another replica commits disconnect or reconsent. The canonical
+`atlas_fedizen_grant_matches` PostgreSQL function already checks the owner,
+full SHA-256 bearer and consent generation before private data can be
+published when `ATLAS_FEDIZEN_DURABLE_GRANT_WITNESS=verified`. An idle socket
+may still occupy resources while it has no fresh event to witness.
 
-Atlas Railway currently has **no shared Redis service**. Requiring Redis for
-revocation would introduce a second authority and an avoidable infrastructure
-dependency. Supabase already owns the canonical PostgreSQL grant row.
-**Postgres Changes is used solely as an optional low-latency wake-up hint.**
-It never replaces the existing canonical indexed SQL witness.
+We add a **best-effort wake-up**, not a new authorization authority. The
+owner connection row remains canonical. Even if private Broadcast is delayed
+or unavailable, the existing per-event/per-chunk SQL checks are mandatory;
+no positive consent results are cached between events.
 
-## SQL contract and security properties
+## Privacy-driven architecture revision
 
-Migration `20261201233000_atlas_live_owner_grant_signals.sql`:
+The first draft proposed a token-free table published via Supabase
+**Postgres Changes**. Security review found that PostgreSQL DELETE events
+on the Postgres Changes channel are not subject to row-level security in
+the way that SELECT/UPDATE events are. Even a UUID-only DELETE can expose
+a user's account identifier or consent timing. **That architecture was
+rejected and replaced before rollout.** The final design contains NO
+signal table, NO `supabase_realtime` publication alteration, and
+NEVER publishes `fedizen_connections`.
 
-- Adds `public.atlas_live_owner_grant_signals`: only `owner_id` UUID,
-  `consent_generation` UUID and fresh random `event_nonce` UUID. **No
-  bearer, hash, account handle, client secret, private posts or body data.**
-- At most one row per **connected** owner (unique owner key). Its FK to the
-  canonical `fedizen_connections` row is `ON DELETE CASCADE`, so a
-  successful canonical grant DELETE transaction atomically removes its
-  signal. Retired accounts cannot leave an unbounded event-history table.
-- A security-invoker AFTER INSERT/UPDATE trigger upserts the bounded row,
-  rotating `event_nonce` whenever consent generation or bearer changes.
-  The composite PK `(owner_id, consent_generation)` ensures the **old**
-  generation can be parsed from UPDATE/DELETE replica identity keys.
-- RLS enabled with **no anonymous or authenticated policy**;
-  `service_role` alone has SELECT/DML. The `supabase_realtime`
-  publication includes the token-free signal table, **not**
-  `fedizen_connections`. Signal publication adds no new browser-facing
-  authorization API.
-- No network or remote OAuth RPC is performed by the trigger. Invalid
-  signal rows prevent a successful grant mutation rather than silently
-  separating canonical authority and its publication hint.
+The reviewed migration
+`supabase/migrations/20261201233000_atlas_live_owner_grant_signals.sql`
+now defines a `SECURITY INVOKER` AFTER UPDATE/DELETE trigger on the
+canonical owner-row table. Inside the **same grant transaction**, it
+calls the existing Supabase `realtime.send` with `private=true`
+on exactly one fixed topic `atlas-server-owner-grant-changes`.
 
-The new disposable PostgreSQL integration script verifies backfill,
-replacement/reconsent, unchanged bearer with fresh generation, unexpected
-bearer replacement without generation rotation, two independent DB sessions,
-service-only ACL, RLS, trigger invoker mode, one-row bound, unchanged owner B,
-publication membership and atomic deletion.
+Payload has exactly two nonsecret UUID strings: `owner_id` and
+`previous_generation`. It has no access tokens, bearer hashes,
+account handles, social posts, or session ID. INSERT does not broadcast;
+only previously issued consent is retired. Unexpected bearer replacement
+also signals the old generation. The trigger fails the canonical mutation
+if it cannot write the private message: no silent decoupling of the
+committed grant mutation and its publication hint.
 
-## Runtime consumer
+`realtime.messages` is Supabase-managed, partitioned and RLS-enabled.
+The migration installs a **RESTRICTIVE SELECT policy for anon and
+authenticated** on the exact owner-grant topic (including Realtime's
+`realtime:` prefix form). The policy cannot be bypassed by future
+permissive policies for unrelated channels. The Nitro backend uses the
+existing service-role Supabase client, which can execute
+`realtime.send`, read Realtime messages and bypass RLS, as confirmed
+by read-only inspection of the connected Atlas staging Supabase database.
+These facts **do not yet prove the actual Realtime authorization handshake
+or event delivery on two Railway replicas.**
 
-- **Two flags are required**, neither configured in Railway staging:
-  `ATLAS_FEDIZEN_DURABLE_GRANT_WITNESS=verified` **and**
-  `ATLAS_FEDIZEN_LIVE_REVOCATION_SIGNAL=enabled`. A flag alone
-  never opens a Supabase Realtime channel.
-- One server-only Realtime subscription per Nitro worker, shared by
-  all its active user streams. No per-user WebSocket, Redis, per-status scan,
-  trigger log stream or background full-account polling.
-- UPDATE/DELETE events must include valid `old.owner_id` and
-  `old.consent_generation` UUIDs. INSERT events are ignored. A signal
-  cancels only an active live stream/hub pinned to that **previous**
-  consent generation. If a delayed signal arrives after the user reconnects
-  under a new generation (even with the SAME bearer), it must **not**
-  terminate the renewed stream. Other owners are isolated.
-- One optional subscription, bounded observer count and exponential
-  reconnect backoff (2, 5, 15, 30, 60 seconds + jitter). Missing migration,
-  disconnected Realtime, malformed payload, callback failure and process
-  restart cannot turn a missing hint into authorization. **Per-event and
-  per-chunk canonical SQL checks remain mandatory in verified mode.**
-- The signal is **not a linearizable lease, not an exactly-once delivery
-  channel, not an instant Supabase JWT logout signal**, and not Fedizen's
-  content moderation/audience revision source.
+One additional transactional message is written per consent UPDATE/DELETE,
+with no extra PostgreSQL queries on each private post, hub or chunk solely
+for Broadcast. Realtime handles message retention; Atlas does not create
+unbounded per-owner history or add Redis.
 
-## Acceptance and rollout blockers
+## Server consumer
 
-1. Exact-head TypeScript, Atlas/Device Lab builds, security suites, gateway,
-   disposable PostgreSQL migration and CodeQL must pass; security source
-   review must resolve every finding. Do not merge if these are not green.
-2. Before migrating the actual Supabase staging project: verify its table
-   ownership, publication ACLs and read/write policies. Apply the exact
-   reviewed migration in staging, then read back ACL, FK, trigger, publication
-   membership, bounded row count and Postgres Changes health. NEVER publish
-   the token-bearing connection table.
-3. Provision a **second consented Atlas Auth/Fedizen test account**, because
-   the connected staging project was independently observed to have only
-   one of each. Run two **real** Railway web replicas and record exact image
-   SHA, service health, Realtime subscription, events, latency and owner B.
-4. Explicitly test one replica disconnecting while another holds an old
-   socket, replacement with the same bearer, old notification arriving
-   after new consent, failed OAuth issuer, Realtime disconnected/delayed,
-   WebSocket reconnect, SQL outage, malicious payload, 15s cache and
-   process restart. Observe every private event is still SQL-authorized.
-5. Measure PostgreSQL trigger write amplification, WAL/Realtime throughput,
-   WebSocket count per worker, signal lag p50/p95/p99 and drop rate, Fedizen
-   429/503 and Atlas authorization DB calls. Validate with a bounded staging
-   user pool before activating any signal flag.
-6. **Still not solved:** owner grant SQL-to-HTTP-byte transactional
-   linearizability, long-lived browser session 15s confirmation window,
-   complete personal endpoint coverage and provider's authoritative
-   older-window edit/delete/audience/moderation changes (#344).
-   Independent production security certification remains required.
+`src/lib/live-owner-grant-signal.server.ts` opens one private Broadcast
+subscription per Nitro server process, **not per user, tab, hub or device**.
+The internal strict parser accepts only
+`{ event: "retire", payload: { owner_id: UUID, previous_generation: UUID } }`
+and rejects other event shapes, malformed IDs and legacy raw Postgres
+Changes events. Optional module listeners are capped at eight. An
+old-generation notification retires only that generation's local
+WebSocket/SSE and Durable Stream hub, immediately aborting live readers;
+owner B and a **new** consent for owner A are not affected by late messages.
 
-**No publication or signature event is proof of current authorization.**
-Never flip these flags based solely on successful synthetic tests.
+Subscriber failures and Realtime reconnects use capped exponential backoff
+(2s, 5s, 15s, 30s, 60s, small jitter), with one active channel per process
+and no expanding owner registry. A lost hint is not permission; SQL
+verification remains the deciding authority on every private event/chunk.
+
+The signal subscriber requires **BOTH** flags:
+
+- `ATLAS_FEDIZEN_DURABLE_GRANT_WITNESS=verified`
+- `ATLAS_FEDIZEN_LIVE_REVOCATION_SIGNAL=enabled`
+
+Neither flag is configured in Railway staging. The code also works when
+both flags are OFF, without opening a Broadcast channel.
+
+## Evidence and required acceptance
+
+The disposable PostgreSQL CI test runs the exact SQL migration against
+two independent SQL connections, with a minimal local stub of
+`realtime.send` matching its transactional SQL insert. It verifies
+the private flag/topic, exactly two nonsecret fields, canonical old
+generation, trigger invoker mode, restrictive RLS policy, service-only
+EXECUTE grant, rollback semantics, owner B isolation, same-bearer
+reconsent, bearer replacement and atomic grant DELETE. This test
+**does not** emulate Realtime WebSocket delivery or authorization; actual
+Supabase and two Railway replicas are separately required.
+
+Before deployment/operator acceptance:
+
+1. Independently review the migration's Realtime RLS policy, trigger
+   permissions, no `fedizen_connections` publication, and any
+   Supabase-managed policy or platform upgrade compatibility.
+2. Validate and apply the exact versioned migration through an
+   operator-approved staging change. Check the actual trigger, policy,
+   RLS, ACL and that the Realtime private channel requires valid
+   backend credentials and rejects anonymous/authenticated clients.
+3. Create a **second consenting Atlas Auth/Fedizen test account**.
+   Staging currently has only one Atlas Auth account and one linked grant.
+   Configure TWO real Railway web replicas, observing exact SHA and
+   connectivity; no fabricated or automatically enrolled identities.
+4. Measure actual private Broadcast receipt, latency p50/p95/p99,
+   dropped/duplicate/out-of-order events, app reconnects, Realtime
+   disconnect/recovery, canonical database RPC costs, connection
+   memory/CPU and Fedizen provider 429/503 behavior.
+5. Exercise old bearer vs new consent (including same bearer), delayed
+   earlier events, another owner B, process restart, OAuth issuer
+   timeout/failure, SQL outage, client abort, and signed-out long-lived
+   browser sessions.
+6. Obtain an independent security review and close the still-open
+   owner SQL-to-network-byte linearizability / private-endpoint coverage
+   issue #325, and the separate provider authoritative historical
+   content-revision issue #344, before declaring production safe.
+
+**A committed Broadcast is not a linearizable network-byte delivery
+lease.** The final SQL witness can succeed shortly before another replica
+commits withdrawal, so protected data may still be in-flight in that
+interval. This PR cannot close #325 or #344 and must not enable signup.
