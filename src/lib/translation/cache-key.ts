@@ -8,7 +8,7 @@ export function postTranslationCacheKey(
   identity: string,
   target: string,
   source: string | null,
-  o: { cloud: CloudEngine; useDevice: boolean; where: string; provider: string | null },
+  o: { cloud: CloudEngine; useDevice: boolean; where: string | null; provider: string | null },
 ): string {
   return JSON.stringify([identity, target, source, o.cloud, o.useDevice, o.where, o.provider]);
 }

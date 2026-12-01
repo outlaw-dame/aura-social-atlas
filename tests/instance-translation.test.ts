@@ -41,6 +41,9 @@ describe('translation cache/dispatch identity', () => {
     expect(key).not.toBe(postTranslationCacheKey('owner-post', 'de', 'fr', o));
     expect(key).not.toBe(postTranslationCacheKey('owner-post', 'en', 'fr', { ...o, cloud: 'deepl' }));
     expect(key).not.toBe(postTranslationCacheKey('owner-post', 'en', 'fr', { ...o, useDevice: true }));
+    expect(key).not.toBe(postTranslationCacheKey('owner-post', 'en', 'fr', { ...o, where: null }));
+    expect(postTranslationCacheKey('owner-post', 'en', 'fr', { ...o, where: null })).toBe(
+      postTranslationCacheKey('owner-post', 'en', 'fr', { ...o, where: null }));
     const source = readFileSync('src/components/social/useTranslation.tsx', 'utf8');
     expect(source).toContain('const cacheKey = keyFor(lang);');
     expect(source).toContain('const key = keyFor(from);');
