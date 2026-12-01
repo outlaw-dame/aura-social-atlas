@@ -76,6 +76,11 @@ describe('ongoing Supabase session, independent of the Fedizen OAuth grant', () 
     const missingExpiry = capturedLiveSessionContinuation(different.supabase, 'jwt-a',
       { sub: 'owner-a', session_id: 'session-a' }, () => start);
     expect(await missingExpiry()).toBe(false);
+    const noSession = authResults(yes('owner-a'));
+    const missingSessionId = capturedLiveSessionContinuation(noSession.supabase, 'jwt-a',
+      { sub: 'owner-a', exp: claims.exp }, () => start);
+    expect(await missingSessionId()).toBe(false);
+    expect(noSession.calls).toBe(0); // never amplify Auth traffic per stream chunk
     const broken = { auth: { getUser: async () => { throw Error('Auth unavailable'); } } };
     const fail = capturedLiveSessionContinuation(broken, 'jwt-a', claims, () => start);
     expect(await fail()).toBe(false);
