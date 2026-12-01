@@ -226,7 +226,9 @@ export const getGroupedNotifications = createServerFn({ method: 'GET' }).middlew
     const ownerBatch = await beginOwnerReadBatch(context.userId, t);
     if (!ownerBatch) return { groups: [], error: 'unavailable' };
     const types = (FILTER_TYPES[data.filter] ?? []).map(x => `&types%5B%5D=${x}`).join('');
-    const r = await fedizenGet(t.access_token, `/api/v2/notifications?limit=40${types}${cursor ? `&max_id=${cursor}` : ''}`).catch(() => null);
+    // #344: reopen notifications under CURRENT Fedizen moderation/visibility,
+    // not another request's process-microcached notification bodies.
+    const r = await fedizenGet(t.access_token, `/api/v2/notifications?limit=40${types}${cursor ? `&max_id=${cursor}` : ''}`, { freshProvider: true }).catch(() => null);
     if (!r || r.status !== 200) return { groups: [], error: r ? problem(r.status) : 'unavailable' };
     const page = r.data[0] as Parameters<typeof fromGroupedNotifications>[0];
     // Whose post a reply answers tells "replied to you" from a reply elsewhere: only looked up when a page has replies.
@@ -372,9 +374,12 @@ export const getFedizenHomeLatest = createServerFn({ method: 'GET' }).middleware
     const { beginOwnerReadBatch } = await import('./fedizen-owner-batch-witness.server');
     const ownerBatch = await beginOwnerReadBatch(context.userId, t);
     if (!ownerBatch) return { posts: [], error: 'unavailable' };
+    // This background first-page poll does NOT certify all older windows,
+    // but must not reuse a previous process-owned 200 after remote delete,
+    // audience change or moderation; upstream 429 stays a refusal (#344).
     const [r, n] = await Promise.all([
-      fedizenGet(t.access_token, '/api/v1/timelines/home?limit=20').catch(() => null),
-      fedizenGet(t.access_token, '/api/v1/notifications?limit=20').catch(() => null),
+      fedizenGet(t.access_token, '/api/v1/timelines/home?limit=20', { freshProvider: true }).catch(() => null),
+      fedizenGet(t.access_token, '/api/v1/notifications?limit=20', { freshProvider: true }).catch(() => null),
     ]);
     // A 401/403 on the parallel notifications request invalidates the
     // entire personalized response, even if Home returned 200 (#325).
