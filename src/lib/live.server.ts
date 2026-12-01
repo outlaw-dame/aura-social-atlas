@@ -275,11 +275,16 @@ export function liveStream(
   return new ReadableStream<Uint8Array>({
     start(c) {
       ctl = c;
+      // AbortSignal listeners do not fire retroactively. A request already
+      // cancelled before this stream is constructed must never open a
+      // Fedizen provider connection or allocate recurring heartbeats.
+      if (signal.aborted) { finish(); return; }
       write('retry: 10000\n\n');
       const beat = setInterval(() => write(': ping\n\n'), HEARTBEAT_MS);
       const stop = setTimeout(finish, MAX_MS);
       cleanups.push(() => clearInterval(beat), () => clearTimeout(stop));
       signal.addEventListener('abort', finish, { once: true });
+      if (signal.aborted || closed) { finish(); return; }
       const close = openUpstream(userId, e => write(toSse(e)), finish, authority);
       cleanups.push(close);
     },

@@ -7,7 +7,7 @@ import {
 import { grantSha256 } from '../src/lib/fedizen-rate-limit';
 import { beginOwnerReadBatch } from '../src/lib/fedizen-owner-batch-witness.server';
 import {
-  _resetHubs, hubDeps, hubFor, readyHubFor, touchHub, releaseOnEnd,
+  _resetHubs, authorizedTouchHub, hubDeps, hubFor, readyHubFor, touchHub, releaseOnEnd,
 } from '../src/lib/live-hub.server';
 
 const A = '11111111-1111-4111-8111-111111111111';
@@ -116,6 +116,42 @@ describe('canonical owner-bound live stream authority', () => {
     expect(touchHub(A, next!.id, fresh!)).toBe(true);
   });
 
+  test('an old hub URL is denied after local read-epoch invalidation even when the grant did not change', async () => {
+    const aBefore = await currentLiveOwnerAuthority(A);
+    const bBefore = await currentLiveOwnerAuthority(B);
+    const oldA = hubFor(cfg, A, aBefore!);
+    const liveB = hubFor(cfg, B, bBefore!);
+    expect(await authorizedTouchHub(A, oldA.id, aBefore!)).toBe(true);
+
+    // Local block/mute/profile mutation changes the read epoch, *not* the
+    // Fedizen bearer or consent-generation stored in canonical PostgreSQL.
+    aBefore!.mayPublish = async () => false;
+    const aAfter = await currentLiveOwnerAuthority(A);
+    expect(aAfter?.generation).toBe(aBefore?.generation);
+    expect(aAfter?.fingerprint).toBe(aBefore?.fingerprint);
+    expect(await authorizedTouchHub(A, oldA.id, aAfter!)).toBe(false);
+    expect(touchHub(A, oldA.id, aAfter!)).toBe(false);
+    expect(await authorizedTouchHub(B, liveB.id, bBefore!)).toBe(true);
+  });
+
+  test('an in-flight old hub witness cannot reauthorize after another worker withdraws its ID', async () => {
+    const a = await currentLiveOwnerAuthority(A);
+    const b = await currentLiveOwnerAuthority(B);
+    const old = hubFor(cfg, A, a!);
+    const other = hubFor(cfg, B, b!);
+    let resolve!: (ok: boolean) => void;
+    a!.mayPublish = () => new Promise<boolean>(r => { resolve = r; });
+    const pending = authorizedTouchHub(A, old.id, a!);
+    expect(typeof resolve).toBe('function');
+    // A disconnect or moderation write on this replica closed the hub
+    // after SQL admission began but before the witness returned.
+    const { closeHubForOwner } = await import('../src/lib/live-hub.server');
+    expect(closeHubForOwner(A)).toBe(true);
+    resolve(true);
+    expect(await pending).toBe(false);
+    expect(await authorizedTouchHub(B, other.id, b!)).toBe(true);
+  });
+
   test('exact captured token and generation, not merely a current owner ID, authorize upstream', async () => {
     const a = await currentLiveOwnerAuthority(A);
     expect(await liveGrantMatches(a!, rows.get(A)!)).toBe(true);
@@ -171,12 +207,12 @@ describe('canonical owner-bound live stream authority', () => {
     const fallback = readFileSync(root + 'live.ts', 'utf8');
     const live = readFileSync('src/lib/live.server.ts', 'utf8');
     expect(read).toContain('currentLiveOwnerAuthority(userId)');
-    expect(read).toContain('touchHub(userId, params.hubId, authority)');
+    expect(read).toContain('authorizedTouchHub(userId, params.hubId, authority)');
     expect(read).toContain('releaseOnEnd(res.body, done, ownerAbort.signal, authorizeChunk)');
     expect(read).toContain('const allowed = await liveMayPublish(authority)');
     expect(session).toContain('readyHubFor(cfg, userId, 3_000, authority)');
     expect(session).toContain('await liveMayPublish(authority)');
-    expect(fallback).toContain('liveStream(userId, request.signal, authority)');
+    expect(fallback).toContain('liveStream(userId, abort.signal, authority)');
     expect(live).toContain('liveGrantMatches(authority, t)');
     expect(live).toContain('await liveMayPublish(authority)');
     expect(live).toContain('MAX_PENDING_LIVE_EVENTS = 64');

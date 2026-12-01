@@ -11,9 +11,10 @@ export const Route = createFileRoute("/api/live-stream/session")({
         const { durableConfig } = await import("@/lib/assistant/durable.server");
         const cfg = durableConfig();
         if (!cfg) return new Response("Not found", { status: 404, headers: { "cache-control": "no-store" } });
-        const { userIdFromRequest } = await import("@/lib/intelligence/session.server");
-        const userId = await userIdFromRequest(request);
-        if (!userId) return new Response("Sign in to Atlas", { status: 401 });
+        const { liveSessionFromRequest } = await import("@/lib/intelligence/session.server");
+        const session = await liveSessionFromRequest(request);
+        if (!session) return new Response("Sign in to Atlas", { status: 401 });
+        const { userId } = session;
         const { currentLiveOwnerAuthority, liveMayPublish } = await import("@/lib/live-owner-authority.server");
         const authority = await currentLiveOwnerAuthority(userId);
         if (!authority) return new Response("Live authorization unavailable", {
@@ -31,6 +32,11 @@ export const Route = createFileRoute("/api/live-stream/session")({
         }
         // The stream server didn't answer: /api/live this time.
         if (!hub) return new Response("Live hub unavailable", { status: 503, headers: { "cache-control": "no-store" } });
+        // Stream creation is async: a signed-out session cannot receive even
+        // the cursor pointing to previously buffered private events.
+        const { boundedLiveSessionCheck } = await import("@/lib/live-session-watch.server");
+        if (!(await boundedLiveSessionCheck(session.mayContinue)))
+          return new Response("Session has ended", { status: 401, headers: { "cache-control": "no-store" } });
         return Response.json(hub, { headers: { "cache-control": "private, no-store" } });
       },
     },
