@@ -4,6 +4,7 @@ on:
   pull_request:
     paths:
       - 'vite.opensource.config.ts'
+      - 'vite.config.ts'
       - 'tsconfig.json'
       - '.github/workflows/atlas-oss-vite-parity.yml'
       - 'package.json'
@@ -72,4 +73,17 @@ jobs:
             exit 1
           fi
           grep -q '^User-agent:' /tmp/atlas-robots.txt
-          echo 'PASS: pinned upstream plugins compile, boot Node and serve Atlas static assets'
+          # A static asset alone does not prove Atlas's custom SSR entry
+          # is linked or that its HTML response security policy survived.
+          auth_status="$(curl --silent --output /tmp/atlas-auth.html \
+            --dump-header /tmp/atlas-auth.headers --write-out '%{http_code}' \
+            --max-time 15 http://127.0.0.1:4397/auth || true)"
+          if [ "$auth_status" != '200' ]; then
+            cat /tmp/atlas-open-source-build.log
+            echo "Open-source SSR /auth failed: HTTP $auth_status"
+            exit 1
+          fi
+          grep -Eq 'Sign in to Atlas|Sign in · Atlas' /tmp/atlas-auth.html
+          tr -d '\r' </tmp/atlas-auth.headers | grep -Eiq '^x-content-type-options: nosniff$'
+          tr -d '\r' </tmp/atlas-auth.headers | grep -Eiq '^content-security-policy: .*object-src'
+          echo 'PASS: upstream pinned OSS Node build boots, serves static files, SSR /auth and Atlas security headers'
