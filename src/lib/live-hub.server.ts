@@ -35,6 +35,8 @@
 import { DurableStream } from '@durable-streams/client';
 import { openUpstream, type Outgoing } from './live.server';
 import { onLocalOwnerConnectionChange } from './owner-connection-change.server';
+import { liveMayPublish, type LiveOwnerAuthority } from './live-owner-authority.server';
+import { ownerWitnessEnabled } from './fedizen-owner-batch-witness.server';
 import { fromStatuses, type FedizenPost } from './fedizen-feed';
 import type { DurableConfig } from './assistant/durable.server';
 import { conversationSig } from './thread-live';
@@ -59,6 +61,8 @@ const BACKOFF_MS = [2_000, 5_000, 15_000, 30_000, 60_000];
 type Hub = {
   id: string;
   userId: string;
+  /** Canonical bearer and OAuth generation tied to the retained event log. */
+  authority: LiveOwnerAuthority | null;
   lastRead: number;
   createdAt: number;
   stream: DurableStream;
@@ -239,8 +243,11 @@ async function pollOnce(h: Hub) {
   h.poll.last = hubDeps.now();
   let found = false;
   try {
+    if (h.authority && !(await liveMayPublish(h.authority))) { close(h); return; }
     const posts = await hubDeps.home(h.userId).catch(() => null);
     if (!posts || h.closed || !h.poll.on) return;
+    if (h.authority && !(await liveMayPublish(h.authority))) { close(h); return; }
+    if (h.closed) return;
     const ids = posts.map(p => p.id);
     const seen = h.poll.seen;
     if (seen) {
@@ -253,6 +260,7 @@ async function pollOnce(h: Hub) {
         else {
           const ready = await hubDeps.enrich(h.userId, fresh.reverse()).catch(() => fresh);
           if (h.closed || !h.poll.on) return;
+          if (h.authority && !(await liveMayPublish(h.authority))) { close(h); return; }
           for (const post of ready) passOn(h, { type: 'post', post });
         }
       }
@@ -361,6 +369,7 @@ async function checkConversation(h: Hub, statusId: string) {
 /** `body`, calling `done` once however it ends: read to the end, failed partway, or cancelled by the reader. */
 export function releaseOnEnd(
   body: ReadableStream<Uint8Array>, done: () => void, ownerWithdrawal?: AbortSignal,
+  authorizeChunk?: () => Promise<boolean>,
 ): ReadableStream<Uint8Array> {
   const upstream = body.getReader();
   let ended = false;
@@ -392,7 +401,15 @@ export function releaseOnEnd(
       try {
         const r = await upstream.read();
         if (ended) return; // withdrawal may race with the pending read
-        if (r.done) { finish(); c.close(); } else c.enqueue(r.value);
+        if (r.done) { finish(); c.close(); return; }
+        if (authorizeChunk) {
+          let allowed = false;
+          try { allowed = await authorizeChunk() === true; }
+          catch { /* any SQL error is a refusal */ }
+          if (!allowed) { withdraw(); return; }
+        }
+        if (ended) return; // withdrawal could have arrived while SQL awaited
+        c.enqueue(r.value);
       } catch (e) {
         if (ended) return;
         finish();
@@ -403,7 +420,7 @@ export function releaseOnEnd(
       if (!finish()) return;
       return upstream.cancel(reason);
     },
-  });
+  }, { highWaterMark: 0 }); // never prefetch a private chunk without demand
 }
 
 /** Opens a Fedizen connection for the hub. `renewal`: a planned one, opened before the old one is closed. */
@@ -442,7 +459,7 @@ function connect(h: Hub, renewal = false) {
     const wait = BACKOFF_MS[Math.min(h.attempt, BACKOFF_MS.length - 1)];
     h.attempt++;
     h.retry = setTimeout(() => { h.retry = null; connect(h); }, wait);
-  });
+  }, h.authority ?? undefined);
   if (h.upstreams.has(gen)) h.upstreams.set(gen, closeThis); else { try { closeThis(); } catch { /* gone */ } }
 }
 
@@ -476,14 +493,27 @@ function sweep() {
 }
 
 /** This person's hub, started if there's none: its id and where the browser reads it. */
-export function hubFor(cfg: DurableConfig, userId: string): { id: string; streamUrl: string; posts: boolean | null } {
+export function hubFor(
+  cfg: DurableConfig, userId: string, authority?: LiveOwnerAuthority,
+): { id: string; streamUrl: string; posts: boolean | null } {
   config = cfg;
+  if (ownerWitnessEnabled() && (!authority?.generation || !authority?.fingerprint))
+    throw new Error('Canonical live owner grant required');
   let h = hubs.get(userId);
+  // Reconnecting even with a reissued identical bearer must not authorize
+  // replay from a hub tied to the prior OAuth consent generation.
+  if (h && !h.closed && ownerWitnessEnabled() &&
+      (h.authority?.generation !== authority?.generation ||
+       h.authority?.fingerprint !== authority?.fingerprint)) {
+    close(h);
+    h = undefined;
+  }
   if (!h || h.closed) {
     const id = crypto.randomUUID();
     const { stream, ready } = newStream(cfg, id);
     h = {
-      id, userId, lastRead: hubDeps.now(), createdAt: hubDeps.now(), stream, ready, upstreams: new Map(), gen: 0, connectedAt: 0,
+      id, userId, authority: authority ?? null,
+      lastRead: hubDeps.now(), createdAt: hubDeps.now(), stream, ready, upstreams: new Map(), gen: 0, connectedAt: 0,
       attempt: 0, retry: null, closed: false, posts: null, overlapUntil: 0, recent: new Set(),
       readers: 0, readerWithdrawals: new Set(), poll: { on: false, timer: null, delay: POLL_MIN_MS, last: 0, seen: null, running: false }, watched: new Map(),
     };
@@ -504,8 +534,19 @@ export function hubFor(cfg: DurableConfig, userId: string): { id: string; stream
  * hubFor, once its stream exists on the stream server (at most `waitMs`): null when it couldn't be made, so the
  * browser uses /api/live this time rather than a hub nobody can read.
  */
-export async function readyHubFor(cfg: DurableConfig, userId: string, waitMs = 3_000): Promise<ReturnType<typeof hubFor> | null> {
-  const r = hubFor(cfg, userId);
+export async function readyHubFor(
+  cfg: DurableConfig, userId: string, waitMs = 3_000, authority?: LiveOwnerAuthority,
+): Promise<ReturnType<typeof hubFor> | null> {
+  // A local moderation mutation rotates the read epoch without changing
+  // OAuth consent. An existing hub pinned to that old epoch must not be
+  // resurrected merely because a NEW canonical owner witness now passes.
+  if (ownerWitnessEnabled()) {
+    const previous = hubs.get(userId);
+    if (previous && !previous.closed &&
+        (!previous.authority || !(await liveMayPublish(previous.authority))))
+      close(previous);
+  }
+  const r = hubFor(cfg, userId, authority);
   const h = byId.get(r.id);
   if (!h) return null;
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -529,11 +570,44 @@ export function closeHubForOwner(userId: string): boolean {
 onLocalOwnerConnectionChange(closeHubForOwner);
 
 /** Whether `id` is this person's open hub; marks it read. */
-export function touchHub(userId: string, id: string): boolean {
+export function touchHub(userId: string, id: string, authority?: LiveOwnerAuthority): boolean {
   const h = byId.get(id);
   if (!h || h.closed || h.userId !== userId) return false;
+  if (ownerWitnessEnabled() &&
+      (!authority?.generation || h.authority?.generation !== authority.generation ||
+       !authority.fingerprint || h.authority?.fingerprint !== authority.fingerprint))
+    return false;
   h.lastRead = hubDeps.now();
   return true;
+}
+
+/**
+ * A retained stream can outlive a local moderation/read-epoch change while
+ * its OAuth generation is unchanged. New current owner authority alone does
+ * NOT authorize replaying that old stream. Validate the hub's ORIGINAL
+ * authority before admitting a direct /api/live-stream/:hubId read.
+ *
+ * The guard is default-OFF with the existing SQL rollout flag; no extra RPC
+ * is made on the ordinary path. An awaited check cannot resurrect an old ID:
+ * touchHub tests byId and closed state again on completion.
+ */
+export async function authorizedTouchHub(
+  userId: string, id: string, current?: LiveOwnerAuthority,
+): Promise<boolean> {
+  const h = byId.get(id);
+  if (!h || h.closed || h.userId !== userId) return false;
+  if (ownerWitnessEnabled()) {
+    if (!current?.generation || !current.fingerprint ||
+        !h.authority?.generation || !h.authority.fingerprint ||
+        h.authority.generation !== current.generation ||
+        h.authority.fingerprint !== current.fingerprint)
+      return false;
+    if (!(await liveMayPublish(h.authority))) {
+      close(h); // also abort already-active readers on this replica
+      return false;
+    }
+  }
+  return touchHub(userId, id, current);
 }
 
 /** For tests. */

@@ -15,6 +15,8 @@
  */
 import { FEDIZEN, fromStatuses } from './fedizen-feed';
 import { onLocalOwnerConnectionChange } from './owner-connection-change.server';
+import { liveGrantMatches, liveMayPublish, type LiveOwnerAuthority } from './live-owner-authority.server';
+import { ownerWitnessEnabled } from './fedizen-owner-batch-witness.server';
 import { fromBonfireSse, fromMastoFrame, readSse, toSse, type LiveEvent } from './live-events';
 
 const MAX_MS = 25 * 60_000, HEARTBEAT_MS = 25_000;
@@ -44,6 +46,8 @@ export const liveDeps: {
 /** What goes to the browser: Atlas's own events only (never the token or Bonfire's text). */
 export type Outgoing = { type: string } & Record<string, unknown>;
 const WS_OPEN_MS = 8_000;
+const MAX_EARLY_FRAME_COUNT = 32, MAX_EARLY_FRAME_BYTES = 512 * 1024;
+const MAX_SSE_PARSE_BUFFER = 1_000_000;
 
 /**
  * Local, owner-scoped active upstream registry. A server connection change
@@ -67,7 +71,10 @@ onLocalOwnerConnectionChange(closeLiveUpstreamsForOwner);
  * once connected, `off` (and the end) when there's no connection to Fedizen or access ended. `done` is called once,
  * when the upstream ends for any reason. Returns a function that closes it.
  */
-export function openUpstream(userId: string, out: (e: Outgoing) => void, done: () => void): () => void {
+export function openUpstream(
+  userId: string, out: (e: Outgoing) => void, done: () => void,
+  authority?: LiveOwnerAuthority,
+): () => void {
   let closed = false;
   const cleanups: (() => void)[] = [];
   const finish = () => {
@@ -83,11 +90,32 @@ export function openUpstream(userId: string, out: (e: Outgoing) => void, done: (
   live.add(finish);
   activeLiveByOwner.set(userId, live);
   let check: ((raw: unknown) => unknown | null) | null = null;
-  // Events go out in the order they came in.
+  // Each upstream has bounded queued frames. In verified mode a SQL RPC is
+  // required per personal event; do not allow a hostile upstream to accumulate
+  // unbounded promises while that request is slow.
   let queue = Promise.resolve();
-  const emit = (e: LiveEvent | null) => { if (e) queue = queue.then(() => send(e)).catch(() => {}); return queue; };
+  let queued = 0, queuedBytes = 0;
+  const MAX_PENDING_LIVE_EVENTS = 64;
+  const MAX_PENDING_LIVE_BYTES = 2 * 1024 * 1024;
+  const emit = (e: LiveEvent | null, bytes = 0) => {
+    if (!e || closed) return queue;
+    if (queued >= MAX_PENDING_LIVE_EVENTS ||
+        queuedBytes + bytes > MAX_PENDING_LIVE_BYTES) { finish(); return queue; }
+    queued++; queuedBytes += bytes;
+    queue = queue.then(() => send(e)).catch(() => {}).finally(() => {
+      queued--; queuedBytes -= bytes;
+    });
+    return queue;
+  };
   const send = async (e: LiveEvent) => {
     if (closed) return;
+    // A different replica may have withdrawn this grant since the provider
+    // opened. Recheck every private event, not just the socket handshake.
+    if (ownerWitnessEnabled() && (!authority || !(await liveMayPublish(authority)))) {
+      if (!closed) { out({ type: 'off', reason: 'authorization-unverified' }); finish(); }
+      return;
+    }
+    if (closed) return; // local disconnect may happen while SQL is pending
     if (e.type === 'post') {
       const st = check?.(e.status);
       const post = st ? fromStatuses([st as never])[0] : undefined;
@@ -96,7 +124,10 @@ export function openUpstream(userId: string, out: (e: Outgoing) => void, done: (
     }
     out(e as Outgoing);
   };
-  const onFrame = (ev: { data?: unknown }) => { if (typeof ev.data === 'string' && ev.data.length < 1_000_000) void emit(fromMastoFrame(ev.data)); };
+  const onFrame = (ev: { data?: unknown }) => {
+    if (typeof ev.data === 'string' && ev.data.length < 1_000_000)
+      void emit(fromMastoFrame(ev.data), ev.data.length);
+  };
 
   const start = async () => {
     const { tokenFor, liveStatus } = await liveDeps.server();
@@ -104,13 +135,34 @@ export function openUpstream(userId: string, out: (e: Outgoing) => void, done: (
     const t = await tokenFor(userId);
     if (closed) return;
     if (!t) { out({ type: 'off', reason: 'not-connected' }); finish(); return; }
+    // The captured token must be the EXACT bearer/generation that had the
+    // canonical SQL preflight. A late old bearer cannot borrow new consent.
+    if (ownerWitnessEnabled() &&
+        (!authority || !(await liveGrantMatches(authority, t)) || !(await liveMayPublish(authority)))) {
+      if (!closed) { out({ type: 'off', reason: 'authorization-unverified' }); finish(); }
+      return;
+    }
+    if (closed) return;
     const auth = { Authorization: `Bearer ${t.access_token}` };
 
     // Mastodon's WebSocket API, where the runtime has outgoing WebSockets (Cloudflare Workers: a fetch with Upgrade).
     try {
       // Bonfire reads the token from Sec-WebSocket-Protocol, as many Mastodon clients send it (its Authorization lookup
       // only sees x- headers: MastoStreamingWebSocket.resolve_token); never from the URL, where it would be logged.
-      const res = await fetch(`${STREAM}?stream=user`, { headers: { ...auth, Upgrade: 'websocket', 'Sec-WebSocket-Protocol': t.access_token }, redirect: 'manual' });
+      const handshake = new AbortController();
+      cleanups.push(() => handshake.abort());
+      // Bound only the opening handshake. A permanent AbortSignal.timeout
+      // would disconnect a healthy long-lived WebSocket after eight seconds.
+      const handshakeTimer = setTimeout(() => handshake.abort(), WS_OPEN_MS);
+      let res: Response;
+      try {
+        res = await fetch(`${STREAM}?stream=user`, {
+          headers: { ...auth, Upgrade: 'websocket', 'Sec-WebSocket-Protocol': t.access_token },
+          signal: handshake.signal, redirect: 'manual',
+        });
+      } finally {
+        clearTimeout(handshakeTimer);
+      }
       const ws = (res as Response & { webSocket?: CfSocket | null }).webSocket;
       if (res.status === 101 && ws) {
         if (closed) { try { ws.close(1000, 'owner-changed'); } catch { /* gone */ } return; }
@@ -135,6 +187,7 @@ export function openUpstream(userId: string, out: (e: Outgoing) => void, done: (
       // messages wait in `early` until the connection is taken, and a close before that is a failed open.
       let taken = false, gone = false;
       const early: { data?: unknown }[] = [];
+      let earlyBytes = 0;
       const opened = await new Promise<WsLike | null>(resolve => {
         let ws: WsLike;
         try { ws = open(`${STREAM.replace(/^https:/, 'wss:')}?stream=user`, t.access_token); } catch { resolve(null); return; }
@@ -143,10 +196,26 @@ export function openUpstream(userId: string, out: (e: Outgoing) => void, done: (
           clearTimeout(timer);
           if (taken) { finish(); return; }
           // Why Fedizen's WebSocket wasn't used (status or error code only), so a fallback to SSE is visible in logs.
-          if (!gone) console.warn('Fedizen WebSocket not used; reading SSE', ev?.data ?? { why: 'closed' });
+          // Never print untrusted upstream error payloads or OAuth details.
+          if (!gone) console.warn('Fedizen WebSocket not used; reading SSE', {
+            why: ev?.data && typeof ev.data === 'object' ? 'handshake' : 'closed',
+          });
           gone = true; resolve(null);
         };
-        ws.addEventListener('message', ev => { if (taken) onFrame(ev); else early.push(ev); });
+        ws.addEventListener('message', ev => {
+          if (taken) { onFrame(ev); return; }
+          const size = typeof ev.data === 'string' ? ev.data.length : 0;
+          if (!size || early.length >= MAX_EARLY_FRAME_COUNT ||
+              earlyBytes + size > MAX_EARLY_FRAME_BYTES) {
+            // A malicious pre-handshake peer cannot accumulate unbounded
+            // private event frames while Atlas waits for the open event.
+            fail({ data: { why: 'early-buffer-limit' } });
+            try { ws.close(); } catch { /* already ended */ }
+            return;
+          }
+          earlyBytes += size;
+          early.push(ev);
+        });
         ws.addEventListener('close', () => fail());
         ws.addEventListener('error', fail);
         ws.addEventListener('open', () => { clearTimeout(timer); if (!gone) resolve(ws); });
@@ -173,6 +242,11 @@ export function openUpstream(userId: string, out: (e: Outgoing) => void, done: (
     for (;;) {
       const { value, done: end } = await reader.read().catch(() => ({ value: undefined, done: true as const }));
       if (end || closed) break;
+      if (buf.length + value.length > MAX_SSE_PARSE_BUFFER) {
+        // Do not retain an unbounded event without an SSE delimiter.
+        finish();
+        break;
+      }
       const r = readSse(buf + value);
       buf = r.rest;
       for (const e of r.events) await emit(fromBonfireSse(e));
@@ -184,7 +258,9 @@ export function openUpstream(userId: string, out: (e: Outgoing) => void, done: (
 }
 
 
-export function liveStream(userId: string, signal: AbortSignal): ReadableStream<Uint8Array> {
+export function liveStream(
+  userId: string, signal: AbortSignal, authority?: LiveOwnerAuthority,
+): ReadableStream<Uint8Array> {
   const enc = new TextEncoder();
   let ctl!: ReadableStreamDefaultController<Uint8Array>;
   let closed = false;
@@ -199,12 +275,17 @@ export function liveStream(userId: string, signal: AbortSignal): ReadableStream<
   return new ReadableStream<Uint8Array>({
     start(c) {
       ctl = c;
+      // AbortSignal listeners do not fire retroactively. A request already
+      // cancelled before this stream is constructed must never open a
+      // Fedizen provider connection or allocate recurring heartbeats.
+      if (signal.aborted) { finish(); return; }
       write('retry: 10000\n\n');
       const beat = setInterval(() => write(': ping\n\n'), HEARTBEAT_MS);
       const stop = setTimeout(finish, MAX_MS);
       cleanups.push(() => clearInterval(beat), () => clearTimeout(stop));
       signal.addEventListener('abort', finish, { once: true });
-      const close = openUpstream(userId, e => write(toSse(e)), finish);
+      if (signal.aborted || closed) { finish(); return; }
+      const close = openUpstream(userId, e => write(toSse(e)), finish, authority);
       cleanups.push(close);
     },
     cancel() { finish(); },
