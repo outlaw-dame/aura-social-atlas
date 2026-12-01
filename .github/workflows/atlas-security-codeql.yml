@@ -8,6 +8,10 @@ on:
       - 'relay/**'
       - 'discovery-gateway/**'
       - 'supabase/migrations/**'
+      - 'package.json'
+      - 'bun.lock'
+      - 'vite.config.ts'
+      - 'vite.opensource.config.ts'
       - '.github/workflows/**'
   pull_request:
     paths:
@@ -15,6 +19,10 @@ on:
       - 'relay/**'
       - 'discovery-gateway/**'
       - 'supabase/migrations/**'
+      - 'package.json'
+      - 'bun.lock'
+      - 'vite.config.ts'
+      - 'vite.opensource.config.ts'
       - '.github/workflows/**'
   workflow_dispatch:
 
