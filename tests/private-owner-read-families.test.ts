@@ -333,6 +333,44 @@ describe('Phase 14 private owner read families', () => {
     qc.clear();
   });
 
+  test('conversation and moderated origin replies register owner body publication', async () => {
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const source = read('src/components/social/useThread.ts');
+    expect(source).toContain("'fedizen-thread:' + statusId");
+    expect(source).toContain("'origin-replies:' + origin!.host + ':' + origin!.id");
+    expect(source).toContain('await evictRefusedOwnerRead(qc, id!, dispatchedEpoch,');
+    expect(source).toContain('await evictRefusedOwnerRead(qc, owner, epoch,');
+    await evictRefusedOwnerRead(qc, A, deviceCacheEpoch(A),
+      'fedizen-notification-groups:all', { groups: [], error: 'needs-permission' });
+    const epoch = deviceCacheEpoch(A);
+    const conversation = { posts: [{ id: 'private-message-body' }] };
+    await evictRefusedOwnerRead(qc, A, epoch, 'fedizen-thread:thread-one', conversation);
+    qc.setQueryData(['fedizen-thread', A, 'thread-one'], conversation);
+    await evictRefusedOwnerRead(qc, A, epoch, 'fedizen-follow-requests',
+      { people: [], error: 'expired' });
+    expect(deviceCacheEpoch(A)).toBe(epoch + 1);
+    expect(qc.getQueryData(['fedizen-thread', A, 'thread-one'])).toBeUndefined();
+    qc.clear();
+  });
+
+  test('partial expanded search body is repopulation, never full authorization recovery', async () => {
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const source = read('src/lib/fedizen.functions.ts');
+    const search = handler(source, 'searchFedizenPosts');
+    expect(search).toContain("missing: ['search' as const]");
+    expect(search).toContain('runs.some(r => r?.status !== 200)');
+    const key = 'fedizen-search-posts:term:expanded:["remote term"]';
+    await evictRefusedOwnerRead(qc, A, deviceCacheEpoch(A), key,
+      { posts: [], error: 'needs-permission' });
+    const epoch = deviceCacheEpoch(A);
+    await evictRefusedOwnerRead(qc, A, epoch, key,
+      { posts: [{ id: 'partial-body' }], missing: ['search'] });
+    await evictRefusedOwnerRead(qc, A, epoch, key,
+      { posts: [], error: 'needs-permission' });
+    expect(deviceCacheEpoch(A)).toBe(epoch + 1);
+    qc.clear();
+  });
+
   test('unrelated success cannot release a persistently denied Activity source', async () => {
     const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     const first = deviceCacheEpoch(A);

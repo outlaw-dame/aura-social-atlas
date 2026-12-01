@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useServerFn } from '@tanstack/react-start';
 import { getFedizenThread } from '@/lib/fedizen.functions';
 import { getOriginReplies } from '@/lib/origin-replies.functions';
@@ -14,6 +14,7 @@ import { LIVE_NOTICE_EVENT, LIVE_POST_EVENT } from './LiveUpdates';
 import { deletedPosts } from './useOwnPosts';
 import { deviceCacheEpoch, subscribeDeviceCacheEpoch } from '@/lib/device-feed-cache';
 import { selectThreadFrame, mayDisplayOriginReplies } from '@/lib/thread-render-authority';
+import { evictRefusedOwnerRead } from '@/lib/device-cache-policy';
 
 const SORT_KEY = 'atlas.thread.sort';
 function savedSort(): ReplySort {
@@ -37,6 +38,7 @@ const key = (p: FedizenPost) => p.statusId ?? p.id;
 export function useThread(statusId: string | null, _seed?: FedizenPost) {
   const { user } = useAtlasAuth();
   const id = user?.id;
+  const qc = useQueryClient();
   const activeUser = useRef(id);
   activeUser.current = id;
   // Unique per viewer mount: a remounted reader must not render a previously
@@ -65,6 +67,15 @@ export function useThread(statusId: string | null, _seed?: FedizenPost) {
         const r = await read({ data: { expectedAtlasUserId: id!, statusId: statusId!, ...(opened.current ? { refresh: true } : {}) } });
         if (activeUser.current !== id || (id && deviceCacheEpoch(id) !== dispatchedEpoch))
           throw new Error('Atlas conversation authorization changed while reading.');
+        // A newly authorized root or replies can repopulate sensitive owner
+        // caches after an unrelated 403. Publish through the same source latch
+        // used by Home, Local, Search and Activity, before React Query retains
+        // any bodies. This also evicts old owner pages on a grant denial.
+        await evictRefusedOwnerRead(qc, id!, dispatchedEpoch,
+          'fedizen-thread:' + statusId, {
+            error: r.error,
+            posts: [...(r.post ? [r.post] : []), ...r.ancestors, ...r.descendants],
+          });
         failures.current = r.error && r.error !== 'not-found' ? failures.current + 1 : 0;
         retryIn.current = r.retryInMs;
         if (!r.error) opened.current = true;
@@ -154,7 +165,19 @@ export function useThread(statusId: string | null, _seed?: FedizenPost) {
   const fromOrigin = useQuery({
     // Per reader: their blocks and mutes are applied on the server.
     queryKey: ['origin-replies', id, cacheEpoch, readerId, origin?.host, origin?.id],
-    queryFn: () => originFn({ data: { expectedAtlasUserId: id!, url: (current?.data.post.url ?? focus?.url)! } }),
+    queryFn: async () => {
+      const owner = id!;
+      const epoch = deviceCacheEpoch(owner);
+      const response = await originFn({
+        data: { expectedAtlasUserId: owner, url: (current?.data.post.url ?? focus?.url)! },
+      });
+      // Replies on the origin server are public, but this list has already
+      // passed the viewer's private moderation and relationship rules.
+      await evictRefusedOwnerRead(qc, owner, epoch,
+        'origin-replies:' + origin!.host + ':' + origin!.id,
+        { posts: response.replies });
+      return response;
+    },
     // Read once a conversation opens and every 5 minutes while it's on screen (not while the tab is hidden, not on
     // every focus): each read checks the reply authors with Fedizen, and that load counts toward its rate limit.
     enabled: !!id && !!origin && origin.host !== 'fedizen.net' && !!current &&

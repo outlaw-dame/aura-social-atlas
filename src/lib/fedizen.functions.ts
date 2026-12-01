@@ -1482,12 +1482,12 @@ export const answerFollowRequest = createServerFn({ method: 'POST' }).middleware
  */
 export const searchFedizenPosts = createServerFn({ method: 'GET' }).middleware([requireSupabaseAuth])
   .inputValidator(d => me.extend({ q: z.string().trim().min(2).max(200), related: z.array(z.string().trim().min(2).max(40)).max(4).default([]) }).parse(d))
-  .handler(async ({ data, context }): Promise<{ posts: FedizenPost[]; error?: Problem; related?: string[] }> => {
+  .handler(async ({ data, context }): Promise<{ posts: FedizenPost[]; error?: Problem; related?: string[]; missing?: ('search')[] }> => {
     assertFedizenSessionIntent(data.expectedAtlasUserId, context.userId);
     const c = await connection(context.userId).catch(() => ({ error: 'authorization-unverified' as const }));
     if ('error' in c) return { posts: [], error: c.error };
     return witnessedPrivateRead(context.userId, c.token,
-      async (): Promise<{ posts: FedizenPost[]; error?: Problem; related?: string[] }> => {
+      async (): Promise<{ posts: FedizenPost[]; error?: Problem; related?: string[]; missing?: ('search')[] }> => {
     const { fedizenGet } = await import('./fedizen.server');
     const seen = new Set([data.q.toLowerCase()]);
     const related = data.related.filter(t => { const k = t.toLowerCase(); if (seen.has(k)) return false; seen.add(k); return true; });
@@ -1510,7 +1510,16 @@ export const searchFedizenPosts = createServerFn({ method: 'GET' }).middleware([
       }
     });
     const ranked = [...score.values()].sort((a, b) => Number(b.exact) - Number(a.exact) || b.hits - a.hits || b.at - a.at).slice(0, 30).map(x => x.status);
-    return { posts: await withArticleAuthors(fromStatuses(ranked as never), 1500, c.token), ...(related.length ? { related } : {}) };
+    // A 200 from one wording does not certify the failed related searches:
+    // a partial result may contain visible posts, but it cannot prove that
+    // an earlier 403-denied expanded search has recovered. Do not conflate
+    // body repopulation with complete provider-source authorization.
+    const incomplete = runs.some(r => r?.status !== 200);
+    return {
+      posts: await withArticleAuthors(fromStatuses(ranked as never), 1500, c.token),
+      ...(related.length ? { related } : {}),
+      ...(incomplete ? { missing: ['search' as const] } : {}),
+    };
     }, error => ({ posts: [], error }));
   });
 
