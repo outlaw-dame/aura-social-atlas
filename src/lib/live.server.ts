@@ -46,6 +46,8 @@ export const liveDeps: {
 /** What goes to the browser: Atlas's own events only (never the token or Bonfire's text). */
 export type Outgoing = { type: string } & Record<string, unknown>;
 const WS_OPEN_MS = 8_000;
+const MAX_EARLY_FRAME_COUNT = 32, MAX_EARLY_FRAME_BYTES = 512 * 1024;
+const MAX_SSE_PARSE_BUFFER = 1_000_000;
 
 /**
  * Local, owner-scoped active upstream registry. A server connection change
@@ -140,7 +142,13 @@ export function openUpstream(
     try {
       // Bonfire reads the token from Sec-WebSocket-Protocol, as many Mastodon clients send it (its Authorization lookup
       // only sees x- headers: MastoStreamingWebSocket.resolve_token); never from the URL, where it would be logged.
-      const res = await fetch(`${STREAM}?stream=user`, { headers: { ...auth, Upgrade: 'websocket', 'Sec-WebSocket-Protocol': t.access_token }, redirect: 'manual' });
+      const handshake = new AbortController();
+      cleanups.push(() => handshake.abort());
+      const res = await fetch(`${STREAM}?stream=user`, {
+        headers: { ...auth, Upgrade: 'websocket', 'Sec-WebSocket-Protocol': t.access_token },
+        signal: AbortSignal.any([handshake.signal, AbortSignal.timeout(WS_OPEN_MS)]),
+        redirect: 'manual',
+      });
       const ws = (res as Response & { webSocket?: CfSocket | null }).webSocket;
       if (res.status === 101 && ws) {
         if (closed) { try { ws.close(1000, 'owner-changed'); } catch { /* gone */ } return; }
@@ -165,6 +173,7 @@ export function openUpstream(
       // messages wait in `early` until the connection is taken, and a close before that is a failed open.
       let taken = false, gone = false;
       const early: { data?: unknown }[] = [];
+      let earlyBytes = 0;
       const opened = await new Promise<WsLike | null>(resolve => {
         let ws: WsLike;
         try { ws = open(`${STREAM.replace(/^https:/, 'wss:')}?stream=user`, t.access_token); } catch { resolve(null); return; }
@@ -173,10 +182,26 @@ export function openUpstream(
           clearTimeout(timer);
           if (taken) { finish(); return; }
           // Why Fedizen's WebSocket wasn't used (status or error code only), so a fallback to SSE is visible in logs.
-          if (!gone) console.warn('Fedizen WebSocket not used; reading SSE', ev?.data ?? { why: 'closed' });
+          // Never print untrusted upstream error payloads or OAuth details.
+          if (!gone) console.warn('Fedizen WebSocket not used; reading SSE', {
+            why: ev?.data && typeof ev.data === 'object' ? 'handshake' : 'closed',
+          });
           gone = true; resolve(null);
         };
-        ws.addEventListener('message', ev => { if (taken) onFrame(ev); else early.push(ev); });
+        ws.addEventListener('message', ev => {
+          if (taken) { onFrame(ev); return; }
+          const size = typeof ev.data === 'string' ? ev.data.length : 0;
+          if (!size || early.length >= MAX_EARLY_FRAME_COUNT ||
+              earlyBytes + size > MAX_EARLY_FRAME_BYTES) {
+            // A malicious pre-handshake peer cannot accumulate unbounded
+            // private event frames while Atlas waits for the open event.
+            fail({ data: { why: 'early-buffer-limit' } });
+            try { ws.close(); } catch { /* already ended */ }
+            return;
+          }
+          earlyBytes += size;
+          early.push(ev);
+        });
         ws.addEventListener('close', () => fail());
         ws.addEventListener('error', fail);
         ws.addEventListener('open', () => { clearTimeout(timer); if (!gone) resolve(ws); });
@@ -203,6 +228,11 @@ export function openUpstream(
     for (;;) {
       const { value, done: end } = await reader.read().catch(() => ({ value: undefined, done: true as const }));
       if (end || closed) break;
+      if (buf.length + value.length > MAX_SSE_PARSE_BUFFER) {
+        // Do not retain an unbounded event without an SSE delimiter.
+        finish();
+        break;
+      }
       const r = readSse(buf + value);
       buf = r.rest;
       for (const e of r.events) await emit(fromBonfireSse(e));
