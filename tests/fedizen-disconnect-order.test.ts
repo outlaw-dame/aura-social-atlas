@@ -156,6 +156,13 @@ describe('Fedizen local-first disconnect / P0 #325', () => {
     expect(server).toContain("if (clientId === undefined) return [];");
     expect(server).toContain("if (clientId !== null) {");
     expect(server).toContain("return error ? [] : parseApps(data);");
+    // The consent version is explicitly advanced by the OAuth callback;
+    // it must not depend on whether the older Phase 10 migration's narrower
+    // trigger ran after the v2 migration. Same-bearer consent is still NEW.
+    expect(server).toContain('cache_generation: crypto.randomUUID(),');
+    expect(server).toContain('upsert({ ...row, client_id: app.client_id })');
+    expect(server).toContain('upsert(row)');
+
     expect(server).toContain("range(0, MAX_REVOKE_APPS - 1)");
 
     // There may be no slow OAuth registration scan until after the exact
