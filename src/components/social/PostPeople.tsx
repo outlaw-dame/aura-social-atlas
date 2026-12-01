@@ -3,6 +3,7 @@ import { Globe, RefreshCw } from 'lucide-react';
 import type { FediMention, FediPerson, FedizenPost } from '@/lib/fedizen-feed';
 import { openFediProfile } from '@/lib/fedi-profile';
 import { linkifyHashtagsWith } from '@/lib/hashtags';
+import { POST_HTTP_URL_RE, trimPostUrl } from '@/lib/post-url';
 import type { Relayed } from '@/lib/fedibuzz';
 import { ProfileHoverCard } from './ProfileHoverCard';
 import { useLiveAvatar } from './useLiveAvatar';
@@ -21,19 +22,8 @@ export function mentionFor(written: string, mentions: FediMention[]): FediMentio
   return w.includes('@') ? mentions.find(m => m.acct.toLowerCase() === w) : mentions.find(m => m.username.toLowerCase() === w);
 }
 
-/** A web address in a post's text. Fedizen's HTML is flattened to text first, so its links come back as written. */
-const URL_RE = /\bhttps?:\/\/[^\s<>"]+/gi;
-
-/** A link without what usually follows it in a sentence: closing punctuation, or a ")" it didn't open. */
-export function trimUrl(raw: string): string {
-  let u = raw;
-  for (;;) {
-    const before = u;
-    u = u.replace(/[.,;:!?'"\u2019\u201d\u00bb]+$/u, '');
-    if (u.endsWith(')') && (u.match(/\(/g) ?? []).length < (u.match(/\)/g) ?? []).length) u = u.slice(0, -1);
-    if (u === before) return u;
-  }
-}
+// Retain the public import used by other Atlas components and tests.
+export { trimPostUrl as trimUrl } from '@/lib/post-url';
 
 /** How a link reads in a post, as Mastodon shows it: no scheme or "www.", and long ones cut to 30 characters. */
 export function shownUrl(href: string): string {
@@ -46,8 +36,8 @@ export function shownUrl(href: string): string {
 export function linkifyPost(text: string, mentions: FediMention[] | undefined, onTag: (tag: string) => void): ReactNode[] {
   const out: ReactNode[] = [];
   let at = 0;
-  for (const m of text.matchAll(URL_RE)) {
-    const href = trimUrl(m[0]);
+  for (const m of text.matchAll(POST_HTTP_URL_RE)) {
+    const href = trimPostUrl(m[0]);
     let ok = false;
     try { ok = /^https?:$/.test(new URL(href).protocol); } catch { ok = false; }
     if (!ok) continue;

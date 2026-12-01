@@ -2,6 +2,7 @@ import { describe, test, expect, beforeEach, afterEach, mock } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { instanceTranslationPatch } from '../src/lib/translation/instance';
 import { postTranslationCacheKey } from '../src/lib/translation/cache-key';
+import { POST_HTTP_URL_RE, trimPostUrl } from '../src/lib/post-url';
 import { engines, noEngine } from '../src/lib/translation/plan';
 import { parseTranslation } from '../src/lib/translation/prefs';
 import { fedizenTranslateStatus } from '../src/lib/fedizen.server';
@@ -63,6 +64,22 @@ describe('instance translation presentation', () => {
     expect(instanceTranslationPatch(post(), { ...response, language: 'fr' }, 'en')).toBeNull();
     const rich = result!.patch.rich;
     expect(rich && JSON.stringify(rich)).toContain('https://example.com/doc');
+  });
+
+  test('post renderer and instance translator share the exact URL parser', () => {
+    const rendering = readFileSync('src/components/social/PostPeople.tsx', 'utf8');
+    const proof = readFileSync('src/lib/translation/instance.ts', 'utf8');
+    expect(rendering).toContain('text.matchAll(POST_HTTP_URL_RE)');
+    expect(rendering).toContain('trimPostUrl(m[0])');
+    expect(proof).toContain('v.matchAll(POST_HTTP_URL_RE)');
+    expect(proof).toContain('trimPostUrl(m[0])');
+    for (const marker of ["'", '`']) {
+      const url = 'https://trusted.example' + marker + '@evil.example/pay';
+      const seen = [...url.matchAll(POST_HTTP_URL_RE)][0];
+      expect(seen).toBeDefined();
+      expect(trimPostUrl(seen![0])).toBe(url);
+      expect(new URL(trimPostUrl(seen![0])).hostname).toBe('evil.example');
+    }
   });
 
   test('a translator cannot change links, insert new clickable URLs, or inject a link into plain body', () => {

@@ -10,6 +10,7 @@ import type { FedizenPost } from '../fedizen-feed';
 import { htmlToParagraphs } from '../spotlight';
 import { htmlToRich, type RichBlock, type RichInline } from '../rich-text';
 import { sameLanguage } from './languages';
+import { POST_HTTP_URL_RE, trimPostUrl } from '../post-url';
 
 const OPTION = z.object({ title: z.string().max(2_000) }).passthrough();
 const POLL = z.object({
@@ -39,10 +40,6 @@ export type InstanceTranslationPatch = Pick<FedizenPost, 'paragraphs'> &
  * Bound traversals to the provider's existing 20k response limit and Atlas'
  * already bounded rich model (rich-text.ts).
  */
-// Mirror PostPeople.linkifyPost's URL recognition exactly. If we checked
-// fewer characters (for example stopping at an apostrophe), the UI might
-// auto-linkify a destination that the validator had only partially checked.
-const URL_IN_TEXT = /\bhttps?:\/\/[^\s<>"]+/gi;
 function normalizedUrl(v: string): string | null {
   try {
     const u = new URL(v);
@@ -51,17 +48,8 @@ function normalizedUrl(v: string): string | null {
 }
 function textUrls(v: string): string[] {
   const out: string[] = [];
-  for (const m of v.matchAll(URL_IN_TEXT)) {
-    let raw = m[0];
-    for (;;) {
-      const before = raw;
-      raw = raw.replace(/[.,;:!?'"\u2019\u201d\u00bb]+$/u, '');
-      if (raw.endsWith(')') &&
-          (raw.match(/\(/g) ?? []).length < (raw.match(/\)/g) ?? []).length)
-        raw = raw.slice(0, -1);
-      if (raw === before) break;
-    }
-    const u = normalizedUrl(raw);
+  for (const m of v.matchAll(POST_HTTP_URL_RE)) {
+    const u = normalizedUrl(trimPostUrl(m[0]));
     if (u) out.push(u);
   }
   return out;
