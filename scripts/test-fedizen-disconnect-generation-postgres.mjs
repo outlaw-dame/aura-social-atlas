@@ -74,6 +74,45 @@ try {
   const [repeat] = await otherSession`SELECT public.atlas_disconnect_fedizen_grant_generation(
     ${A}::uuid,${digest('dummy-same-bearer')},${replacement.cache_generation}::uuid) AS removed`;
   assert.equal(repeat.removed, false);
+  // Adversarial migration ordering: a prior Phase 10 migration may later
+  // replace the unconditional v2 update trigger with a narrower trigger that
+  // checks only changed token, scope and account handle. That trigger does
+  // not generate a new UUID for a SAME-bearer reconnect on its own.
+  // The OAuth callback MUST supply cache_generation explicitly instead.
+  // Simulate the narrower trigger in this disposable database ONLY.
+  await writer.unsafe(`
+    CREATE OR REPLACE FUNCTION public.atlas_rotate_fedizen_device_cache_generation()
+    RETURNS trigger LANGUAGE plpgsql SECURITY INVOKER SET search_path=pg_catalog AS $older$
+    BEGIN
+      IF NEW.access_token IS DISTINCT FROM OLD.access_token
+         OR NEW.scope IS DISTINCT FROM OLD.scope
+         OR NEW.account_handle IS DISTINCT FROM OLD.account_handle THEN
+        NEW.cache_generation := pg_catalog.gen_random_uuid();
+      END IF;
+      RETURN NEW;
+    END;
+    $older$;
+  `);
+  const [oldB] = await writer`SELECT cache_generation
+    FROM public.fedizen_connections WHERE user_id=${B}::uuid`;
+  // This is the same explicit-generation UPDATE performed by a successful
+  // OAuth upsert; bearer, scope and handle remain unchanged.
+  const newConsentB = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+  await otherSession`UPDATE public.fedizen_connections
+    SET access_token='dummy-other-owner', scope='read',
+        cache_generation=${newConsentB}::uuid WHERE user_id=${B}::uuid`;
+  const [newB] = await writer`SELECT cache_generation, access_token
+    FROM public.fedizen_connections WHERE user_id=${B}::uuid`;
+  assert.equal(newB.cache_generation, newConsentB);
+  assert.equal(newB.access_token, 'dummy-other-owner');
+  assert.notEqual(oldB.cache_generation, newB.cache_generation);
+  const [staleB] = await writer`SELECT public.atlas_disconnect_fedizen_grant_generation(
+    ${B}::uuid,${digest('dummy-other-owner')},${oldB.cache_generation}::uuid) AS removed`;
+  assert.equal(staleB.removed, false,
+    'migration ordering must not permit old same-bearer consent deletion');
+  const [stillB] = await otherSession`SELECT count(*)::int AS n
+    FROM public.fedizen_connections WHERE user_id=${B}::uuid`;
+  assert.equal(stillB.n, 1);
   console.log('PASS: independent SQL connections, same-bearer consent rotation, exact-generation CAS and owner isolation');
 } finally {
   await otherSession.end({ timeout: 5 });
