@@ -30,8 +30,8 @@ NEVER publishes `fedizen_connections`.
 
 The reviewed migration
 `supabase/migrations/20261201233000_atlas_live_owner_grant_signals.sql`
-now defines a `SECURITY INVOKER` AFTER UPDATE/DELETE trigger on the
-canonical owner-row table. Inside the **same grant transaction**, it
+now defines a **narrowly scoped `SECURITY DEFINER`** AFTER UPDATE/DELETE
+trigger on the canonical owner-row table. Inside the **same grant transaction**, it
 calls the existing Supabase `realtime.send` with `private=true`
 on exactly one fixed topic `atlas-server-owner-grant-changes`.
 
@@ -53,6 +53,18 @@ in the canonical grant transaction and cannot become visible before
 the transaction commits. Neither event availability nor near-instant
 delivery is guaranteed. SQL authorization witnesses must independently
 deny old bearer/generation usage.
+
+The trigger is explicitly owned by the trusted `postgres` role,
+has an **empty `search_path`**, no arguments or dynamic SQL, a fixed
+private topic, no access-token body, and EXECUTE revoked for every
+browser-facing role. This is a justified exception to the usual
+SECURITY INVOKER preference: the Supabase account-deletion actor
+`supabase_auth_admin` has **no Realtime schema USAGE** on the actual
+staging database. An invoker trigger would error when
+`auth.users` deletion cascades to `fedizen_connections`, making user
+account deletion fail. The disposable integration test impersonates
+that restricted Auth actor, deletes `auth.users`, and verifies the
+grant cascade and private signal execute successfully.
 
 `realtime.messages` is Supabase-managed, partitioned and RLS-enabled.
 The migration installs **RESTRICTIVE SELECT and INSERT policies for
@@ -108,9 +120,9 @@ two independent SQL connections, with a local `realtime.send` emulation
 that adds Supabase's generated message ID and **swallows message insertion
 failures** exactly as the installed live Supabase function does. It verifies
 private flag/topic, two application-defined UUIDs plus server-generated
-ID, canonical old generation, trigger invoker mode, restrictive read/write RLS
-policies, service-role-only EXECUTE grant, rollback semantics, owner B
-isolation, same-bearer reconsent, bearer replacement and atomic grant
+ID, canonical old generation, pinned postgres-owner and limited definer trigger, restrictive read/write
+RLS policies, service-role-only EXECUTE grant, restricted Auth-admin
+account-deletion cascade, rollback semantics, owner B isolation, same-bearer reconsent, bearer replacement and atomic grant
 DELETE. It also proves that a deliberately failed Realtime insert can
 coexist with a successfully committed grant change. This test **does not**
 emulate Realtime WebSocket delivery or authorization; actual Supabase
