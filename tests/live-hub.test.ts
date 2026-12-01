@@ -286,8 +286,8 @@ describe("Fedizen's side sends no posts: the hub checks Home itself", () => {
 
   test('the read route counts a reader until the read ends, however it ends', async () => {
     const route = readFileSync('src/routes/api/live-stream/$hubId.ts', 'utf8');
-    expect(route).toContain('const done = readerOpened(userId, params.hubId, () => ownerAbort.abort());');
-    expect(route).toMatch(/request\.signal\.addEventListener\("abort", done/);
+    expect(route).toContain('const readerDone = readerOpened(userId, params.hubId, () => ownerAbort.abort());');
+    expect(route).toMatch(/request\.signal\.addEventListener\("abort", onClientAbort/);
     expect(route).toContain('releaseOnEnd(res.body, done, ownerAbort.signal, authorizeChunk)');
     const chunk = new Uint8Array([1]);
     const ends: string[] = [];
@@ -386,7 +386,7 @@ describe('the browser side', () => {
 
   test('reading a hub checks the person and that it is theirs', () => {
     const route = readFileSync('src/routes/api/live-stream/$hubId.ts', 'utf8');
-    expect(route).toMatch(/if \(!userId\) return new Response/);
+    expect(route).toMatch(/if \(!session\) return new Response/);
     expect(route).toContain('if (!(await authorizedTouchHub(userId, params.hubId, authority)))');
   });
 });
