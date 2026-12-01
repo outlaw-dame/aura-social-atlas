@@ -93,7 +93,15 @@ export function useFedizen() {
   // The server already caps this batch at 20 references.
   const toRead = nativeCardsToRead(merged);
   const details = useQuery({
-    queryKey: nativeDetailsQueryKey(id, q.dataUpdatedAt, nativeQuery.dataUpdatedAt, toRead),
+    // dataUpdatedAt has millisecond resolution and can collide on two
+    // successful reads. QueryState.dataUpdateCount increments on each
+    // successful setData instead; still only a LOCAL refresh generation.
+    queryKey: nativeDetailsQueryKey(
+      id,
+      qc.getQueryState(key)?.dataUpdateCount ?? 0,
+      qc.getQueryState(nativeKey)?.dataUpdateCount ?? 0,
+      toRead,
+    ),
     queryFn: async () => {
       if (!id) throw new Error('Atlas user is not signed in.');
       const r = await nativeDetails({ data: { expectedAtlasUserId: id, statusIds: toRead } });
