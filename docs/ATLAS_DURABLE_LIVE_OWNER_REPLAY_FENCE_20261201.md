@@ -28,12 +28,25 @@ process-cached bearer and cannot be solved by a local-only invalidation event.
   A denied or failed witness retires that local hub, cancels upstream readers
   and errors the response stream to discard queued chunks.
 - The upstream WebSocket/SSE path refuses mismatched captured bearers before
-  provider egress and rechecks before each private provider event. A finite
-  64-event pending queue stops overload instead of accumulating unbounded
-  witness promises. Server-side fallback Home polling validates before its
+  provider egress and rechecks before each private provider event. A bounded
+  64-event / 2-MiB pending queue stops overload instead of accumulating
+  unbounded witness promises. WebSocket pre-handshake buffers additionally
+  cap at 32 frames / 512 KiB; unfinished SSE events cap at 1 million chars. Server-side fallback Home polling validates before its
   provider request and after enrichment.
 - When the flag is OFF, there is **no additional canonical DB read**. The
   established local owner-stream cleanup from PR #370 is preserved.
+
+## Live staging control-plane inspection (2026-12-01)
+
+Read-only SQL against the connected `atlas-fedizen-staging` Supabase
+PostgreSQL 17.11 project confirmed the function exists, runs as
+`SECURITY INVOKER`, checks full SHA-256 and consent generation, and is
+`STABLE` with an empty search path. Its execute ACL is **service_role=true,
+anon=false, authenticated=false**. The canonical connection row has a
+non-nullable consent generation and an indexed unique owner UUID key.
+Migration history includes `atlas_staging_owner_batch_witness_20261201`.
+This is *schema and role evidence*, not a protected live two-account/
+two-replica authorization witness acceptance or an excuse to enable the flag.
 
 ## Verification needed before changing the rollout flag
 
