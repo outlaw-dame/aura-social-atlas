@@ -117,6 +117,15 @@ describe('Fedizen local-first disconnect / P0 #325', () => {
     expect(body).toContain("if (readError) throw new Error('Could not read Fedizen connection.')");
     expect(body).toContain("if (!conn) return { revoked: false };");
     expect(body).toContain("const clientId = conn.client_id === null ? null :");
+    expect(body).toContain("if (!UUID.test(expectedConsentGeneration) || generation !== expectedConsentGeneration)");
+    const fn = readFileSync('src/lib/fedizen.functions.ts', 'utf8');
+    expect(fn).toContain('expectedConsentGeneration: z.string().uuid()');
+    expect(fn).toContain('disconnect(context.userId, data.expectedConsentGeneration)');
+    expect(fn).toContain('consentGeneration: t.cache_generation');
+    const browser = readFileSync('src/components/social/useFedizen.ts', 'utf8');
+    expect(browser).toContain('const expectedConsentGeneration = q.data?.consentGeneration;');
+    expect(browser).toContain('expectedAtlasUserId: id, expectedConsentGeneration');
+
     expect(body).not.toContain("await issuingClientId(db, userId)");
     expect(body).toContain('await issuingApps(db, clientId).catch(() => [] as OAuthApp[])');
     // An issuer SQL error, absent row or malformed client id is UNKNOWN,
