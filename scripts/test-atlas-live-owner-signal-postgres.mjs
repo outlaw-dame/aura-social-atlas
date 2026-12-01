@@ -1,7 +1,8 @@
 /**
- * Integration: two independent SQL sessions, the EXACT production migration,
- * role ACL, one-row-per-active-owner bound and committed change lifecycle.
- * Purely disposable localhost database, NEVER an actual Supabase project.
+ * Disposable two-session PostgreSQL acceptance for Atlas private grant
+ * Broadcast. The private Realtime service is emulated by ONE transactional
+ * SQL insert in a fake realtime.send, not by a production network/WebSocket.
+ * No connection to any live Supabase/Fedizen project is permitted.
  */
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -14,130 +15,140 @@ const writer = postgres(url, { max: 1, prepare: false, connect_timeout: 3 });
 const replica = postgres(url, { max: 1, prepare: false, connect_timeout: 3 });
 const A = '00000000-0000-4000-8000-000000000021';
 const B = '00000000-0000-4000-8000-000000000022';
-const genA2 = '22222222-2222-4222-8222-222222222222';
-const genA3 = '33333333-3333-4333-8333-333333333333';
+const forcedGeneration = '44444444-4444-4444-8444-444444444444';
 const ddl = readFileSync(
   new URL('../supabase/migrations/20261201233000_atlas_live_owner_grant_signals.sql', import.meta.url),
   'utf8',
 );
-const rows = (db) => db.unsafe(
-  'SELECT owner_id,consent_generation,event_nonce FROM public.atlas_live_owner_grant_signals WHERE owner_id IN ($1::uuid,$2::uuid) ORDER BY owner_id',
-  [A,B],
+const eventRows = db => db.unsafe(
+  'SELECT event,topic,private,payload FROM realtime.messages ORDER BY id',
 );
+const connection = (db, owner) => db.unsafe(
+  'SELECT cache_generation,access_token FROM public.fedizen_connections WHERE user_id=$1::uuid',
+  [owner],
+);
+const assertEvent = (v, owner, oldGeneration) => {
+  assert.equal(v.event, 'retire');
+  assert.equal(v.topic, 'atlas-server-owner-grant-changes');
+  assert.equal(v.private, true);
+  assert.deepEqual(Object.keys(v.payload).sort(), ['owner_id','previous_generation'],
+    'broadcast payload must never include bearer, token hash or personal data');
+  assert.equal(v.payload.owner_id, owner);
+  assert.equal(v.payload.previous_generation, oldGeneration);
+};
 try {
-  // Supabase provides this publication; disposable PostgreSQL does not.
-  await writer.unsafe('CREATE PUBLICATION supabase_realtime');
-  await writer.unsafe('INSERT INTO auth.users(id) VALUES ($1::uuid),($2::uuid) ON CONFLICT DO NOTHING',[A,B]);
-  await writer.unsafe('DELETE FROM public.fedizen_connections WHERE user_id IN ($1::uuid,$2::uuid)',[A,B]);
+  // Supabase has these resources; a disposable plain PostgreSQL service
+  // does not. The stub reproduces transactional INSERT, not delivery.
+  await writer.unsafe('CREATE SCHEMA realtime');
+  await writer.unsafe(`
+    CREATE TABLE realtime.messages (
+      id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+      payload jsonb NOT NULL, event text NOT NULL,
+      topic text NOT NULL, private boolean NOT NULL
+    );
+    ALTER TABLE realtime.messages ENABLE ROW LEVEL SECURITY;
+    GRANT USAGE ON SCHEMA realtime TO service_role;
+    GRANT SELECT, INSERT ON realtime.messages TO service_role;
+    CREATE FUNCTION realtime.send(jsonb,text,text,boolean)
+    RETURNS void LANGUAGE sql SECURITY INVOKER SET search_path=''
+    AS $atlas$
+      INSERT INTO realtime.messages(payload,event,topic,private)
+        VALUES ($1,$2,$3,$4)
+    $atlas$;
+    GRANT EXECUTE ON FUNCTION realtime.send(jsonb,text,text,boolean)
+      TO service_role;
+  `);
+  await writer.unsafe('INSERT INTO auth.users(id) VALUES ($1::uuid),($2::uuid) ON CONFLICT DO NOTHING', [A,B]);
   await writer.unsafe(
     "INSERT INTO public.fedizen_connections(user_id,access_token,scope) VALUES ($1::uuid,'synthetic-a','read'),($2::uuid,'synthetic-b','read')",
     [A,B],
   );
-  const canonical = await replica.unsafe('SELECT user_id,cache_generation FROM public.fedizen_connections WHERE user_id IN ($1::uuid,$2::uuid) ORDER BY user_id',[A,B]);
-  assert.equal(canonical.length,2);
-
+  const [initialA] = await connection(replica,A);
+  const [initialB] = await connection(replica,B);
   await writer.unsafe(ddl);
-  const original = await rows(replica);
-  assert.equal(original.length,2,'backfill must create one signal per connected owner');
-  assert.equal(original[0].consent_generation,canonical[0].cache_generation);
-  assert.equal(original[1].consent_generation,canonical[1].cache_generation);
-  const columns = await replica.unsafe(
-    "SELECT column_name FROM information_schema.columns WHERE table_schema='public' AND table_name='atlas_live_owner_grant_signals' ORDER BY column_name",
+  assert.equal((await eventRows(replica)).length,0,'INSERT is NOT a revocation');
+  const [trg] = await replica.unsafe(
+    "SELECT prosecdef FROM pg_proc WHERE oid='public.atlas_live_owner_grant_broadcast()'::regprocedure"
   );
-  assert.deepEqual(columns.map(x=>x.column_name),['consent_generation','event_nonce','owner_id'],
-    'signal MUST NOT include a bearer, bearer hash or private account content');
-  const [security] = await replica.unsafe(
-    "SELECT relrowsecurity AS rls FROM pg_class WHERE oid='public.atlas_live_owner_grant_signals'::regclass",
+  assert.equal(trg.prosecdef,false,'trigger must be SECURITY INVOKER');
+  const [rls] = await replica.unsafe(
+    "SELECT relrowsecurity FROM pg_class WHERE oid='realtime.messages'::regclass"
   );
-  assert.equal(security.rls,true);
+  assert.equal(rls.relrowsecurity,true,'Realtime messages RLS must remain enabled');
   const [acl] = await replica.unsafe(
-    "SELECT has_table_privilege('anon','public.atlas_live_owner_grant_signals','SELECT') AS anon, has_table_privilege('authenticated','public.atlas_live_owner_grant_signals','SELECT') AS member, has_table_privilege('service_role','public.atlas_live_owner_grant_signals','SELECT') AS service",
+    "SELECT has_function_privilege('service_role','public.atlas_live_owner_grant_broadcast()','EXECUTE') AS svc, has_function_privilege('authenticated','public.atlas_live_owner_grant_broadcast()','EXECUTE') AS member, has_function_privilege('anon','public.atlas_live_owner_grant_broadcast()','EXECUTE') AS anon"
   );
-  assert.deepEqual({anon:acl.anon,member:acl.member,service:acl.service},{anon:false,member:false,service:true});
-  const [fn] = await replica.unsafe(
-    "SELECT prosecdef FROM pg_proc WHERE oid='public.atlas_live_owner_grant_changed()'::regprocedure",
+  assert.deepEqual({svc:acl.svc,member:acl.member,anon:acl.anon},
+    {svc:true,member:false,anon:false});
+  const [policy] = await replica.unsafe(
+    "SELECT permissive, roles::text AS roles, cmd,qual FROM pg_policies WHERE schemaname='realtime' AND tablename='messages' AND policyname='atlas_restrict_owner_grant_broadcast'"
   );
-  assert.equal(fn.prosecdef,false,'canonical trigger MUST be security invoker');
+  assert.equal(policy.permissive,'RESTRICTIVE');
+  assert.equal(policy.cmd,'SELECT');
+  assert.match(policy.roles,/authenticated/);
+  assert.match(policy.qual,/atlas-server-owner-grant-changes/);
+  assert.equal((await replica.unsafe(
+    "SELECT count(*)::int AS n FROM pg_publication_tables WHERE tablename='fedizen_connections'"
+  ))[0].n,0,'never replicate the bearer-bearing connection table');
+  assert.equal((await replica.unsafe(
+    "SELECT count(*)::int AS n FROM pg_class WHERE relname='atlas_live_owner_grant_signals'"
+  ))[0].n,0,'no signal history or owner-ID data table');
 
-  const published=await replica.unsafe(
-    "SELECT tablename FROM pg_publication_tables WHERE pubname='supabase_realtime'",
-  );
-  assert.deepEqual(published.map(x=>x.tablename),['atlas_live_owner_grant_signals'],
-    'only the token-FREE signal, not fedizen_connections, may be published');
-  const [fk] = await replica.unsafe(
-    "SELECT pg_get_constraintdef(oid) AS def FROM pg_constraint WHERE conrelid='public.atlas_live_owner_grant_signals'::regclass AND contype='f'",
-  );
-  assert.match(fk.def,/ON DELETE CASCADE/);
-
-  // Rotating A's OAuth consent generates a new revision inside the exact
-  // PostgreSQL UPDATE transaction. B retains its prior row and event_nonce.
-  const bBefore=original.find(x=>x.owner_id===B);
+  // A's consent changes: the SQL trigger sends exactly one old-generation
+  // hint, inside the committed row transaction, visible to replica B.
   await writer.unsafe(
     "UPDATE public.fedizen_connections SET access_token='synthetic-a-new',cache_generation=$2::uuid WHERE user_id=$1::uuid",
-    [A,genA2],
+    [A,forcedGeneration],
   );
-  let after=await rows(replica);
-  assert.equal(after.length,2);
-  const a2=after.find(x=>x.owner_id===A);
-  // The existing canonical generation trigger may replace the explicitly
-  // supplied value when the bearer changes; assert the COMMITTED authority.
-  const [canonicalA2] = await replica.unsafe(
-    'SELECT cache_generation FROM public.fedizen_connections WHERE user_id=$1::uuid',
-    [A],
-  );
-  assert.equal(a2.consent_generation, canonicalA2.cache_generation);
-  assert.notEqual(a2.consent_generation,original.find(x=>x.owner_id===A).consent_generation);
-  assert.notEqual(a2.event_nonce,original.find(x=>x.owner_id===A).event_nonce);
-  assert.deepEqual(after.find(x=>x.owner_id===B),bBefore);
+  let events=await eventRows(replica);
+  assert.equal(events.length,1);
+  assertEvent(events[0],A,initialA.cache_generation);
+  const [aNew] = await connection(replica,A);
+  assert.notEqual(aNew.cache_generation,initialA.cache_generation);
+  assert.equal((await connection(replica,B))[0].cache_generation,initialB.cache_generation);
 
-  // A provider that issued the SAME bearer is still a new consent: never
-  // reuse the previous generation or the old private Durable Stream.
+  // A reconsents with the SAME bearer but a fresh generation: still retire
+  // the previous consent, regardless of pre-existing BEFORE trigger order.
   await writer.unsafe(
     "UPDATE public.fedizen_connections SET cache_generation=$2::uuid WHERE user_id=$1::uuid",
-    [A,genA3],
+    [A,forcedGeneration === aNew.cache_generation
+      ? '55555555-5555-4555-8555-555555555555' : forcedGeneration],
   );
-  after=await rows(replica);
-  const [canonicalA3] = await replica.unsafe(
-    'SELECT cache_generation FROM public.fedizen_connections WHERE user_id=$1::uuid',
-    [A],
-  );
-  assert.equal(after.find(x=>x.owner_id===A).consent_generation,canonicalA3.cache_generation);
-  assert.notEqual(after.find(x=>x.owner_id===A).consent_generation,a2.consent_generation);
-  assert.notEqual(after.find(x=>x.owner_id===A).event_nonce,a2.event_nonce);
+  events=await eventRows(replica);
+  assert.equal(events.length,2);
+  assertEvent(events[1],A,aNew.cache_generation);
+  const [aReconsent] = await connection(replica,A);
+  assert.notEqual(aReconsent.cache_generation,aNew.cache_generation);
 
-  // Updating the bearer MUST always emit a fresh nonce. The existing
-  // canonical consent-generation trigger may also rotate the generation
-  // automatically; assert only authoritative DB equality, not an assumed
-  // trigger ordering.
-  const beforeSameGen=after.find(x=>x.owner_id===A);
+  // A no-generation bearer mutation is not legitimate OAuth consent but is
+  // still a change to its old authorization and MUST signal retirement.
   await writer.unsafe(
-    "UPDATE public.fedizen_connections SET access_token='synthetic-a-third' WHERE user_id=$1::uuid",
-    [A],
+    "UPDATE public.fedizen_connections SET access_token='synthetic-a-third' WHERE user_id=$1::uuid", [A],
   );
-  after=await rows(replica);
-  const [actual] = await replica.unsafe(
-    'SELECT cache_generation FROM public.fedizen_connections WHERE user_id=$1::uuid',
-    [A],
-  );
-  assert.equal(after.find(x=>x.owner_id===A).consent_generation,actual.cache_generation);
-  assert.notEqual(after.find(x=>x.owner_id===A).event_nonce,beforeSameGen.event_nonce);
+  events=await eventRows(replica);
+  assert.equal(events.length,3);
+  assertEvent(events[2],A,aReconsent.cache_generation);
+  const [aBeforeDelete] = await connection(replica,A);
 
-  // Canonical DELETE and signal-row DELETE are ONE transaction; independent
-  // readers see both withdrawn simultaneously, never a lingering row.
+  // An aborted transaction MUST NOT deliver its signal or withdraw the grant.
+  await assert.rejects(writer.begin(async tx => {
+    await tx.unsafe("UPDATE public.fedizen_connections SET access_token='rollback-only' WHERE user_id=$1::uuid",[A]);
+    throw Error('synthetic rollback');
+  }),/synthetic rollback/);
+  assert.equal((await eventRows(replica)).length,3);
+  assert.deepEqual((await connection(replica,A))[0],aBeforeDelete);
+
+  // Canonical DELETE and the PRIVATE broadcast insert commit atomically.
   await writer.unsafe('DELETE FROM public.fedizen_connections WHERE user_id=$1::uuid',[A]);
-  const gone=await rows(replica);
-  assert.equal(gone.length,1);
-  assert.equal(gone[0].owner_id,B);
-  assert.deepEqual(gone[0],bBefore);
-  assert.equal((await replica.unsafe('SELECT count(*)::int AS n FROM public.fedizen_connections WHERE user_id=$1::uuid',[A]))[0].n,0);
+  events=await eventRows(replica);
+  assert.equal(events.length,4);
+  assertEvent(events[3],A,aBeforeDelete.cache_generation);
+  assert.equal((await connection(replica,A)).length,0);
+  assert.deepEqual((await connection(replica,B))[0],initialB);
 
-  // The table cannot accumulate a durable history per user: active owners
-  // have exactly one signal row and retired owners have zero.
-  const [bound]=await replica.unsafe(
-    "SELECT (SELECT count(*)::int FROM public.atlas_live_owner_grant_signals) AS signals, (SELECT count(*)::int FROM public.fedizen_connections) AS grants",
-  );
-  assert.equal(bound.signals,bound.grants);
-  console.log('PASS: committed token-free owner-grant changes, exact production trigger, service-only ACL and independent DB sessions');
+  // The SQL test's local message log is only a Realtime stub and not
+  // evidence of live delivery. Actual Supabase owns retention/cleanup.
+  console.log('PASS: exact private Broadcast trigger, two SQL sessions, rollback, token-free payload, RLS, owner isolation');
 } finally {
   await Promise.allSettled([writer.end({timeout:3}),replica.end({timeout:3})]);
 }
