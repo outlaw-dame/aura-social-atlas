@@ -427,12 +427,12 @@ async function timelinePage(token: string, path: string, max: string | undefined
 }
 
 /** The connection for a personal read or write; writes need a grant that includes `write`. */
-async function connection(userId: string, write = false): Promise<{ error: 'not-connected' | 'needs-permission' } | { token: string }> {
+async function connection(userId: string, write = false): Promise<{ error: 'not-connected' | 'needs-permission' } | { token: string; grant: { access_token: string; cache_generation?: string | null } }> {
   const { tokenFor } = await import('./fedizen.server');
   const t = await tokenFor(userId);
   if (!t) return { error: 'not-connected' as const };
   if (write && !hasScope(t.scope, 'write')) return { error: 'needs-permission' as const };
-  return { token: t.access_token };
+  return { token: t.access_token, grant: t };
 }
 
 /** Your Fedizen bookmarks, newest first. Each post keeps the audience its author gave it. */
@@ -1269,38 +1269,46 @@ export const getFedizenThread = createServerFn({ method: 'GET' }).middleware([re
     const empty = { post: null, ancestors: [], descendants: [] };
     const c = await connection(context.userId);
     if ('error' in c) return { ...empty, error: c.error };
-    const [{ fedizenGet, fedizenRoomIn }, keep] = await Promise.all([import('./fedizen.server'), import('./thread-keep.server')]);
+    const { fedizenGet, fedizenRoomIn } = await import('./fedizen.server');
+    const { beginOwnerReadBatch } = await import('./fedizen-owner-batch-witness.server');
+    const ownerBatch = await beginOwnerReadBatch(context.userId, c.grant);
+    // An old bearer captured on a different worker must not start a NEW
+    // private conversation request after the canonical grant was withdrawn.
+    if (!ownerBatch) return { ...empty, error: 'unavailable' };
     // Opening a conversation is what the reader is waiting on: it may use the whole of Atlas's minute with Fedizen
     // and wait for room (fedizen-instance-budget.ts). Checking an open one for new replies is ordinary work.
     const opts = data.refresh ? {} : { foreground: true };
-    // Pinned before reading: a block or like while this is read or enriched means it is not kept (thread-keep.server.ts).
-    const pin = await keep.pinConversation(c.token);
     const [one, ctx] = await Promise.all([
-      fedizenGet(c.token, `/api/v1/statuses/${data.statusId}`, opts).catch(() => null),
-      fedizenGet(c.token, `/api/v1/statuses/${data.statusId}/context`, opts).catch(() => null),
+      fedizenGet(c.token, `/api/v1/statuses/${data.statusId}`, { ...opts, freshProvider: true }).catch(() => null),
+      fedizenGet(c.token, `/api/v1/statuses/${data.statusId}/context`, { ...opts, freshProvider: true }).catch(() => null),
     ]);
     // `slow`: Fedizen didn't answer within fedizenGet's time limit (or couldn't be reached), rather than refusing.
     const slow = (r: Awaited<ReturnType<typeof fedizenGet>> | null) => !r || r.failure === 'unreachable';
     // Refused for now (Fedizen's limit, or Atlas's share of it spent): when to try again, so the page waits for room.
     const retryInMs = [one, ctx].some(r => r?.status === 429) ? Math.min(60_000, Math.max(2_000, fedizenRoomIn('ordinary'))) : undefined;
-    const fallback = async (error: Problem | 'not-found', isSlow: boolean) => {
-      // The last copy this account read whole, when Fedizen can't answer now (never for "not found": it's gone).
-      const k = error === 'not-found' ? null : await keep.keptConversation<{ post: FedizenPost; ancestors: FedizenPost[]; descendants: FedizenPost[]; capped?: true }>(c.token, data.statusId);
-      return { ...(k ? k.value : empty), error, ...(isSlow ? { slow: true as const } : {}), ...(k ? { stale: { ageMs: k.ageMs } } : {}), ...(retryInMs ? { retryInMs } : {}) };
-    };
-    if (one?.status === 404) {
-      // Fedizen says it's gone: so is the kept copy, so a later slow or refused read can't bring it back.
-      await keep.forgetConversation(c.token, data.statusId);
-      return { ...empty, error: 'not-found' as const };
-    }
+    // #344: an older Atlas-kept thread has no Fedizen-wide revision,
+    // so an upstream outage/429 is NOT permission to republish its replies.
+    const fallback = (error: Problem | 'not-found', isSlow: boolean) => ({
+      ...empty, error,
+      ...(isSlow ? { slow: true as const } : {}),
+      ...(retryInMs ? { retryInMs } : {}),
+    });
+    if (one?.status === 404) return { ...empty, error: 'not-found' as const };
     if (!one || one.status !== 200) return fallback(!one ? 'unavailable' : problem(one.status), slow(one));
     const [post] = fromStatuses(one.data as never);
-    if (!post) { await keep.forgetConversation(c.token, data.statusId); return { ...empty, error: 'not-found' }; }
+    if (!post) return { ...empty, error: 'not-found' };
     if (ctx?.status !== 200) {
-      // The post alone still opens when its conversation can't be read; the kept replies come with it when there are.
-      const k = await keep.keptConversation<{ post: FedizenPost; ancestors: FedizenPost[]; descendants: FedizenPost[]; capped?: true }>(c.token, data.statusId);
+      // A provider refusal invalidates even a successful parallel post read.
+      if (ctx?.status === 401 || ctx?.status === 403)
+        return { ...empty, error: problem(ctx.status) };
+      // A fresh 200 status is usable, but NEVER blend it with previously
+      // retained replies whose deletion/moderation/audience cannot be proven.
       const [fresh] = await withArticleAuthorsAndFaces([post], 1500);
-      return { ...(k ? { ...k.value, post: fresh } : { ...empty, post: fresh }), error: 'unavailable' as const, ...(slow(ctx) ? { slow: true as const } : {}), ...(k ? { stale: { ageMs: k.ageMs } } : {}), ...(retryInMs ? { retryInMs } : {}) };
+      if (!(await ownerBatch.mayPublish()))
+        return { ...empty, error: 'unavailable' };
+      return { ...empty, post: fresh, error: 'unavailable' as const,
+        ...(slow(ctx) ? { slow: true as const } : {}),
+        ...(retryInMs ? { retryInMs } : {}) };
     }
     const raw = ctx.data[0] as { ancestors: never[]; descendants: never[] };
     const all = await withArticleAuthorsAndFaces([post, ...fromStatuses(raw.ancestors), ...fromStatuses(raw.descendants)], 1500);
@@ -1309,7 +1317,8 @@ export const getFedizenThread = createServerFn({ method: 'GET' }).middleware([re
     const { CONTEXT_REPLY_LIMIT } = await import('./thread-limits');
     const capped = raw.descendants.length >= CONTEXT_REPLY_LIMIT;
     const whole = { post: all[0]!, ancestors: all.slice(1, 1 + n), descendants: all.slice(1 + n), ...(capped ? { capped: true as const } : {}) };
-    keep.keepConversation(pin, data.statusId, whole);
+    if (!(await ownerBatch.mayPublish()))
+      return { ...empty, error: 'unavailable' };
     return whole;
   });
 
