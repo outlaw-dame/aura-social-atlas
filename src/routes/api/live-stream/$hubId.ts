@@ -32,6 +32,7 @@ export const Route = createFileRoute("/api/live-stream/$hubId")({
         const stopWatching = watchLiveSession(session.mayContinue, () => ownerAbort.abort());
         const onClientAbort = () => ownerAbort.abort();
         request.signal.addEventListener("abort", onClientAbort, { once: true });
+        if (request.signal.aborted) onClientAbort(); // a cancelled request must never proxy
         let finished = false;
         const done = () => {
           if (finished) return;
@@ -40,6 +41,10 @@ export const Route = createFileRoute("/api/live-stream/$hubId")({
           request.signal.removeEventListener("abort", onClientAbort);
           readerDone();
         };
+        if (ownerAbort.signal.aborted) {
+          done();
+          return new Response("Not found", { status: 404, headers: { "cache-control": "no-store" } });
+        }
         try {
           // A local owner withdrawal must cancel an in-flight upstream fetch,
           // not just a response whose body was already returned by the proxy.

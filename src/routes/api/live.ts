@@ -24,6 +24,7 @@ export const Route = createFileRoute("/api/live")({
         const abort = new AbortController();
         const onDisconnect = () => abort.abort();
         request.signal.addEventListener("abort", onDisconnect, { once: true });
+        if (request.signal.aborted) onDisconnect(); // aborted before listener registration
         const stopWatching = watchLiveSession(session.mayContinue, onDisconnect);
         const done = () => {
           stopWatching();
