@@ -132,7 +132,7 @@ export const disconnectFedizen = createServerFn({ method: 'POST' }).middleware([
 });
 
 /** Direct conversations (Mastodon `GET /api/v1/conversations`, which Bonfire v1.1.0-rc.1 serves) for Messages. */
-export type FedizenMessages = { connected: boolean; conversations: FedizenConversation[]; error?: 'expired' | 'needs-permission' | 'unavailable' | 'authorization-unverified' };
+export type FedizenMessages = { connected: boolean; conversations: FedizenConversation[]; error?: 'not-connected' | 'expired' | 'needs-permission' | 'unavailable' | 'authorization-unverified' };
 
 export const getFedizenMessages = createServerFn({ method: 'GET' }).middleware([requireSupabaseAuth])
   .inputValidator(d => z.object({ expectedAtlasUserId: z.string().uuid() }).parse(d))
@@ -142,7 +142,7 @@ export const getFedizenMessages = createServerFn({ method: 'GET' }).middleware([
     let t: Awaited<ReturnType<typeof tokenFor>>;
     try { t = await tokenFor(context.userId); }
     catch { return { connected: true, conversations: [], error: 'authorization-unverified' }; }
-    if (!t) return { connected: false, conversations: [] };
+    if (!t) return { connected: false, conversations: [], error: 'not-connected' };
     const { authorizedOwnerReadBatch, bodylessProviderDenial } = await import('./durable-owner-grant.server');
     const batch = await authorizedOwnerReadBatch(context.userId, t.access_token, async (): Promise<FedizenMessages> => {
       const r = await fedizenGet(t.access_token, '/api/v1/conversations?limit=30').catch(() => null);

@@ -208,6 +208,26 @@ describe('Phase 14 private owner read families', () => {
     qc.clear();
   });
 
+  test('disconnected message result is a bodyless owner refusal, not an authorized empty snapshot', async () => {
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const source = read('src/lib/fedizen.functions.ts');
+    const messages = handler(source, 'getFedizenMessages');
+    expect(messages).toContain("if (!t) return { connected: false, conversations: [], error: 'not-connected' }");
+    const before = deviceCacheEpoch(A);
+    await evictRefusedOwnerRead(qc, A, before, 'fedizen-messages',
+      { connected: false, conversations: [], error: 'not-connected' });
+    expect(deviceCacheEpoch(A)).toBe(before + 1);
+    // A disconnected empty result without an error must not release denial
+    // or authorize a reconnect transition from another query.
+    const epoch = deviceCacheEpoch(A);
+    await evictRefusedOwnerRead(qc, A, epoch, 'fedizen-messages',
+      { connected: false, conversations: [] });
+    await evictRefusedOwnerRead(qc, A, epoch, 'fedizen-messages',
+      { connected: false, conversations: [], error: 'not-connected' });
+    expect(deviceCacheEpoch(A)).toBe(epoch);
+    qc.clear();
+  });
+
   test('unrelated success cannot release a persistently denied Activity source', async () => {
     const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     const first = deviceCacheEpoch(A);

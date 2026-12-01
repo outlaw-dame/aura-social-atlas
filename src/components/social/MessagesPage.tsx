@@ -13,7 +13,7 @@ export function MessagesPage() {
   if (!f.signedIn) return note(<>Sign in to Atlas to read your direct messages. <Link to="/auth" className="text-accent underline">Sign in</Link></>);
   if (f.loading || m.loading) return note('Loading your messages…');
   if (f.queryError || m.queryError) return note(<>Atlas couldn’t load your messages. <Button variant="link" size="sm" className="px-1" onClick={() => { f.retry(); m.retry(); }}>Try again</Button></>);
-  if (!f.data?.connected || f.data.error === 'expired' || m.data?.error === 'expired') return note(<>
+  if (!f.data?.connected || f.data.error === 'expired' || m.data?.error === 'expired' || m.data?.error === 'not-connected') return note(<>
     <p>{f.data?.connected ? 'Fedizen ended Atlas’s access. Connect again to read your messages.' : 'Connect your Fedizen account to read your direct messages here.'}</p>
     {f.embedded ? <Button asChild className="mt-4"><a href={`${window.location.origin}/messages`} target="_blank" rel="noopener noreferrer">Open Atlas in a new tab to connect<ArrowUpRight /></a></Button>
       : <Button className="mt-4" onClick={f.connect}><Link2 />Connect Fedizen</Button>}

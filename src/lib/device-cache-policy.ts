@@ -124,6 +124,7 @@ function rememberRefusal(latch: RefusalLatch, sourceKey: string): void {
  * Never unlock denied-source caches on a partial answer. */
 function completeOwnerRecovery(result: { error?: unknown; missing?: unknown }): boolean {
   if (result.error) return false;
+  if ('connected' in result && result.connected === false) return false;
   if (result.missing === undefined) return true;
   return Array.isArray(result.missing) && result.missing.length === 0;
 }
