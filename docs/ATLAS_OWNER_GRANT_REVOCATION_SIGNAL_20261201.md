@@ -158,3 +158,43 @@ Before deployment/operator acceptance:
 lease.** The final SQL witness can succeed shortly before another replica
 commits withdrawal, so protected data may still be in-flight in that
 interval. This PR cannot close #325 or #344 and must not enable signup.
+
+
+## Phase 18b — Joining and recovery hardening (2026-12-01)
+
+The original optional subscriber could remain indefinitely in `starting` if
+the Supabase client factory never resolved or in `channel` if Realtime
+never delivered `SUBSCRIBED`/an error. This meant a silent Realtime outage
+might hold the replica's only subscription without retrying.
+
+- A **15-second absolute join deadline** starts before importing the client.
+  It also covers `subscribe()` receiving no acknowledgment; both are
+  considered failure. On success `SUBSCRIBED` disarms the deadline.
+- Each join has a monotonic local serial. Timed-out, errored, reset or
+  already-closed joins cannot register a new channel or emit a late
+  owner-retirement callback. A delayed `removeChannel()` completion
+  cannot schedule a reconnect after reset/newer join.
+- Retries have the existing bounded 2/5/15/30/60-second exponential
+  spacing and jitter. Exactly one local subscriber is attempted at once;
+  SDK removal completes before scheduling the next attempt, preventing
+  a runaway accumulation of WebSocket channels. If SDK removal itself
+  hangs, the subscriber stays unavailable rather than start unbounded
+  duplicates; canonical per-event/per-chunk SQL verification still
+  governs all private delivery.
+- A small server-only `liveOwnerSignalState()` reports only
+  `disabled`/`idle`/`connecting`/`subscribed`/`retrying` and the
+  bounded retry counter. It contains **no owner IDs, tokens, grant
+  generations or private content** and is not exposed via an HTTP route.
+- Deterministic tests cover the silent join, late Supabase client promise,
+  late event, timeout after idle, a valid subscribed channel surviving
+  the deadline, late channel-cleanup callback, and independent owner
+  isolation.
+
+**Staging DB checkpoint:** the exact PR #373 migration was applied through
+Supabase's migration facility as `atlas_live_owner_grant_broadcast_20261201`
+on 2026-12-01. Read-only inspection confirmed its pinned `postgres`
+function owner, enabled trigger, two restrictive policies, unchanged
+canonical connection count, RLS enabled and no
+`fedizen_connections` publication. **The two rollout flags remain OFF.**
+This is database migration acceptance, not real private WebSocket delivery,
+latency, two-owner/two-replica acceptance or production certification.
