@@ -7,7 +7,7 @@ import {
 import { grantSha256 } from '../src/lib/fedizen-rate-limit';
 import { beginOwnerReadBatch } from '../src/lib/fedizen-owner-batch-witness.server';
 import {
-  _resetHubs, hubDeps, hubFor, touchHub, releaseOnEnd,
+  _resetHubs, hubDeps, hubFor, readyHubFor, touchHub, releaseOnEnd,
 } from '../src/lib/live-hub.server';
 
 const A = '11111111-1111-4111-8111-111111111111';
@@ -99,6 +99,21 @@ describe('canonical owner-bound live stream authority', () => {
     expect(second.id).not.toBe(first.id);
     expect(touchHub(A, first.id, old!)).toBe(false);
     expect(touchHub(A, second.id, renewed!)).toBe(true);
+  });
+
+  test('a local read-epoch mutation retires stale retained hubs despite unchanged OAuth consent', async () => {
+    const original = await currentLiveOwnerAuthority(A);
+    const first = hubFor(cfg, A, original!);
+    // A local moderation/write action invalidates a prior read epoch but not
+    // the OAuth grant. A new request can correctly authorize fresh content.
+    original!.mayPublish = async () => false;
+    const fresh = await currentLiveOwnerAuthority(A);
+    expect(await liveMayPublish(fresh!)).toBe(true);
+    const next = await readyHubFor(cfg, A, 100, fresh!);
+    expect(next).not.toBeNull();
+    expect(next!.id).not.toBe(first.id);
+    expect(touchHub(A, first.id, fresh!)).toBe(false);
+    expect(touchHub(A, next!.id, fresh!)).toBe(true);
   });
 
   test('exact captured token and generation, not merely a current owner ID, authorize upstream', async () => {
