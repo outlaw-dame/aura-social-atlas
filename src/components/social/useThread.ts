@@ -175,7 +175,7 @@ export function useThread(statusId: string | null, _seed?: FedizenPost) {
       // passed the viewer's private moderation and relationship rules.
       await evictRefusedOwnerRead(qc, owner, epoch,
         'origin-replies:' + origin!.host + ':' + origin!.id,
-        { posts: response.replies });
+        { error: undefined, posts: response.replies });
       return response;
     },
     // Read once a conversation opens and every 5 minutes while it's on screen (not while the tab is hidden, not on
