@@ -127,6 +127,17 @@ describe('Fedizen local-first disconnect / P0 #325', () => {
     expect(staleRefusal).toBeGreaterThan(preflight);
     expect(localBegin).toBeGreaterThan(staleRefusal);
     expect(localBegin).toBeLessThan(localDelete);
+    expect(body).toContain("const fenceUncertainLocalGrant = async () => {");
+    expect(body).toContain("await fenceUncertainLocalGrant();");
+    expect(body).toContain("if (!observed) {");
+    expect(body).toContain("throw new Error('Could not verify Fedizen consent generation.')");
+    expect(body).toContain("if (observed.cache_generation !== expectedConsentGeneration)");
+    // The confirmed different grant is refused WITHOUT retiring its local
+    // bearer; database errors and absent canonical row ARE locally fenced.
+    expect(body.indexOf('await fenceUncertainLocalGrant();')).toBeLessThan(
+      body.indexOf('if (observed.cache_generation !== expectedConsentGeneration)')
+    );
+
     const fn = readFileSync('src/lib/fedizen.functions.ts', 'utf8');
     expect(fn).toContain('expectedConsentGeneration: z.string().uuid()');
     expect(fn).toContain('disconnect(context.userId, data.expectedConsentGeneration)');
