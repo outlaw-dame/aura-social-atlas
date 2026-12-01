@@ -1,75 +1,85 @@
--- Atlas P0 #325: token-free committed grant-change signal for Railway replicas.
--- This is only a best-effort fast invalidation hint. No recipient may treat
--- a notification (or lack of one) as consent. Existing service-only canonical
--- SQL owner/grant witness remains authoritative before private publication.
+-- Atlas P0 #325: fail-closed, token-free private Realtime Broadcast hint.
 --
--- Exactly ONE signal row per actively connected owner; ON DELETE CASCADE
--- removes it at the same commit that withdraws the canonical grant. It has
--- no OAuth token, bearer hash, private post, client metadata, or social data.
+-- This is a transport HINT, not a durable owner lease or authorization oracle.
+-- The canonical indexed atlas_fedizen_grant_matches RPC remains mandatory
+-- before releasing personally authorized content. A missing/delayed Broadcast
+-- can NEVER authorize a session or stream.
 --
--- The composite PRIMARY KEY makes the *old* consent generation available
--- with UPDATE/DELETE events even when Realtime only transmits old PK fields.
--- A UNIQUE owner_id key makes writes bounded (one row per connected owner).
-CREATE TABLE public.atlas_live_owner_grant_signals (
-  owner_id uuid NOT NULL REFERENCES public.fedizen_connections(user_id)
-    ON DELETE CASCADE,
-  consent_generation uuid NOT NULL,
-  event_nonce uuid NOT NULL DEFAULT gen_random_uuid(),
-  CONSTRAINT atlas_live_owner_grant_signals_pkey
-    PRIMARY KEY (owner_id, consent_generation),
-  CONSTRAINT atlas_live_owner_grant_signals_one_owner UNIQUE (owner_id)
+-- Security review rejected Postgres Changes: DELETE events bypass RLS and
+-- could expose owner IDs to unintended subscribers. Instead the canonical
+-- grant writer sends one PRIVATE Broadcast inside its own SQL transaction.
+-- No token-bearing table enters a publication. No signal-history table,
+-- per-owner WebSocket, duplicated social authority or unbounded data scan.
+
+DO $atlas$
+BEGIN
+  IF to_regprocedure('realtime.send(jsonb,text,text,boolean)') IS NULL THEN
+    RAISE EXCEPTION 'Atlas private Broadcast requires Supabase realtime.send';
+  END IF;
+  IF NOT (SELECT relrowsecurity
+    FROM pg_catalog.pg_class
+    WHERE oid = 'realtime.messages'::regclass) THEN
+    RAISE EXCEPTION 'Atlas private Broadcast requires Realtime messages RLS';
+  END IF;
+END;
+$atlas$;
+
+-- Defense-in-depth: even if a future policy allows regular users to join
+-- other private topics, the owner-grant topic remains service-role only.
+-- service_role BYPASSRLS continues to allow the Nitro server subscribers.
+CREATE POLICY atlas_restrict_owner_grant_broadcast
+ON realtime.messages
+AS RESTRICTIVE
+FOR SELECT TO anon, authenticated
+USING (
+  topic IS DISTINCT FROM 'atlas-server-owner-grant-changes'
+  AND topic IS DISTINCT FROM 'realtime:atlas-server-owner-grant-changes'
 );
 
-ALTER TABLE public.atlas_live_owner_grant_signals ENABLE ROW LEVEL SECURITY;
-REVOKE ALL ON TABLE public.atlas_live_owner_grant_signals
-  FROM PUBLIC, anon, authenticated;
-GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.atlas_live_owner_grant_signals
-  TO service_role;
-
--- SECURITY INVOKER: the canonical writer must have an authorized service
--- role. No new SECURITY DEFINER entry point or client-callable RPC is added.
-CREATE FUNCTION public.atlas_live_owner_grant_changed()
-RETURNS trigger LANGUAGE plpgsql SECURITY INVOKER
+-- Minimal privileged surface: SECURITY INVOKER, static topic and event,
+-- fully qualified function names, empty search path. Only the canonical
+-- Fedizen writer's prior database privileges can run this trigger.
+CREATE FUNCTION public.atlas_live_owner_grant_broadcast()
+RETURNS trigger
+LANGUAGE plpgsql SECURITY INVOKER
 SET search_path = ''
 AS $atlas$
 BEGIN
-  IF TG_OP = 'INSERT'
-    OR OLD.cache_generation IS DISTINCT FROM NEW.cache_generation
-    OR OLD.access_token IS DISTINCT FROM NEW.access_token THEN
-    INSERT INTO public.atlas_live_owner_grant_signals
-      (owner_id, consent_generation, event_nonce)
-    VALUES (NEW.user_id, NEW.cache_generation, pg_catalog.gen_random_uuid())
-    ON CONFLICT (owner_id) DO UPDATE
-      SET consent_generation = EXCLUDED.consent_generation,
-          event_nonce = EXCLUDED.event_nonce;
+  IF TG_OP = 'DELETE' THEN
+    -- OLD cache_generation is the consent being withdrawn, not new consent.
+    PERFORM realtime.send(
+      pg_catalog.jsonb_build_object(
+        'owner_id', OLD.user_id::text,
+        'previous_generation', OLD.cache_generation::text
+      ),
+      'retire', 'atlas-server-owner-grant-changes', true
+    );
+  ELSIF TG_OP = 'UPDATE' AND (
+      OLD.cache_generation IS DISTINCT FROM NEW.cache_generation
+      OR OLD.access_token IS DISTINCT FROM NEW.access_token
+  ) THEN
+    PERFORM realtime.send(
+      pg_catalog.jsonb_build_object(
+        'owner_id', OLD.user_id::text,
+        'previous_generation', OLD.cache_generation::text
+      ),
+      'retire', 'atlas-server-owner-grant-changes', true
+    );
   END IF;
-  RETURN NEW;
+  RETURN NULL; -- AFTER row trigger; does not change canonical grant data
 END;
 $atlas$;
-REVOKE ALL ON FUNCTION public.atlas_live_owner_grant_changed()
+
+REVOKE ALL ON FUNCTION public.atlas_live_owner_grant_broadcast()
   FROM PUBLIC, anon, authenticated;
-GRANT EXECUTE ON FUNCTION public.atlas_live_owner_grant_changed()
+GRANT EXECUTE ON FUNCTION public.atlas_live_owner_grant_broadcast()
   TO service_role;
 
--- AFTER trigger executes inside the canonical connection transaction.
--- A failed signal write fails the grant mutation; no successful consent
--- change can silently omit its associated signal row after installation.
-CREATE TRIGGER atlas_live_owner_grant_signal_change
-AFTER INSERT OR UPDATE OF access_token, cache_generation
+-- The Broadcast insert is part of the SAME database transaction as
+-- rotation/withdrawal; an error rolls back the grant change, not just the
+-- signal. Delivery over Realtime still occurs asynchronously after commit.
+-- Never broadcast on INSERT: no previously issued consent is being retired.
+CREATE TRIGGER atlas_live_owner_grant_broadcast_change
+AFTER UPDATE OF access_token, cache_generation OR DELETE
 ON public.fedizen_connections
-FOR EACH ROW EXECUTE FUNCTION public.atlas_live_owner_grant_changed();
-
--- Backfill exactly one row per currently connected owner, without scanning
--- any other private account tables or emitting historic token details.
-INSERT INTO public.atlas_live_owner_grant_signals
-  (owner_id, consent_generation)
-SELECT user_id, cache_generation FROM public.fedizen_connections
-ON CONFLICT (owner_id) DO UPDATE
-SET consent_generation = EXCLUDED.consent_generation,
-    event_nonce = pg_catalog.gen_random_uuid();
-
--- Supabase Postgres Changes uses a publication, not logical decode of the
--- token-bearing fedizen_connections. Publish ONLY this safe, token-free table.
--- No automatic browser grants: the table has RLS and no public policy.
-ALTER PUBLICATION supabase_realtime
-  ADD TABLE public.atlas_live_owner_grant_signals;
+FOR EACH ROW EXECUTE FUNCTION public.atlas_live_owner_grant_broadcast();
