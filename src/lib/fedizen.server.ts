@@ -292,7 +292,18 @@ export async function finishConnect(userId: string, code: string, state: string)
     await forgetConnection(userId);
     const previousGrant = await connectionFor(db, userId);
     if (previousGrant?.access_token) retireAccountGrant(await accountKey(previousGrant.access_token));
-    const row = { user_id: userId, access_token: grant.access_token, scope: grant.scope, account_handle: handle };
+    // A new *user-consented* OAuth callback must advance the durable grant
+    // generation even when the issuer returns the IDENTICAL bearer, handle
+    // and scopes. Do not rely solely on trigger installation order: the
+    // earlier Phase 10 device-cache migration rotates only on changed token,
+    // scope or handle, while the later v2 CAS migration rotates on every
+    // update. An explicit generation makes either trigger ordering safe.
+    // The value is a non-secret version, never a bearer or client identity.
+    const row = {
+      user_id: userId, access_token: grant.access_token,
+      scope: grant.scope, account_handle: handle,
+      cache_generation: crypto.randomUUID(),
+    };
     // Remember the issuing app so Disconnect can revoke with it (migration 0005); without the column, save as before.
     let { error: saveError } = await db.from('fedizen_connections').upsert({ ...row, client_id: app.client_id });
     if (saveError?.code === '42703') ({ error: saveError } = await db.from('fedizen_connections').upsert(row));
