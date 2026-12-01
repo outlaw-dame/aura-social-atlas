@@ -13,6 +13,8 @@ const post = (patch: Partial<FedizenPost> = {}): FedizenPost => ({
   id, statusId: id, author: 'Artist', handle: '@artist@fedizen.net',
   url: 'https://fedizen.net/post/' + id,
   paragraphs: ['Bonjour le monde'], visibility: 'public',
+  rich: [{ t: 'p', c: [{ t: 'text', v: 'Bonjour le monde ' },
+    { t: 'link', href: 'https://example.com/doc', c: [{ t: 'text', v: 'document' }] }] }],
   cw: 'Avertissement',
   poll: ['Oui', 'Non'],
   pollState: { id: 'poll1', options: [{ title: 'Oui' }, { title: 'Non' }],
@@ -61,6 +63,37 @@ describe('instance translation presentation', () => {
     expect(instanceTranslationPatch(post(), { ...response, language: 'fr' }, 'en')).toBeNull();
     const rich = result!.patch.rich;
     expect(rich && JSON.stringify(rich)).toContain('https://example.com/doc');
+  });
+
+  test('a translator cannot change links, insert new clickable URLs, or inject a link into plain body', () => {
+    const trusted = instanceTranslationPatch(post(), response);
+    expect(trusted).not.toBeNull();
+    const altered = instanceTranslationPatch(post(), {
+      ...response, content: response.content.replace('https://example.com/doc', 'https://evil.example/phishing'),
+    });
+    expect(altered).toBeNull();
+    const injected = instanceTranslationPatch(post(), {
+      ...response, content: response.content + '<p>Visit https://malicious.example/payments</p>',
+    });
+    expect(injected).toBeNull();
+    const withoutSourceLink = post({ rich: undefined, paragraphs: ['Bonjour le monde'] });
+    expect(instanceTranslationPatch(withoutSourceLink, response)).toBeNull();
+    const plainUrl = instanceTranslationPatch(post(), {
+      ...response, content: '<p>Hello world https://example.com/doc</p>',
+    });
+    expect(plainUrl).not.toBeNull();
+  });
+
+  test('long-form article standfirst takes translated spoiler text but keeps title and identity', () => {
+    const article = post({ cw: undefined,
+      longform: { title: 'Le Roman', lede: 'Résumé en français' },
+    });
+    const translated = instanceTranslationPatch(article, response);
+    expect(translated).not.toBeNull();
+    expect(translated!.patch.longform).toEqual({ title: 'Le Roman', lede: 'Warning' });
+    expect(translated!.patch.cw).toBeUndefined();
+    expect(translated!.patch).not.toHaveProperty('id');
+    expect(translated!.patch).not.toHaveProperty('visibility');
   });
 
   test('remote HTML is never rendered or returned as raw markup', () => {

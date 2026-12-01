@@ -8,7 +8,7 @@
 import { z } from 'zod';
 import type { FedizenPost } from '../fedizen-feed';
 import { htmlToParagraphs } from '../spotlight';
-import { htmlToRich } from '../rich-text';
+import { htmlToRich, type RichBlock, type RichInline } from '../rich-text';
 import { sameLanguage } from './languages';
 
 const OPTION = z.object({ title: z.string().max(2_000) }).passthrough();
@@ -31,7 +31,70 @@ export const INSTANCE_TRANSLATION_SCHEMA = z.object({
 }).passthrough();
 
 export type InstanceTranslationPatch = Pick<FedizenPost, 'paragraphs'> &
-  Partial<Pick<FedizenPost, 'rich' | 'cw' | 'poll' | 'pollState'>>;
+  Partial<Pick<FedizenPost, 'rich' | 'cw' | 'longform' | 'poll' | 'pollState'>>;
+
+/** The UI auto-linkifies plaintext URLs, in addition to rich link hrefs.
+ * Never let a translator turn any author's link into a new destination.
+ * Reject rather than guess how reordered or invented URLs map to the source.
+ * Bound traversals to the provider's existing 20k response limit and Atlas'
+ * already bounded rich model (rich-text.ts).
+ */
+const URL_IN_TEXT = /https?:\/\/[^\s<>"'\x60]+/gi;
+function normalizedUrl(v: string): string | null {
+  try {
+    const u = new URL(v);
+    return (u.protocol === 'https:' || u.protocol === 'http:') ? u.href : null;
+  } catch { return null; }
+}
+function textUrls(v: string): string[] {
+  const out: string[] = [];
+  for (const m of v.matchAll(URL_IN_TEXT)) {
+    const u = normalizedUrl(m[0].replace(/[.,;:!?)}\]]+$/, ''));
+    if (u) out.push(u);
+  }
+  return out;
+}
+function richUrls(blocks: RichBlock[]): string[] {
+  const result: string[] = [];
+  const inline = (nodes: RichInline[]) => {
+    for (const node of nodes) {
+      if (node.t === 'link') {
+        // URL destinations may be present only in rich, not in paragraphs.
+        const u = normalizedUrl(node.href);
+        if (u) result.push(u);
+      }
+      if (node.t === 'text') result.push(...textUrls(node.v));
+      if ('c' in node) inline(node.c);
+    }
+  };
+  const walk = (bs: RichBlock[]) => {
+    for (const b of bs) {
+      if (b.t === 'p') inline(b.c);
+      else if (b.t === 'quote' || b.t === 'center') walk(b.c);
+      else if (b.t === 'list') for (const items of b.items) walk(items);
+      else if (b.t === 'pre') result.push(...textUrls(b.v));
+    }
+  };
+  walk(blocks);
+  return result;
+}
+function onlyOriginalLinks(original: FedizenPost, translated: InstanceTranslationPatch): boolean {
+  const originalUrls = new Set([
+    ...original.paragraphs.flatMap(textUrls),
+    ...richUrls(original.rich ?? []),
+    ...textUrls(original.cw ?? ''),
+    ...textUrls(original.longform?.lede ?? ''),
+    ...(original.poll ?? []).flatMap(textUrls),
+  ]);
+  const incoming = [
+    ...translated.paragraphs.flatMap(textUrls),
+    ...richUrls(translated.rich ?? []),
+    ...textUrls(translated.cw ?? ''),
+    ...textUrls(translated.longform?.lede ?? ''),
+    ...(translated.poll ?? []).flatMap(textUrls),
+  ];
+  return incoming.every(url => originalUrls.has(url));
+}
 
 /** Only a successful, bounded response with real words can become a shown translation.
  * A missing/mismatched poll is not re-associated with the wrong options.
@@ -54,8 +117,14 @@ export function instanceTranslationPatch(
     paragraphs,
     rich: htmlToRich(t.content),
   };
-  if (original.cw && typeof t.spoiler_text === 'string')
-    patch.cw = t.spoiler_text.slice(0, 4_000);
+  if (typeof t.spoiler_text === 'string') {
+    if (original.longform) {
+      // Article summaries are normalized as a standfirst, not a CW.
+      patch.longform = { ...original.longform, lede: t.spoiler_text.slice(0, 4_000) };
+    } else if (original.cw) {
+      patch.cw = t.spoiler_text.slice(0, 4_000);
+    }
+  }
   if (original.pollState && t.poll &&
       original.pollState.id === t.poll.id &&
       original.pollState.options.length === t.poll.options.length) {
@@ -66,6 +135,7 @@ export function instanceTranslationPatch(
     if (original.poll?.length === t.poll.options.length)
       patch.poll = t.poll.options.map(o => o.title);
   }
+  if (!onlyOriginalLinks(original, patch)) return null;
   return {
     patch,
     ...(t.detected_source_language && /^[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8}){0,2}$/.test(t.detected_source_language)
