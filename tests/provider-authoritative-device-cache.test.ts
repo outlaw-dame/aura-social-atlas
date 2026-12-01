@@ -198,8 +198,8 @@ describe('provider-authoritative, provisional device cache', () => {
     const staleEpoch = deviceCacheEpoch(uid);
     await clearDeviceFeedCache(uid); // simulate a newer owner grant/session fence
     qc.setQueryData(key, { posts: [{ id: 'fresh-current-owner' }] });
-    await evictRefusedOwnerRead(qc, uid, staleEpoch, 'fedizen-local:older',
-      { posts: [], error: 'authorization-unverified' });
+    await expect(evictRefusedOwnerRead(qc, uid, staleEpoch, 'fedizen-local:older',
+      { posts: [], error: 'authorization-unverified' })).rejects.toThrow('superseded');
     expect(qc.getQueryData(key)).toEqual({ posts: [{ id: 'fresh-current-owner' }] });
     qc.clear();
   });

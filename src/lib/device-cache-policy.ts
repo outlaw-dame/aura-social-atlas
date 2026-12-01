@@ -123,7 +123,12 @@ function rememberRefusal(latch: RefusalLatch, sourceKey: string): void {
 export async function evictRefusedOwnerRead<T extends { error?: unknown }>(
   qc: QueryClient, uid: string, readEpoch: number, sourceKey: string, result: T,
 ): Promise<T> {
-  if (!uid || !sourceKey || readEpoch !== deviceCacheEpoch(uid)) return result;
+  // Never return an old-generation private body to TanStack Query, even if
+  // that delayed response must not evict a newly connected owner's cache.
+  // Query cancellation ordinarily handles this, but an uncooperative fetcher
+  // or suspended tab may finish late; the final boundary must be independent.
+  if (!uid || !sourceKey || readEpoch !== deviceCacheEpoch(uid))
+    throw new Error('Private owner read generation superseded');
   const latches = refusalLatches(qc);
   const active = latches.get(uid);
   if (!ownerFeedAuthorizationRefused(result.error)) {

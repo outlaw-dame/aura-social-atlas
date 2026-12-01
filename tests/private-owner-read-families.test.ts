@@ -2,7 +2,7 @@ import { describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { QueryClient, QueryObserver } from '@tanstack/react-query';
 import { bodylessProviderDenial } from '../src/lib/durable-owner-grant.server';
-import { deviceCacheEpoch } from '../src/lib/device-feed-cache';
+import { clearDeviceFeedCache, deviceCacheEpoch } from '../src/lib/device-feed-cache';
 import { evictRefusedOwnerRead, isOwnerDeviceFeedQuery } from '../src/lib/device-cache-policy';
 
 const A = 'ed0d9bc4-b02c-49d4-8abf-b361d2ea281f';
@@ -151,6 +151,19 @@ describe('Phase 14 private owner read families', () => {
       groups: [], error: 'expired',
     });
     expect(deviceCacheEpoch(A)).toBe(purged + 1);
+    qc.clear();
+  });
+
+
+  test('late successful private bodies never escape a replaced owner-cache epoch', async () => {
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const before = deviceCacheEpoch(A);
+    const fresh = ['fedizen-tag-feed', A, 'new'];
+    await clearDeviceFeedCache(A);
+    qc.setQueryData(fresh, { posts: [{ id: 'new-grant' }] });
+    await expect(evictRefusedOwnerRead(qc, A, before, 'fedizen-tag-feed:new',
+      { posts: [{ id: 'retired-grant-private' }] })).rejects.toThrow('superseded');
+    expect(qc.getQueryData(fresh)).toEqual({ posts: [{ id: 'new-grant' }] });
     qc.clear();
   });
 
