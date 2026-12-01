@@ -21,8 +21,11 @@ export function useOlderPages<P extends { id: string }, C>(key: readonly unknown
   // A new mounted feed must NEVER hydrate older bodies read on an earlier
   // visit: no complete owner-scoped provider revision certifies their
   // visibility after external deletes, audience changes or moderation edits.
-  // useId is stable across renders and SSR hydration, scoped to this hook
-  // instance. gcTime=0 evicts it when the last observer unmounts.
+  // useId distinguishes concurrent tree positions and is hydration-safe,
+  // but the SAME tree path may reproduce its ID on a later remount. The
+  // security gate is an observed successful POST-MOUNT provider fetch, NOT
+  // ID novelty. gcTime=0 minimizes idle retention but cannot synchronously
+  // certify a just-remounted reader's previous body.
   const instance = useId();
   const q = useInfiniteQuery({
     queryKey: [...key, 'older', start ?? null, instance],
