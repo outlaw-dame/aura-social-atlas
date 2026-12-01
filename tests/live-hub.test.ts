@@ -387,6 +387,6 @@ describe('the browser side', () => {
   test('reading a hub checks the person and that it is theirs', () => {
     const route = readFileSync('src/routes/api/live-stream/$hubId.ts', 'utf8');
     expect(route).toMatch(/if \(!userId\) return new Response/);
-    expect(route).toContain('if (!touchHub(userId, params.hubId, authority)) return new Response("Not found"');
+    expect(route).toContain('if (!(await authorizedTouchHub(userId, params.hubId, authority)))');
   });
 });
