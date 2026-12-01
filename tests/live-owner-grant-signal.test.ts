@@ -151,14 +151,14 @@ describe('server-only canonical connection-change notifications', () => {
   test('a confirmed join clears the deadline, and a late reset cannot resurrect it', async () => {
     ownerSignalDeps.enabled = () => true;
     ownerSignalDeps.joinDeadlineMs = 10;
-    let removed = 0, resolveRemoval!: () => void;
+    let removed = 0, created = 0, resolveRemoval!: () => void;
     let subscribe!: (s: string) => void;
     const channel = {
       on() { return this; },
       subscribe(cb: (s: string) => void) { subscribe = cb; cb('SUBSCRIBED'); return this; },
     };
     ownerSignalDeps.client = async () => ({
-      channel: () => channel,
+      channel: () => { created++; return channel; },
       removeChannel: () => { removed++; return new Promise<void>(r => { resolveRemoval = r; }); },
     }) as never;
     ensureLiveOwnerGrantSignal();
@@ -170,10 +170,36 @@ describe('server-only canonical connection-change notifications', () => {
     expect(removed).toBe(0); // cleanup starts on next microtask
     await new Promise(r => setTimeout(r, 5));
     expect(removed).toBe(1);
+    expect(liveOwnerSignalState().phase).toBe('closing');
+    for (let i = 0; i < 80; i++) ensureLiveOwnerGrantSignal();
+    expect(created).toBe(1); // still removing; never overlap SDK channels
     _resetLiveOwnerGrantSignalForTests();
     resolveRemoval();
     await new Promise(r => setTimeout(r, 5));
     expect(liveOwnerSignalState().phase).toBe('idle'); // no stale retry
+  });
+
+  test('SDK removal errors release the cleanup lock and schedule a single backoff', async () => {
+    ownerSignalDeps.enabled = () => true;
+    ownerSignalDeps.joinDeadlineMs = 10;
+    let removeCalls = 0;
+    ownerSignalDeps.client = async () => ({
+      channel: () => ({
+        on() { return this; },
+        subscribe(cb: (status: string) => void) {
+          cb('TIMED_OUT');
+          return this;
+        },
+      }),
+      removeChannel: async () => { removeCalls++; throw Error('Realtime SDK closed'); },
+    }) as never;
+    ensureLiveOwnerGrantSignal();
+    const until = Date.now() + 1000;
+    while (liveOwnerSignalState().phase !== 'retrying' && Date.now() < until)
+      await new Promise(r => setTimeout(r, 5));
+    expect(removeCalls).toBe(1);
+    expect(liveOwnerSignalState().phase).toBe('retrying');
+    expect(liveOwnerSignalState().retryAttempts).toBe(1);
   });
 
   test('a broken observer cannot prevent other owners from receiving retirements', () => {
