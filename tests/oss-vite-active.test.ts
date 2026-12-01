@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 
 const src = (name: string) => readFileSync(name, 'utf8');
 
-describe('Railway's canonical Vite configuration uses only upstream open-source plugins', () => {
+describe("Railway canonical Vite configuration uses only upstream open-source plugins", () => {
   test('active Vite entry re-exports the independently parity-tested config', () => {
     const active = src('vite.config.ts');
     expect(active).toContain("export { default } from './vite.opensource.config';");
