@@ -1,6 +1,7 @@
 import { forgetMicrocache, microcached, reuseFor } from './fedizen-microcache';
 import { FEDIZEN_READ_BUDGET, fedizenReadBudget } from './fedizen-read-budget';
 import { fedizenInstanceBudget } from './fedizen-instance-budget';
+import { reserveFedizenBudget, spendFedizenBudget, noteSharedFedizenRateLimited } from './fedizen-shared-budget.server';
 import { fedizenReadMetrics, type LocalReadRefusal } from './fedizen-read-telemetry';
 import { BREAKER, mayAskFedizen, noteFedizenAnswered, noteFedizenTimeout, noteFedizenUnreached, reopenFedizenReads, fedizenPaused } from './fedizen-breaker';
 import { noteFedizenFetch as noteFetch } from './fedizen-request-stages.server';
@@ -1039,7 +1040,7 @@ export async function fedizenGet(token: string, path: string, opts: { requireCom
         // While reads are paused (fedizen-breaker.ts) nothing is sent, so nothing is spent: otherwise the pause's
         // refused reads would fill the minute and keep the probe and the reads after it from going out.
         if (fedizenPaused()) return { status: 503, data: [], failure: 'unreachable' as const };
-        const reservation = await fedizenInstanceBudget.reserve(strictModeration || opts.foreground ? 'priority' : opts.background ? 'background' : isStatus ? 'detail' : 'ordinary');
+        const reservation = await reserveFedizenBudget('rest', strictModeration || opts.foreground ? 'priority' : opts.background ? 'background' : isStatus ? 'detail' : 'ordinary', fedizenInstanceBudget);
         if (!reservation) {
           return { status: 429, data: [], failure: 'refused' as const, localRefusal: 'budget' as const };
         }
@@ -1147,7 +1148,7 @@ async function sendRead(token: string, path: string, account: string, read: (typ
     await response.body?.cancel().catch(() => {});
     if (response.status === 429) {
       const ms = noteRateLimited(account, response.headers.get('retry-after'));
-      fedizenInstanceBudget.noteLimited(ms);
+      await noteSharedFedizenRateLimited('rest', ms, fedizenInstanceBudget);
       console.warn('Fedizen rate limited', { route: readRoute(path), waitSeconds: Math.round(ms / 1000) });
     } else console.warn('Fedizen read refused', { route: readRoute(path), status: response.status });
     return { status: response.status, data: [], failure: 'refused' };
@@ -1329,7 +1330,7 @@ export async function fedizenTranslateStatus(
   const answer = await fedizenReadBudget.schedule<{ status: number; data: unknown | null }>(
     account, 'ordinary',
     async () => {
-      const reservation = await fedizenInstanceBudget.reserve('ordinary');
+      const reservation = await reserveFedizenBudget('rest', 'ordinary', fedizenInstanceBudget);
       if (!reservation) return { status: 429, data: null };
       try {
         if (!valid()) return { status: 401, data: null };
@@ -1356,7 +1357,7 @@ export async function fedizenTranslateStatus(
           return { status: 503, data: null };
         }
         if (response.status === 429)
-          fedizenInstanceBudget.noteLimited(noteRateLimited(account, response.headers.get('retry-after')));
+          await noteSharedFedizenRateLimited('rest', noteRateLimited(account, response.headers.get('retry-after')), fedizenInstanceBudget);
         if (!valid()) {
           await response.body?.cancel().catch(() => {});
           return { status: 401, data: null };
@@ -1396,7 +1397,7 @@ export async function fedizenSend(token: string, method: 'POST' | 'PUT' | 'DELET
   if (!isUsableAccountGrant(account) || !isCurrentGrantEpoch(account, grantEpoch)) return { status: 401, data: null };
   // Whatever this account changes, its earlier reads may no longer be true (its own like, boost or reply).
   forgetAccountReads(account);
-  fedizenInstanceBudget.spend(); // Count an admitted owner mutation before dispatch, never retry it
+  if (!(await spendFedizenBudget('rest', fedizenInstanceBudget))) return { status: 429, data: null }; // No cross-replica overrun
   let response: Response;
   try {
     response = await fetch(`${FEDIZEN}${path}`, {
@@ -1415,7 +1416,7 @@ export async function fedizenSend(token: string, method: 'POST' | 'PUT' | 'DELET
   // A 429 is instance-wide transport feedback, not owner payload. Record it
   // even when this grant was retired during the in-flight write, so other
   // owners cannot dispatch into Fedizen's Retry-After. Record exactly once.
-  if (response.status === 429) fedizenInstanceBudget.noteLimited(noteRateLimited(account, response.headers.get('retry-after')));
+  if (response.status === 429) await noteSharedFedizenRateLimited('rest', noteRateLimited(account, response.headers.get('retry-after')), fedizenInstanceBudget);
   forgetAccountReads(account); // and again once the write is done, in case a read landed in between
   // The upstream mutation may have committed, but its owner disconnected
   // while the response was pending. Discard the entire reply before parsing.
@@ -1465,7 +1466,7 @@ export async function fedizenUpload(token: string, file: Blob, name: string, des
     return { status: !isUsableAccountGrant(account) || !isCurrentGrantEpoch(account, grantEpoch) ? 401 : 429 };
   }
   if (!isUsableAccountGrant(account) || !isCurrentGrantEpoch(account, grantEpoch)) return { status: 401 };
-  fedizenInstanceBudget.spend(); // Count the accepted media upload before outbound dispatch
+  if (!(await spendFedizenBudget('rest', fedizenInstanceBudget))) return { status: 429 }; // Before unrepeatable upload
   let response: Response;
   try {
     response = await fetch(`${FEDIZEN}/api/v2/media`, {
@@ -1482,7 +1483,7 @@ export async function fedizenUpload(token: string, file: Blob, name: string, des
   }
   // A retired upload's body remains forbidden, but its upstream 429 still
   // requires a shared cooldown for every active Atlas owner.
-  if (response.status === 429) fedizenInstanceBudget.noteLimited(noteRateLimited(account, response.headers.get('retry-after')));
+  if (response.status === 429) await noteSharedFedizenRateLimited('rest', noteRateLimited(account, response.headers.get('retry-after')), fedizenInstanceBudget);
   if (!isUsableAccountGrant(account) || !isCurrentGrantEpoch(account, grantEpoch)) {
     await response.body?.cancel().catch(() => {});
     return { status: 401 };
