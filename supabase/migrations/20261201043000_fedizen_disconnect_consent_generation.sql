@@ -24,6 +24,8 @@ END;
 $rotate$;
 REVOKE ALL ON FUNCTION public.atlas_rotate_fedizen_device_cache_generation()
   FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.atlas_rotate_fedizen_device_cache_generation()
+  TO service_role;
 DROP TRIGGER IF EXISTS atlas_fedizen_device_cache_generation ON public.fedizen_connections;
 CREATE TRIGGER atlas_fedizen_device_cache_generation
 BEFORE UPDATE ON public.fedizen_connections
