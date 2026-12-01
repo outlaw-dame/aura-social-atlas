@@ -19,6 +19,18 @@ const post = {
 };
 
 describe('old grant retirement after Fedizen disconnect', () => {
+  test('atomically delete the canonical owner row before any slow remote OAuth revoke', () => {
+    const code = readFileSync('src/lib/fedizen.server.ts', 'utf8');
+    const start = code.indexOf('export async function disconnect(userId: string)');
+    const end = code.indexOf('/** Server-side schema projection', start);
+    const body = code.slice(start, end);
+    const atomic = body.indexOf("db.rpc('atlas_disconnect_fedizen_grant'");
+    const remote = body.indexOf('await revokeFedizenToken(conn.access_token, apps)');
+    expect(atomic).toBeGreaterThan(0);
+    expect(remote).toBeGreaterThan(atomic);
+    expect(body).not.toContain('await revokeFedizenToken(conn.access_token, await issuingApps');
+  });
+
   test('full grant fingerprint is deterministic and cannot act as the raw OAuth bearer', async () => {
     const token = 'opaque-one-time-owner-grant';
     const digest = await grantSha256(token);

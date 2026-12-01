@@ -574,8 +574,10 @@ async function issuingApps(db: Awaited<ReturnType<typeof admin>>, userId: string
 }
 
 /**
- * Disconnects Fedizen: revokes the grant at Fedizen, so the token stops working there too, then deletes Atlas's copy.
- * The local copy goes even if Fedizen can't be reached; the person can still revoke Atlas in Fedizen's settings.
+ * Disconnects Fedizen: atomically withdraw Atlas's grant from PostgreSQL
+ * BEFORE waiting on best-effort remote OAuth revocation. Another Railway
+ * worker must not see an authorized row while a remote issuer is slow.
+ * A failed provider revocation does not restore the deleted local grant.
  */
 export async function disconnect(userId: string): Promise<{ revoked: boolean }> {
   // Fence known owner grants synchronously, BEFORE a potentially slow
@@ -588,8 +590,9 @@ export async function disconnect(userId: string): Promise<{ revoked: boolean }> 
     // A DB failure cannot be mistaken for a confirmed disconnect.
     const conn = await connectionFor(db, userId);
     if (conn?.access_token) retireAccountGrant(await accountKey(conn.access_token));
-    let revoked = false;
-    if (conn?.access_token) revoked = await revokeFedizenToken(conn.access_token, await issuingApps(db, userId));
+    // Capture app metadata while the row still exists. A slow /oauth/revoke
+    // must NEVER hold the Atlas DB authority row open.
+    const apps = conn?.access_token ? await issuingApps(db, userId) : [];
     // One atomic SQL operation compares the existing row to a SHA-256
     // fingerprint and deletes only the exact old grant. Never place a raw
     // OAuth bearer in a PostgREST URL filter, logs or a client-visible field.
@@ -603,6 +606,12 @@ export async function disconnect(userId: string): Promise<{ revoked: boolean }> 
       if (error) throw new Error('Could not disconnect Fedizen account.');
       if (data !== true) throw new Error('Fedizen connection changed during disconnect.');
     }
+    // From this point Atlas itself no longer authorizes this grant on any
+    // process, independent of Fedizen's revocation endpoint availability.
+    // Remote token revocation is still attempted once, without retrying a
+    // non-idempotent write after an ambiguous network outcome.
+    let revoked = false;
+    if (conn?.access_token) revoked = await revokeFedizenToken(conn.access_token, apps);
     await forgetConnection(userId);
     if (conn?.access_token) retireAccountGrant(await accountKey(conn.access_token));
     return { revoked };

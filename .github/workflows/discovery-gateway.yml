@@ -215,6 +215,24 @@ jobs:
                 END IF;
                 RAISE NOTICE $msg$PASS: 8 concurrent connections admitted exactly 54/128 REST claims$msg$;
               END $check$;'
+      - name: Prove owner grant witness migration and revocation semantics in disposable PostgreSQL
+        env:
+          PGPASSWORD: gateway_ci_password
+        run: |
+          set -euo pipefail
+          args=(--host=127.0.0.1 --username=gateway_ci --dbname=gateway_integration -v ON_ERROR_STOP=1)
+          # Previous steps created the dummy connection table, applied
+          # cache_generation and created anon/authenticated/service_role.
+          # Reapply exact production migration twice to verify idempotence.
+          for replay in 1 2; do
+            docker run --rm -i --network host -e PGPASSWORD postgres:16-alpine \
+              psql "${args[@]}" < ../supabase/migrations/20261130183000_fedizen_owner_grant_witness.sql
+          done
+          docker run --rm -i --network host -e PGPASSWORD postgres:16-alpine \
+            psql "${args[@]}" < ../tests/postgres/fedizen-owner-grant-witness.sql
+      - name: Prove durable owner grant across two independent worker processes
+        timeout-minutes: 2
+        run: bun ci/owner-grant-cross-process.mjs
       - name: Verify pg_dump / pg_restore with real signing keys against disposable databases
         env:
           PGPASSWORD: gateway_ci_password

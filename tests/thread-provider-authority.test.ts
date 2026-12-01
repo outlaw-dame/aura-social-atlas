@@ -16,8 +16,11 @@ describe('thread provider authorization and replay boundaries', () => {
     expect(s).not.toContain('pinConversation');
     expect(s).not.toContain('stale:');
     expect(s).toContain('const startedAtEpoch = epoch.accountReadEpoch(account)');
+    expect(s).toContain('captureOwnerGrantWitness(context.userId, c.token)');
+    expect(s).toContain('mayPublishAfterDurableGrantCheck(mayPublish, grantWitness)');
     expect(s).toContain('epoch.isCurrentReadEpoch(account, startedAtEpoch)');
-    expect(s).toContain("if (!mayPublish()) return { ...empty, error: 'unavailable' as const }");
+    expect(s).toContain("if (!(await mayPublishAfterDurableGrantCheck(mayPublish, grantWitness)))");
+    expect((s.match(/mayPublishAfterDurableGrantCheck\(mayPublish, grantWitness\)/g) ?? []).length).toBe(2);
   });
 
   test('a new viewer mount or account/epoch must reauthorize before rendering a post seed', () => {

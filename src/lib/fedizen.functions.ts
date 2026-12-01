@@ -171,6 +171,17 @@ export const getFedizenHome = createServerFn({ method: 'GET' }).middleware([requ
   const { tokenFor, fedizenGet } = await import('./fedizen.server');
   const t = await tokenFor(context.userId);
   if (!t) return { connected: false, accountHandle: null, nativeReadEnabled: false, posts: [], notices: [] };
+  const { captureOwnerGrantWitness, mayPublishAfterDurableGrantCheck } = await import('./durable-owner-grant.server');
+  const epoch = await import('./fedizen-rate-limit');
+  const homeAccount = await epoch.accountKey(t.access_token);
+  const homeReadEpoch = epoch.accountReadEpoch(homeAccount);
+  const localHomeCurrent = () => epoch.isUsableAccountGrant(homeAccount) &&
+    epoch.isCurrentReadEpoch(homeAccount, homeReadEpoch);
+  const grantWitness = await captureOwnerGrantWitness(context.userId, t.access_token);
+  // A different Railway worker could have disconnected a grant that this
+  // process still holds in tokenFor's 15-second cache. Fail closed.
+  if (!grantWitness) return { connected: true, accountHandle: t.account_handle,
+    nativeReadEnabled: false, posts: [], notices: [], error: 'unavailable' };
   const [home, notes] = await Promise.all([fedizenGet(t.access_token, '/api/v1/timelines/home?limit=20', { freshProvider: true }), fedizenGet(t.access_token, '/api/v1/notifications?limit=20')]);
   const error = fedizenReadError(home.status, notes.status);
   // Even when Home returned 200, a concurrent notifications 401/403 can
@@ -187,6 +198,12 @@ export const getFedizenHome = createServerFn({ method: 'GET' }).middleware([requ
     withArticleAuthors(fromStatuses(home.data as never), 2000, t.access_token),
     withActorAvatars(fromNotifications(notes.data as never)),
   ]);
+  // SQL consent still valid is insufficient: the same-process block/delete
+  // epoch may have advanced during the awaited database witness.
+  if (!(await mayPublishAfterDurableGrantCheck(localHomeCurrent, grantWitness))) return {
+    connected: true, accountHandle: t.account_handle, nativeReadEnabled: false,
+    posts: [], notices: [], error: 'unavailable',
+  };
   return {
     connected: true,
     accountHandle: t.account_handle,
@@ -1264,6 +1281,9 @@ export const getFedizenThread = createServerFn({ method: 'GET' }).middleware([re
     const empty = { post: null, ancestors: [], descendants: [] };
     const c = await connection(context.userId);
     if ('error' in c) return { ...empty, error: c.error };
+    const { captureOwnerGrantWitness, mayPublishAfterDurableGrantCheck } = await import('./durable-owner-grant.server');
+    const grantWitness = await captureOwnerGrantWitness(context.userId, c.token);
+    if (!grantWitness) return { ...empty, error: 'unavailable' as const };
     const [{ fedizenGet, fedizenRoomIn }, epoch] = await Promise.all([
       import('./fedizen.server'), import('./fedizen-rate-limit'),
     ]);
@@ -1305,7 +1325,8 @@ export const getFedizenThread = createServerFn({ method: 'GET' }).middleware([re
       // An independently fresh root post can remain visible, but stale
       // cached ancestors/replies MUST NOT accompany it.
       const [fresh] = await withArticleAuthorsAndFaces([post], 1500);
-      if (!mayPublish()) return { ...empty, error: 'unavailable' as const };
+      if (!(await mayPublishAfterDurableGrantCheck(mayPublish, grantWitness)))
+        return { ...empty, error: 'unavailable' as const };
       return { ...empty, post: fresh ?? post, error: 'unavailable' as const,
         ...(slow(ctx) ? { slow: true as const } : {}), ...(retryInMs ? { retryInMs } : {}) };
     }
@@ -1316,7 +1337,8 @@ export const getFedizenThread = createServerFn({ method: 'GET' }).middleware([re
     const { CONTEXT_REPLY_LIMIT } = await import('./thread-limits');
     const capped = raw.descendants.length >= CONTEXT_REPLY_LIMIT;
     const whole = { post: all[0]!, ancestors: all.slice(1, 1 + n), descendants: all.slice(1 + n), ...(capped ? { capped: true as const } : {}) };
-    if (!mayPublish()) return { ...empty, error: 'unavailable' as const };
+    if (!(await mayPublishAfterDurableGrantCheck(mayPublish, grantWitness)))
+      return { ...empty, error: 'unavailable' as const };
     return whole;
   });
 
