@@ -12,7 +12,7 @@
 - The status and context GETs use `freshProvider:true`, which bypasses retained process response/status caches while retaining in-flight coalescing, per-account scheduling, circuit breaker, Retry-After and the shared quota flag.
 - If either network read returns 401/403, the conversation is withheld. If Fedizen confirms the status as 200 but cannot provide its context, Atlas returns **only that freshly authorized post**, with no cached replies; if the post is unavailable, returns an empty error result. 404 never returns retained content. No retry loops or new requests.
 - The React hook no longer loads an old feed-card seed or previous thread query data into the reader before a success **after mount**. Private thread query bodies are not retained after unmount. A denied/error response clears the prior view, and a partially successful fresh post **replaces** rather than merges old replies. Origin replies are disabled on partial errors.
-- The prior 15-minute server cache module is not referenced by the live thread path. Keep it temporarily for unit tests of historical behavior; remove it after verifying no other runtime consumers. Do not route live data back through it.
+- The now-unused 15-minute server thread-cache module and its stale-body unit tests are deleted. Unrelated rate-budget tests are retained in `tests/thread-budget.test.ts`. Future maintainers must not restore private replay without a complete provider-authoritative content revision contract.
 
 ## Acceptance, privacy, UX and performance
 
