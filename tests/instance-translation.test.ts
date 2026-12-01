@@ -146,6 +146,31 @@ describe('instance translation presentation', () => {
     expect(text).not.toContain('alert(1)');
   });
 
+  test('accepts both official Mastodon poll shapes and safe numeric IDs', () => {
+    const native = post({ pollState: { ...post().pollState!, id: '34858' } });
+    const numeric = instanceTranslationPatch(native, {
+      ...response,
+      poll: [{ id: 34858, options: [{ title: 'Yes' }, { title: 'No' }] }],
+      media_attachments: [{ id: 22345792, description: 'An image' }],
+    });
+    expect(numeric).not.toBeNull();
+    expect(numeric!.patch.pollState?.options.map(o => o.title)).toEqual(['Yes', 'No']);
+    expect(numeric!.patch).not.toHaveProperty('alt');
+    const canonical = instanceTranslationPatch(native, {
+      ...response,
+      poll: { id: '34858', options: [{ title: 'Yes' }, { title: 'No' }] },
+      media_attachments: [{ id: '22345792', description: 'An image' }],
+    });
+    expect(canonical?.patch.poll).toEqual(['Yes', 'No']);
+    expect(instanceTranslationPatch(native, {
+      ...response, poll: [{ id: 34858, options: [{ title: 'Yes' }, { title: 'No' }] },
+        { id: 34859, options: [{ title: 'untrusted' }] }],
+    })).toBeNull();
+    expect(instanceTranslationPatch(native, {
+      ...response, poll: { id: Number.MAX_SAFE_INTEGER + 1, options: [] },
+    })).toBeNull();
+  });
+
   test('no response can invent media captions or reassign poll options', () => {
     const mismatch = instanceTranslationPatch(post(), {
       ...response, poll: { id: 'other', options: [{ title: 'Changed' }] },

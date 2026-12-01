@@ -12,13 +12,20 @@ import { htmlToRich, type RichBlock, type RichInline } from '../rich-text';
 import { sameLanguage } from './languages';
 import { POST_HTTP_URL_RE, trimPostUrl } from '../post-url';
 
+// The canonical Translation entity serializes IDs as strings. The official
+// translate-method examples also show small numeric IDs and a one-element
+// poll array; normalize both without lossy >2^53 number coercion.
+const PROVIDER_ID = z.union([
+  z.string().min(1).max(128),
+  z.number().int().refine(Number.isSafeInteger, 'Unsafe provider identifier'),
+]).transform(value => String(value));
 const OPTION = z.object({ title: z.string().max(2_000) }).passthrough();
 const POLL = z.object({
-  id: z.string().max(128),
+  id: PROVIDER_ID,
   options: z.array(OPTION).max(20),
 }).passthrough();
 const ATTACHMENT = z.object({
-  id: z.string().max(128),
+  id: PROVIDER_ID,
   description: z.string().max(4_000).nullish(),
 }).passthrough();
 export const INSTANCE_TRANSLATION_SCHEMA = z.object({
@@ -27,7 +34,7 @@ export const INSTANCE_TRANSLATION_SCHEMA = z.object({
   language: z.string().max(24).optional(),
   detected_source_language: z.string().max(24).nullish(),
   provider: z.string().max(100).nullish(),
-  poll: POLL.nullish(),
+  poll: z.union([POLL, z.array(POLL).length(1)]).nullish(),
   media_attachments: z.array(ATTACHMENT).max(20).optional(),
 }).passthrough();
 
@@ -125,15 +132,16 @@ export function instanceTranslationPatch(
       patch.cw = t.spoiler_text.slice(0, 4_000);
     }
   }
-  if (original.pollState && t.poll &&
-      original.pollState.id === t.poll.id &&
-      original.pollState.options.length === t.poll.options.length) {
+  const translatedPoll = Array.isArray(t.poll) ? t.poll[0] : t.poll;
+  if (original.pollState && translatedPoll &&
+      original.pollState.id === translatedPoll.id &&
+      original.pollState.options.length === translatedPoll.options.length) {
     patch.pollState = {
       ...original.pollState,
-      options: original.pollState.options.map((o, i) => ({ ...o, title: t.poll!.options[i].title })),
+      options: original.pollState.options.map((o, i) => ({ ...o, title: translatedPoll.options[i].title })),
     };
-    if (original.poll?.length === t.poll.options.length)
-      patch.poll = t.poll.options.map(o => o.title);
+    if (original.poll?.length === translatedPoll.options.length)
+      patch.poll = translatedPoll.options.map(o => o.title);
   }
   if (!onlyOriginalLinks(original, patch)) return null;
   return {
