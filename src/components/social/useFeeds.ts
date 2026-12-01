@@ -20,13 +20,16 @@ import { evictRefusedOwnerRead } from '@/lib/device-cache-policy';
 export function useForYou(enabled: boolean) {
   const { user } = useAtlasAuth();
   const read = useServerFn(getForYou);
+  const qc = useQueryClient();
   const id = user?.id;
   const device = useDeviceFeedReady(id, 'foryou');
   const lastServerResult = useRef<unknown>(null);
   const q = useQuery({
     queryKey: ['fedizen-foryou', id],
     queryFn: async () => { if (!id) throw new Error('Atlas user is not signed in.');
-      const response = await read({ data: { expectedAtlasUserId: id } });
+      const epoch = deviceCacheEpoch(id);
+      const response = await evictRefusedOwnerRead(qc, id, epoch,
+        await read({ data: { expectedAtlasUserId: id } }));
       lastServerResult.current = response;
       return response;
     },
@@ -218,7 +221,13 @@ export function useForYouOlder(d: { posts: FedizenPost[]; next?: ForYouCursors; 
   const { user } = useAtlasAuth();
   const read = useServerFn(getForYou);
   const id = user?.id;
-  return useOlderPages(['fedizen-foryou', id], d?.posts ?? EMPTY, d?.next, (older: ForYouCursors) => read({ data: { expectedAtlasUserId: id!, older } }), !!id && !!d && !d.error && !(d as { kept?: true }).kept);
+  const qc = useQueryClient();
+  return useOlderPages(['fedizen-foryou', id], d?.posts ?? EMPTY, d?.next, async (older: ForYouCursors) => {
+    const owner = id!;
+    const epoch = deviceCacheEpoch(owner);
+    return evictRefusedOwnerRead(qc, owner, epoch,
+      await read({ data: { expectedAtlasUserId: owner, older } }));
+  }, !!id && !!d && !d.error && !(d as { kept?: true }).kept);
 }
 
 /** A hashtag's feed further down. */

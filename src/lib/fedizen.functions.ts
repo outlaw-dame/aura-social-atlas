@@ -710,12 +710,14 @@ export const changeFedizenBlock = createServerFn({ method: 'POST' }).middleware(
  * most-discussed posts of the past week in the groups you're in, merged and ranked (rankForYou). A source that
  * fails is left out and named in `missing`, so the rest still shows.
  */
+type PrivateForYouResult = { posts: ForYouPost[]; tags: string[]; groups: string[]; missing: ('following' | 'tags' | 'groups')[]; next?: ForYouCursors; error?: Problem };
 export const getForYou = createServerFn({ method: 'GET' }).middleware([requireSupabaseAuth])
   .inputValidator(d => me.extend({ older: forYouCursors.optional() }).parse(d))
-  .handler(async ({ data, context }): Promise<{ posts: ForYouPost[]; tags: string[]; groups: string[]; missing: ('following' | 'tags' | 'groups')[]; next?: ForYouCursors; error?: Problem }> => {
+  .handler(async ({ data, context }): Promise<PrivateForYouResult> => {
     assertFedizenSessionIntent(data.expectedAtlasUserId, context.userId);
-    const c = await connection(context.userId);
+    const c = await connection(context.userId).catch(() => ({ error: 'authorization-unverified' as const }));
     if ('error' in c) return { posts: [], tags: [], groups: [], missing: [], error: c.error };
+    return witnessedPrivateRead(context.userId, c.token, async (): Promise<PrivateForYouResult> => {
     if (data.older) return olderForYou(c.token, data.older);
     const [{ fedizenGet }, { joinedGroups, popularInGroups }, { rankForYou, fromGroupPost }] = await Promise.all([import('./fedizen.server'), import('./groups.server'), import('./feed-types')]);
     const missing: ('following' | 'tags' | 'groups')[] = [];
@@ -724,7 +726,10 @@ export const getForYou = createServerFn({ method: 'GET' }).middleware([requireSu
       fedizenGet(c.token, '/api/v1/followed_tags?limit=20'),
       joinedGroups(context.userId).catch(() => null),
     ]);
-    if (home.status === 401) return { posts: [], tags: [], groups: [], missing: [], error: 'expired' };
+    // A provider denial in EITHER owner-authenticated source dominates
+    // successful parallel responses; do not publish a partial personalized feed.
+    const denied = [home.status, followed.status].find(s => s === 401 || s === 403);
+    if (denied) return { posts: [], tags: [], groups: [], missing: [], error: problem(denied) };
     if (home.status !== 200) missing.push('following');
     const tags = followed.status === 200 ? (followed.data as { name: string }[]).map(t => t.name.replace(/^#/, '')).slice(0, 4) : [];
     if (followed.status !== 200) missing.push('tags');
@@ -732,10 +737,12 @@ export const getForYou = createServerFn({ method: 'GET' }).middleware([requireSu
       Promise.all(tags.map(async tag => {
         // One tag that can't be read leaves the others, and the rest of For You, untouched.
         const r = await fedizenGet(c.token, `/api/v1/timelines/tag/${encodeURIComponent(tag)}?limit=10`).catch(() => null);
-        return { tag, ok: r?.status === 200, posts: r?.status === 200 ? fromStatuses(r.data as never) : [], next: r?.status === 200 ? r.next : undefined };
+        return { tag, status: r?.status ?? 0, ok: r?.status === 200, posts: r?.status === 200 ? fromStatuses(r.data as never) : [], next: r?.status === 200 ? r.next : undefined };
       })),
       joined ? popularInGroups(joined.groups.map(g => g.id)).catch(() => null) : Promise.resolve(null),
     ]);
+    const tagDenial = tagFeeds.map(t => t.status).find(s => s === 401 || s === 403);
+    if (tagDenial) return { posts: [], tags: [], groups: [], missing: [], error: problem(tagDenial) };
     if (tagFeeds.some(t => !t.ok) && !missing.includes('tags')) missing.push('tags');
     if (!joined || !joined.complete || !popular || !popular.complete) missing.push('groups');
     const joinedByName = new Map((joined?.groups ?? []).map(g => [g.name.toLowerCase(), g] as const));
@@ -772,6 +779,7 @@ export const getForYou = createServerFn({ method: 'GET' }).middleware([requireSu
     });
     const next = forYouNext(home.status === 200 ? home.next : undefined, tagFeeds);
     return { posts: withAuthors as ForYouPost[], tags, groups: (joined?.groups ?? []).map(g => g.name), missing, ...(next ? { next } : {}) };
+    }, error => ({ posts: [], tags: [], groups: [], missing: [], error }));
   });
 
 /** Where For You's sources continue: Home's cursor and each followed hashtag's (Fedizen's Link headers). */
@@ -789,20 +797,21 @@ function forYouNext(home: string | undefined, tags: { tag: string; next?: string
  * For You further down: the next page of Home and of each followed hashtag it drew from, ranked the same way. Groups'
  * popular posts are a ranked set of the last 7 days, not a timeline, so they come only with the first page.
  */
-async function olderForYou(token: string, older: ForYouCursors): Promise<{ posts: ForYouPost[]; tags: string[]; groups: string[]; missing: ('following' | 'tags' | 'groups')[]; next?: ForYouCursors; error?: Problem }> {
+async function olderForYou(token: string, older: ForYouCursors): Promise<PrivateForYouResult> {
   const [{ fedizenGet, PAGE_CURSOR }, { rankForYou }] = await Promise.all([import('./fedizen.server'), import('./feed-types')]);
   const at = (c: string) => { const e = encodeURIComponent(c); return PAGE_CURSOR.test(e) ? e : null; };
   const missing: ('following' | 'tags' | 'groups')[] = [];
   const homeCursor = older.home ? at(older.home) : null;
   const tagEntries = Object.entries(older.tags ?? {}).flatMap(([tag, c]) => { const e = at(c); return e ? [[tag, e] as const] : []; });
   const [home, tagFeeds] = await Promise.all([
-    homeCursor ? fedizenGet(token, `/api/v1/timelines/home?limit=20&max_id=${homeCursor}`).catch(() => null) : Promise.resolve(null),
+    homeCursor ? fedizenGet(token, `/api/v1/timelines/home?limit=20&max_id=${homeCursor}`, { freshProvider: true }).catch(() => null) : Promise.resolve(null),
     Promise.all(tagEntries.map(async ([tag, c]) => {
-      const r = await fedizenGet(token, `/api/v1/timelines/tag/${encodeURIComponent(tag)}?limit=10&max_id=${c}`).catch(() => null);
-      return { tag, ok: r?.status === 200, posts: r?.status === 200 ? fromStatuses(r.data as never) : [], next: r?.status === 200 ? r.next : undefined };
+      const r = await fedizenGet(token, `/api/v1/timelines/tag/${encodeURIComponent(tag)}?limit=10&max_id=${c}`, { freshProvider: true }).catch(() => null);
+      return { tag, status: r?.status ?? 0, ok: r?.status === 200, posts: r?.status === 200 ? fromStatuses(r.data as never) : [], next: r?.status === 200 ? r.next : undefined };
     })),
   ]);
-  if (home?.status === 401) return { posts: [], tags: [], groups: [], missing: [], error: 'expired' };
+  const denied = [home?.status, ...tagFeeds.map(t => t.status)].find(s => s === 401 || s === 403);
+  if (denied) return { posts: [], tags: [], groups: [], missing: [], error: problem(denied) };
   if (homeCursor && home?.status !== 200) missing.push('following');
   if (tagFeeds.some(t => !t.ok)) missing.push('tags');
   const posts = rankForYou({ following: home?.status === 200 ? fromStatuses(home.data as never) : [], tags: tagFeeds.map(({ tag, posts }) => ({ tag, posts })), groups: [] });
