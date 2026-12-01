@@ -478,8 +478,12 @@ type OAuthApp = { client_id: string; client_secret: string };
 const parseApps = (rows: unknown[] | null) => (rows ?? []).map(parseFedizenOAuthApp).filter((a): a is OAuthApp => !!a);
 
 /**
- * The registration that issued a user's grant (recorded since migration 0005). A connection from before then, or a
- * database without the column, gets every registration, newest first — none left out, so no grant stays live.
+ * The registered OAuth client is recorded on new grants since migration 0005.
+ * Older grants without that field may require a bounded issuer fallback.
+ * Crucially, app-secret lookup now happens only AFTER the Atlas owner grant
+ * has been atomically withdrawn. If the fallback misses the original issuer,
+ * Atlas remains disconnected; revoke status reports false rather than
+ * pretending that remote tokens were withdrawn.
  */
 async function issuingClientId(db: Awaited<ReturnType<typeof admin>>, userId: string): Promise<string | null> {
   // Capture one indexed piece of metadata, not its secret. Lookup of OAuth
