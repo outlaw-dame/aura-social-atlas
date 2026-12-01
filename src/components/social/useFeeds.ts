@@ -317,6 +317,11 @@ export function useLocalFeed() {
       const response = await read({ data: {
         expectedAtlasUserId: id, ...(cached ? { cached } : {}),
       } });
+      if (!response.unchanged) {
+        // First-page Local is also a private Query producer; a denied
+        // provider grant must evict older retained cards immediately.
+        await evictRefusedOwnerRead(qc, id, epoch, 'fedizen-local', response);
+      }
       if (response.unchanged) {
         const current = qc.getQueryData(queryKey);
         // An asynchronous moderation change, reconnect or other query may
@@ -331,6 +336,9 @@ export function useLocalFeed() {
           throw new Error('Verified Local snapshot changed during refresh.');
         }
         const { kept: _restorationMarker, ...fresh } = saved;
+        // A provider-confirmed unchanged snapshot still repopulates bodies.
+        // Record that only AFTER the durable disk fence and digest match.
+        await evictRefusedOwnerRead(qc, id, epoch, 'fedizen-local', fresh);
         lastServerResult.current = fresh;
         return fresh;
       }

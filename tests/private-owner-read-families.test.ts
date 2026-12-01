@@ -301,6 +301,17 @@ describe('Phase 14 private owner read families', () => {
     qc.clear();
   });
 
+  test('provider-fresh Local first page and verified conditional snapshot track private repopulation', () => {
+    const source = read('src/components/social/useFeeds.ts');
+    const local = source.slice(source.indexOf('export function useLocalFeed()'));
+    expect(local).toContain("await evictRefusedOwnerRead(qc, id, epoch, 'fedizen-local', response)");
+    expect(local).toContain("await evictRefusedOwnerRead(qc, id, epoch, 'fedizen-local', fresh)");
+    expect(local.indexOf('const fence = await readDeviceCacheFence(id)'))
+      .toBeLessThan(local.indexOf("await evictRefusedOwnerRead(qc, id, epoch, 'fedizen-local', fresh)"));
+    // Local's oldest cards still use a distinct per-request cursor gate.
+    expect(local).toContain("'fedizen-local:older'");
+  });
+
   test('plain and expanded search sources cannot incorrectly recover each other', async () => {
     const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     const source = read('src/components/social/useOwnPosts.ts');
