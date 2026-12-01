@@ -14,8 +14,8 @@
  * errors in verified mode.
  */
 import {
-  accountKey, accountReadEpoch, grantSha256,
-  isCurrentReadEpoch, isUsableAccountGrant,
+  accountKey, accountReadEpoch, accountGrantEpoch, grantSha256,
+  isCurrentReadEpoch, isCurrentGrantEpoch, isUsableAccountGrant,
 } from './fedizen-rate-limit';
 
 export type OwnerConnection = {
@@ -30,6 +30,12 @@ export type OwnerGrantCheck = (
 export type OwnerReadBatch = {
   /** Call after ALL enrichment and immediately before returning private bodies. */
   mayPublish(): Promise<boolean>;
+  /**
+   * Recheck the SAME canonical grant after a legitimate mutation. Mutations
+   * invalidate read epochs intentionally; a grant epoch, rather than a read
+   * epoch, prevents false denial of successful single-attempt writes.
+   */
+  mayWrite(): Promise<boolean>;
 };
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -66,12 +72,16 @@ export async function beginOwnerReadBatch(
 
   const key = await accountKey(connection.access_token);
   const initialEpoch = accountReadEpoch(key);
-  const currentLocal = () => isUsableAccountGrant(key) &&
+  const initialGrantEpoch = accountGrantEpoch(key);
+  const currentGrant = () => isUsableAccountGrant(key) &&
+    isCurrentGrantEpoch(key, initialGrantEpoch);
+  const currentLocal = () => currentGrant() &&
     isCurrentReadEpoch(key, initialEpoch);
   if (!currentLocal()) return null;
 
   if (!enforce) return {
     mayPublish: async () => currentLocal(),
+    mayWrite: async () => currentGrant(),
   };
 
   const generation = connection.cache_generation;
@@ -80,16 +90,16 @@ export async function beginOwnerReadBatch(
   const fullGrantSha256 = await grantSha256(connection.access_token);
   if (fullGrantSha256.slice(0, 32) !== key || !currentLocal()) return null;
 
-  const verified = async (): Promise<boolean> => {
-    if (!currentLocal()) return false;
+  const verified = async (stillCurrent: () => boolean): Promise<boolean> => {
+    if (!stillCurrent()) return false;
     try {
       if (await check(ownerId, fullGrantSha256, generation) !== true) return false;
     } catch { return false; }
-    return currentLocal();
+    return stillCurrent();
   };
 
   // The first check happens BEFORE ANY private upstream request, including
   // late-start reads that captured a stale process-cached token.
-  if (!(await verified())) return null;
-  return { mayPublish: verified };
+  if (!(await verified(currentLocal))) return null;
+  return { mayPublish: () => verified(currentLocal), mayWrite: () => verified(currentGrant) };
 }
