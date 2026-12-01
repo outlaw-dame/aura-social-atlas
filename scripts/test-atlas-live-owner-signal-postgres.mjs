@@ -20,7 +20,10 @@ const ddl = readFileSync(
   new URL('../supabase/migrations/20261201233000_atlas_live_owner_grant_signals.sql', import.meta.url),
   'utf8',
 );
-const rows = (db) => db.unsafe('SELECT owner_id,consent_generation,event_nonce FROM public.atlas_live_owner_grant_signals ORDER BY owner_id');
+const rows = (db) => db.unsafe(
+  'SELECT owner_id,consent_generation,event_nonce FROM public.atlas_live_owner_grant_signals WHERE owner_id IN ($1::uuid,$2::uuid) ORDER BY owner_id',
+  [A,B],
+);
 try {
   // Supabase provides this publication; disposable PostgreSQL does not.
   await writer.unsafe('CREATE PUBLICATION supabase_realtime');
@@ -90,15 +93,21 @@ try {
   assert.equal(after.find(x=>x.owner_id===A).consent_generation,genA3);
   assert.notEqual(after.find(x=>x.owner_id===A).event_nonce,a2.event_nonce);
 
-  // Even if an unexpected writer modifies the bearer without rotating the
-  // generation, change_nonce MUST rotate to issue an UPDATE notification.
+  // Updating the bearer MUST always emit a fresh nonce. The existing
+  // canonical consent-generation trigger may also rotate the generation
+  // automatically; assert only authoritative DB equality, not an assumed
+  // trigger ordering.
   const beforeSameGen=after.find(x=>x.owner_id===A);
   await writer.unsafe(
     "UPDATE public.fedizen_connections SET access_token='synthetic-a-third' WHERE user_id=$1::uuid",
     [A],
   );
   after=await rows(replica);
-  assert.equal(after.find(x=>x.owner_id===A).consent_generation,genA3);
+  const [actual] = await replica.unsafe(
+    'SELECT cache_generation FROM public.fedizen_connections WHERE user_id=$1::uuid',
+    [A],
+  );
+  assert.equal(after.find(x=>x.owner_id===A).consent_generation,actual.cache_generation);
   assert.notEqual(after.find(x=>x.owner_id===A).event_nonce,beforeSameGen.event_nonce);
 
   // Canonical DELETE and signal-row DELETE are ONE transaction; independent
