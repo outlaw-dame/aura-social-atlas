@@ -6,6 +6,9 @@ describe('the retired Lovable SDKs cannot re-enter the Atlas runtime', () => {
     const manifest = JSON.parse(readFileSync('package.json','utf8'));
     const names = Object.keys({...manifest.dependencies,...manifest.devDependencies,...manifest.optionalDependencies});
     expect(names.filter(n => n.startsWith('@lovable.dev/'))).toEqual([]);
+    // The Node WebSocket security test must not rely on an incidental
+    // transitive package once the retired Vite wrapper is pruned.
+    expect(manifest.devDependencies.ws).toBe('8.22.0');
     expect(existsSync('src/integrations/lovable/index.ts')).toBe(false);
     expect(readFileSync('vite.config.ts','utf8'))
       .toContain("export { default } from './vite.opensource.config';");
