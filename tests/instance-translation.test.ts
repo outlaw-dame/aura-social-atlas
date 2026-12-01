@@ -1,6 +1,7 @@
 import { describe, test, expect, beforeEach, afterEach, mock } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { instanceTranslationPatch } from '../src/lib/translation/instance';
+import { postTranslationCacheKey } from '../src/lib/translation/cache-key';
 import { engines, noEngine } from '../src/lib/translation/plan';
 import { parseTranslation } from '../src/lib/translation/prefs';
 import { fedizenTranslateStatus } from '../src/lib/fedizen.server';
@@ -26,6 +27,24 @@ const response = {
   poll: { id: 'poll1', options: [{ title: 'Yes' }, { title: 'No' }] },
   media_attachments: [{ id: 'unknown-media-id', description: 'A picture' }],
 };
+
+describe('translation cache/dispatch identity', () => {
+  test('owner, source, locale and selected provider use one stable canonical key', () => {
+    const o = { cloud: 'instance' as const, useDevice: false, where: 'server', provider: null };
+    const key = postTranslationCacheKey('owner-post', 'en', 'fr', o);
+    expect(key).toBe(postTranslationCacheKey('owner-post', 'en', 'fr', o));
+    expect(key).not.toBe(postTranslationCacheKey('other-owner', 'en', 'fr', o));
+    expect(key).not.toBe(postTranslationCacheKey('owner-post', 'en', 'de', o));
+    expect(key).not.toBe(postTranslationCacheKey('owner-post', 'de', 'fr', o));
+    expect(key).not.toBe(postTranslationCacheKey('owner-post', 'en', 'fr', { ...o, cloud: 'deepl' }));
+    expect(key).not.toBe(postTranslationCacheKey('owner-post', 'en', 'fr', { ...o, useDevice: true }));
+    const source = readFileSync('src/components/social/useTranslation.tsx', 'utf8');
+    expect(source).toContain('const cacheKey = keyFor(lang);');
+    expect(source).toContain('const key = keyFor(from);');
+    expect(source).toContain('if (manual && from !== lang) latest.current = key;');
+    expect(source).not.toContain('JSON.stringify([identity, target, from])');
+  });
+});
 
 describe('instance translation presentation', () => {
   test('closed model preserves identity, translated body, spoiler and correctly identified poll', () => {

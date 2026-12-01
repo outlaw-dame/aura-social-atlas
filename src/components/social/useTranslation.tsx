@@ -5,6 +5,7 @@ import { Languages } from 'lucide-react';
 import type { FedizenPost, PostArticle } from '@/lib/fedizen-feed';
 import { getTranslationKeys, translateWithDeepl, translateWithInstance, verifyPublicTranslationPost } from '@/lib/translation.functions';
 import type { InstanceTranslationPatch } from '@/lib/translation/instance';
+import { postTranslationCacheKey } from '@/lib/translation/cache-key';
 import { translationPayloadDigest } from '@/lib/translation/public-proof';
 import { browserCode, deeplSource, deeplTarget, languageName, TARGET_LANGUAGES } from '@/lib/translation/languages';
 import { targetOf, useTranslationPrefs } from '@/lib/translation/prefs';
@@ -123,7 +124,11 @@ function useTranslatable(item: Translatable) {
   const offered = offer(like, lang, prefs);
   // A cached DeepL/AI translation is not silently reused after choosing the
   // connected instance or changing consent. Maintain exact owner/source scoping.
-  const cacheKey = JSON.stringify([identity, target, lang ?? null, prefs.cloud, prefs.useDevice, runner.where, ai?.active?.provider ?? null]);
+  const keyFor = useCallback((from: string | null) => postTranslationCacheKey(identity, target, from, {
+    cloud: prefs.cloud, useDevice: prefs.useDevice, where: runner.where,
+    provider: ai?.active?.provider ?? null,
+  }), [identity, target, prefs.cloud, prefs.useDevice, runner.where, ai?.active?.provider]);
+  const cacheKey = keyFor(lang);
   // A translation belongs to one version, one target and one source: when any changes (an edit arrives, the target is
   // changed), it's no longer shown, and an answer still on its way for the old one is ignored.
   const [made1, setDone] = useState<(Done & { key: string }) | null>(null);
@@ -175,7 +180,7 @@ function useTranslatable(item: Translatable) {
   /** `manual`: a tap (a download may start). `asked`: the reader asked for this scope. */
   const run = useCallback(async (manual: boolean, from = lang, asked = false) => {
     if (!from || !prefs.enabled) return;
-    const key = JSON.stringify([identity, target, from]);
+    const key = keyFor(from);
     // A manual correction selects a new language before React commits the
     // controlled <select>; fence older requests immediately.
     if (manual && from !== lang) latest.current = key;
@@ -302,7 +307,7 @@ function useTranslatable(item: Translatable) {
     if (last === 'needs-download' && !manual) { pendingAutomatic.current = false; setState({ download: true, waiting: 'asked' }); return; }
     pendingAutomatic.current = false;
     setState({ problem: last });
-  }, [lang, like, item, prefs, device, cloudReady, id, identity, target, source, deeplFn, verifyFn, instanceFn, user, runner, authorization]);
+  }, [lang, like, item, prefs, device, cloudReady, id, identity, target, keyFor, source, deeplFn, verifyFn, instanceFn, user, runner, authorization]);
 
   // Automatically once it's on screen: when the reader turned that on, or asked for the whole scope.
   const askedAll = !!scope?.all;
