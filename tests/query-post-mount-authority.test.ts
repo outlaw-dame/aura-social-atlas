@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from 'bun:test';
-import { QueryClient, QueryObserver } from '@tanstack/react-query';
+import { InfiniteQueryObserver, QueryClient, QueryObserver } from '@tanstack/react-query';
 
 type Page = { posts: string[] };
 const clients: QueryClient[] = [];
@@ -60,4 +60,45 @@ describe('TanStack post-mount owner feed admission', () => {
       expect(q.isFetchedAfterMount && q.isSuccess ? q.data?.posts ?? [] : []).toEqual([]);
     } finally { unsub(); observer.destroy(); }
   });
+  test('an older-page reader must revalidate even if a later remount repeats the same useId key', async () => {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    clients.push(client);
+    // Simulates two readers at the same React tree position: useId can
+    // repeat across remounts. Security cannot depend on identifier novelty.
+    const key = ['fedizen-home', 'dummy-owner-C', 'older', 'cursor', 'same-tree-path-id'];
+    client.setQueryData(key, {
+      pages: [{ posts: ['old-unauthorized-older-body'], next: undefined as string | undefined }],
+      pageParams: ['cursor'],
+    });
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    let requests = 0;
+    const observer = new InfiniteQueryObserver(client, {
+      queryKey: key,
+      initialPageParam: 'cursor',
+      queryFn: async (): Promise<{ posts: string[]; next?: string }> => {
+        requests++;
+        await gate;
+        return { posts: ['fresh-older-provider-body'] };
+      },
+      getNextPageParam: (last: { posts: string[]; next?: string }) => last.next,
+      staleTime: 0, gcTime: 0, retry: false,
+      refetchOnMount: 'always',
+    });
+    const renderable = () => {
+      const q = observer.getCurrentResult();
+      return q.isFetchedAfterMount && q.isSuccess
+        ? q.data?.pages.flatMap(p => p.posts) ?? [] : [];
+    };
+    const unsub = observer.subscribe(() => {});
+    try {
+      expect(observer.getCurrentResult().data?.pages[0]?.posts).toEqual(['old-unauthorized-older-body']);
+      expect(renderable()).toEqual([]);
+      release();
+      await observer.refetch();
+      expect(requests).toBeGreaterThanOrEqual(1);
+      expect(renderable()).toEqual(['fresh-older-provider-body']);
+    } finally { release(); unsub(); observer.destroy(); }
+  });
+
 });
