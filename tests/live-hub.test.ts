@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
-import { _resetHubs, _sweep, hubDeps, hubFor, IDLE_MS, readerOpened, releaseOnEnd, readyHubFor, RENEW_MS, ROTATE_MS, STREAM_TTL_SECONDS, touchHub } from '../src/lib/live-hub.server';
+import { _resetHubs, _sweep, closeHubForOwner, hubDeps, hubFor, IDLE_MS, readerOpened, releaseOnEnd, readyHubFor, RENEW_MS, ROTATE_MS, STREAM_TTL_SECONDS, touchHub } from '../src/lib/live-hub.server';
 import type { FedizenPost } from '../src/lib/fedizen-feed';
 import type { Outgoing } from '../src/lib/live.server';
 import { hubUrl } from '../src/components/social/LiveUpdates';
@@ -51,6 +51,26 @@ describe('one live hub per person, on a Durable Stream', () => {
     expect(hubFor(cfg, 'u1').posts).toBe(true);
     // Another person: their own hub.
     expect(hubFor(cfg, 'u2').id).not.toBe(a.id);
+  });
+
+  test('a connection change immediately retires only that owner\'s hub, stream and upstream', async () => {
+    const first = hubFor(cfg, 'u1');
+    const other = hubFor(cfg, 'u2');
+    upstreams[0].out({ type: 'ready', posts: true });
+    upstreams[1].out({ type: 'ready', posts: true });
+    await tick();
+    expect(closeHubForOwner('u1')).toBe(true);
+    expect(closeHubForOwner('u1')).toBe(false);
+    expect(touchHub('u1', first.id)).toBe(false);
+    expect(touchHub('u2', other.id)).toBe(true);
+    expect(upstreams[0].closed).toBe(true);
+    expect(upstreams[1].closed).toBe(false);
+    await tick();
+    expect(streams[0].closed).toBe(true);
+    expect(streams[1].closed).toBe(false);
+    upstreams[0].out({ type: 'delete', id: 'late' });
+    await tick();
+    expect(streams[0].appended.some(e => e.type === 'delete')).toBe(false);
   });
 
   test('only its own person can read a hub', () => {

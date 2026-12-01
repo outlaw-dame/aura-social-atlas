@@ -355,6 +355,19 @@ export async function readyHubFor(cfg: DurableConfig, userId: string, waitMs = 3
   return ok && !h.closed ? { id: h.id, streamUrl: hubReadPath(h.id), posts: h.posts } : null;
 }
 
+/**
+ * Retire only this owner's active hub and stream ID on local grant changes.
+ * Existing readers are ended when their Durable Stream closes; fresh reads of
+ * the old ID return 404. Never close a different owner's stream.
+ * Cross-replica hubs still require durable owner authorization (#325).
+ */
+export function closeHubForOwner(userId: string): boolean {
+  const h = hubs.get(userId);
+  if (!h || h.closed) return false;
+  close(h);
+  return true;
+}
+
 /** Whether `id` is this person's open hub; marks it read. */
 export function touchHub(userId: string, id: string): boolean {
   const h = byId.get(id);

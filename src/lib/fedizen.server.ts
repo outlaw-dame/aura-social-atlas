@@ -449,6 +449,15 @@ export async function forgetConnection(userId: string): Promise<void> {
   if (previous?.resolved?.access_token) {
     retireAccountGrant(await accountKey(previous.resolved.access_token));
   }
+  // A previous WebSocket/SSE subscription has already authenticated, so
+  // deleting the connection cache does not stop its future private frames.
+  // Close both the shared hub and direct fallback streams on THIS process.
+  // Do not import these modules at startup or couple OAuth to live transport.
+  const [{ closeHubForOwner }, { closeLiveUpstreamsForOwner }] = await Promise.all([
+    import('./live-hub.server'), import('./live.server'),
+  ]);
+  closeHubForOwner(userId);
+  closeLiveUpstreamsForOwner(userId);
 }
 
 /**

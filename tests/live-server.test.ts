@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test } from 'bun:test';
 
-const { liveStream, liveDeps } = await import('../src/lib/live.server');
+const { liveStream, liveDeps, openUpstream, closeLiveUpstreamsForOwner } = await import('../src/lib/live.server');
 // No module mocks (they'd leak into other test files): the stream's own seam.
 liveDeps.server = async () => ({
   tokenFor: async (uid: string) => (uid === 'u1' ? { access_token: 'secret-token' } : null),
@@ -17,6 +17,58 @@ async function readAll(s: ReadableStream<Uint8Array>, until: (t: string) => bool
   for (;;) { const { value, done } = await r.read(); if (done) break; out += value; if (until(out)) { await r.cancel(); break; } }
   return out;
 }
+
+describe('owner-scoped live socket withdrawal', () => {
+  test('closes only the changed owner and never forwards its late WebSocket frames', async () => {
+    const originalServer = liveDeps.server;
+    const sockets = new Map<string, {
+      emit: (s: string) => void; closed: () => boolean;
+    }>();
+    liveDeps.server = async () => ({
+      tokenFor: async (uid: string) => ({ access_token: 'bearer-' + uid }),
+      liveStatus: (status: unknown) => status,
+    }) as never;
+    globalThis.fetch = (async (_url: string, init?: RequestInit) => {
+      const owner = new Headers(init?.headers).get('sec-websocket-protocol')!.replace('bearer-', '');
+      const listeners: ((e: { data?: unknown }) => void)[] = [];
+      let closed = false;
+      const ws = {
+        accept() {},
+        close() { closed = true; },
+        addEventListener(type: string, listener: (e: { data?: unknown }) => void) {
+          if (type === 'message') listeners.push(listener);
+        },
+      };
+      sockets.set(owner, { emit: s => listeners.forEach(f => f({ data: s })), closed: () => closed });
+      return { status: 101, webSocket: ws, body: null } as unknown as Response;
+    }) as typeof fetch;
+    const a: string[] = [], b: string[] = [];
+    let aDone = 0, bDone = 0;
+    const stopA = openUpstream('owner-A', e => a.push(e.type), () => { aDone++; });
+    const stopB = openUpstream('owner-B', e => b.push(e.type), () => { bDone++; });
+    try {
+      await new Promise(r => setTimeout(r, 20));
+      expect(a).toEqual(['ready']);
+      expect(b).toEqual(['ready']);
+      expect(closeLiveUpstreamsForOwner('owner-A')).toBe(1);
+      expect(closeLiveUpstreamsForOwner('owner-A')).toBe(0);
+      expect(aDone).toBe(1);
+      expect(bDone).toBe(0);
+      expect(sockets.get('owner-A')?.closed()).toBe(true);
+      expect(sockets.get('owner-B')?.closed()).toBe(false);
+      const frame = JSON.stringify({ event: 'delete', payload: 'after-withdrawal' });
+      sockets.get('owner-A')?.emit(frame);
+      sockets.get('owner-B')?.emit(frame);
+      await new Promise(r => setTimeout(r, 5));
+      expect(a).toEqual(['ready']);
+      expect(b).toContain('delete');
+    } finally {
+      stopA();
+      stopB();
+      liveDeps.server = originalServer;
+    }
+  });
+});
 
 describe('Live updates stream', () => {
   test('not connected to Fedizen: says so and ends', async () => {
