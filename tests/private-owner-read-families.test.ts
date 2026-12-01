@@ -283,8 +283,10 @@ describe('Phase 14 private owner read families', () => {
     const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     const source = read('src/components/social/useFedizen.ts');
     expect(source).toContain("evictRefusedOwnerRead(qc, id, issuedEpoch, 'fedizen-home', answer)");
-    expect(source).toContain("evictRefusedOwnerRead(qc, id, epoch, 'bonfire-native-home', response)");
-    expect(source).toContain("evictRefusedOwnerRead(qc, id, epoch, 'bonfire-native-home:older', page)");
+    expect(source).toContain("evictRefusedOwnerRead(qc, id, epoch, 'bonfire-native-home',");
+    expect(source).toContain('posts: response.posts, notices: response.notices');
+    expect(source).toContain("evictRefusedOwnerRead(qc, id, epoch, 'bonfire-native-home:older',");
+    expect(source).toContain('posts: page.posts');
     expect(source).toContain('Native continuation owner generation superseded');
     expect(source).toContain("'bonfire-native-details',");
     const before = deviceCacheEpoch(A);

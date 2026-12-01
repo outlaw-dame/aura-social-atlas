@@ -136,7 +136,8 @@ export function useFedizen() {
         if (deviceCacheEpoch(id) !== epoch)
           throw new Error('Native Home owner generation superseded');
         if (response.status === 'available' && (response.posts.length || response.notices.length))
-          await evictRefusedOwnerRead(qc, id, epoch, 'bonfire-native-home', response);
+          await evictRefusedOwnerRead(qc, id, epoch, 'bonfire-native-home',
+            { error: undefined, posts: response.posts, notices: response.notices });
         if (response.status === 'authorization-unverified' && deviceCacheEpoch(id) === epoch) {
           // A DB witness failure is not a transient GraphQL outage. Stop
           // presenting prior private pages BEFORE Query publishes the result.
@@ -156,7 +157,8 @@ export function useFedizen() {
       if (deviceCacheEpoch(id) !== epoch)
         throw new Error('Native continuation owner generation superseded');
       if (page.status === 'available' && page.posts.length)
-        await evictRefusedOwnerRead(qc, id, epoch, 'bonfire-native-home:older', page);
+        await evictRefusedOwnerRead(qc, id, epoch, 'bonfire-native-home:older',
+          { error: undefined, posts: page.posts });
       // A definitive server-side denial/revocation supersedes a cached
       // nativeReadEnabled flag. Fail closed immediately, even when the REST
       // status was fetched shortly before the operator disabled native reads.
@@ -210,7 +212,7 @@ export function useFedizen() {
       if (activeDetailScope.current !== detailScope) return { scope: detailScope, posts: {} };
       if (r.status === 'available' && Object.keys(r.posts).length)
         await evictRefusedOwnerRead(qc, id, epoch, 'bonfire-native-details',
-          { posts: Object.values(r.posts) });
+          { error: undefined, posts: Object.values(r.posts) });
       if (r.status === 'disconnected' || r.status === 'authorization-unverified') {
         // Either a confirmed lost grant or unknown durable owner witness
         // invalidates previously stored private details and Home cards.
