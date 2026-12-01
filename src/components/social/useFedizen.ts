@@ -6,7 +6,7 @@ import { clearHomeCache } from '@/lib/home-timeline';
 import { useAtlasAuth } from './AuthState';
 import { disconnectFedizen, getFedizenHome, getFedizenMessages, startFedizenConnect, type FedizenHome } from '@/lib/fedizen.functions';
 import { getNativeBonfireSnapshot, getNativeBonfireHomeContinuation, getNativeHomeDetails } from '@/lib/bonfire-private.functions';
-import { mergeNativeBonfirePages, nativeCardsToRead, nextNativeHomeCursor, withNativeDetails, reconcileNativeContinuationStatus, shouldRequestNativeBonfireHome } from '@/lib/bonfire-native-presentation';
+import { mergeNativeBonfirePages, nativeCardsToRead, nextNativeHomeCursor, withNativeDetails, nativeDetailsQueryKey, reconcileNativeContinuationStatus, shouldRequestNativeBonfireHome } from '@/lib/bonfire-native-presentation';
 import { isEmbeddedPreview } from '@/lib/bonfire-auth';
 
 /** Personal, server-authorized Fedizen feed; cached only under the Atlas user ID. */
@@ -87,11 +87,13 @@ export function useFedizen() {
   const verifiedNativePages = nativeQuery.isFetchedAfterMount && nativeQuery.isSuccess
     ? nativeQuery.data?.pages : undefined;
   const merged = mergeNativeBonfirePages(safeHome ?? { connected: false, accountHandle: null, posts: [], notices: [] }, verifiedNativePages);
-  // Details already read stay applied while the next set is fetched, and aren't asked for again.
-  const [readDetails, setReadDetails] = useState<Record<string, import('@/lib/fedizen-feed').FedizenPost>>({});
-  const toRead = nativeCardsToRead(merged).filter(ref => !readDetails[ref]);
+  // Native-only cards require a bounded, current batch read. Never carry a
+  // previously hydrated body in React state across Home refresh, grant
+  // rotation, or a changed native snapshot for the SAME account (#344).
+  // The server already caps this batch at 20 references.
+  const toRead = nativeCardsToRead(merged);
   const details = useQuery({
-    queryKey: ['bonfire-native-details', id, toRead.join(',')] as const,
+    queryKey: nativeDetailsQueryKey(id, q.dataUpdatedAt, nativeQuery.dataUpdatedAt, toRead),
     queryFn: async () => {
       if (!id) throw new Error('Atlas user is not signed in.');
       const r = await nativeDetails({ data: { expectedAtlasUserId: id, statusIds: toRead } });
@@ -106,10 +108,6 @@ export function useFedizen() {
   });
   const verifiedDetails = details.isFetchedAfterMount && details.isSuccess
     ? details.data : undefined;
-  useEffect(() => {
-    if (verifiedDetails && Object.keys(verifiedDetails).length) setReadDetails(d => ({ ...d, ...verifiedDetails }));
-  }, [verifiedDetails]);
-  useEffect(() => { setReadDetails({}); }, [id]);
   const embedded = typeof window !== 'undefined' && isEmbeddedPreview();
 
   return {
@@ -120,7 +118,7 @@ export function useFedizen() {
     data: safeHome,
     /** When the first page was fetched (or saved on this device, when Home opened on that). */
     updatedAt: q.dataUpdatedAt,
-    native: withNativeDetails(merged, readDetails),
+    native: withNativeDetails(merged, verifiedDetails),
     /** Reads native Home again from its first page (after new posts were found). */
     refreshNative: () => (shouldRequestNativeBonfireHome(!!id, safeHome) ? nativeQuery.refetch().then(() => undefined) : Promise.resolve()),
     loadingMoreNative: nativeQuery.isFetchingNextPage,
