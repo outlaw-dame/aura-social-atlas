@@ -1,0 +1,127 @@
+import { describe, expect, test } from 'bun:test';
+import { readFileSync } from 'node:fs';
+import { QueryClient } from '@tanstack/react-query';
+import { bodylessProviderDenial } from '../src/lib/durable-owner-grant.server';
+import { deviceCacheEpoch } from '../src/lib/device-feed-cache';
+import { evictRefusedOwnerRead, isOwnerDeviceFeedQuery } from '../src/lib/device-cache-policy';
+
+const A = 'ed0d9bc4-b02c-49d4-8abf-b361d2ea281f';
+const B = '9cfb51ac-0de2-4a7b-bec7-7a4ca4f1e85b';
+const read = (path: string) => readFileSync(path, 'utf8');
+const handler = (source: string, name: string) => {
+  const from = source.indexOf('export const ' + name + ' = ');
+  expect(from).toBeGreaterThan(-1);
+  const to = source.indexOf('\n  });', from);
+  expect(to).toBeGreaterThan(from);
+  return source.slice(from, to + 6);
+};
+
+describe('Phase 14 private owner read families', () => {
+  test('all private endpoints derive owner from authenticated context and pass one batch gate', () => {
+    const source = read('src/lib/fedizen.functions.ts');
+    const endpoints = [
+      'getGroupedNotifications', 'getForYou', 'getFollowRequests',
+      'getFedizenCircles', 'getFedizenAudiences', 'getFedizenCircleMembers',
+      'getFedizenBlocks', 'getMutedAccounts',
+    ];
+    for (const name of endpoints) {
+      const sourceHandler = handler(source, name);
+      expect(sourceHandler).toContain('assertFedizenSessionIntent(data.expectedAtlasUserId, context.userId)');
+      expect(sourceHandler).toContain('witnessedPrivateRead(context.userId,');
+      expect(sourceHandler).toContain('authorization-unverified');
+      // No direct private content is returned after the whole-batch witness
+      // rejects the owner: the shared helper maps errors to bodyless shapes.
+      expect(sourceHandler).toContain('error => (');
+    }
+    const helper = source.slice(source.indexOf('async function witnessedPrivateRead'),
+      source.indexOf('/** Your Fedizen bookmarks'));
+    expect(helper).toContain('authorizedOwnerReadBatch(ownerId, token, read');
+    expect(helper).toContain('denialOf: bodylessProviderDenial');
+    expect(helper).toContain("batch.superseded ? 'unavailable' : 'authorization-unverified'");
+  });
+
+  test('notification and older For You reads reject unchecked process microcache responses', () => {
+    const source = read('src/lib/fedizen.functions.ts');
+    const groups = handler(source, 'getGroupedNotifications');
+    expect(groups).toContain('/api/v2/notifications?limit=40');
+    expect(groups).toContain('{ freshProvider: true }');
+    expect(groups).toContain('witnessedPrivateRead(context.userId, t.access_token');
+    const foryou = handler(source, 'getForYou');
+    expect(foryou).toContain('const denied = [home.status, followed.status]');
+    expect(foryou).toContain('const tagDenial = tagFeeds.map(t => t.status)');
+    expect(foryou).toContain('if (data.older) return olderForYou(c.token, data.older)');
+    const older = source.slice(source.indexOf('async function olderForYou('),
+      source.indexOf('/** The hashtags the person follows'));
+    expect(older).toContain("const denied = [home?.status, ...tagFeeds.map(t => t.status)]");
+    expect((older.match(/freshProvider: true/g) ?? []).length).toBe(2);
+  });
+
+  test('a simulated unread older Activity grant refusal discards only the acting owner cache', async () => {
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const keyA = ['fedizen-notification-groups', A, 'all'];
+    const keyB = ['fedizen-notification-groups', B, 'all'];
+    const old = { pages: [{ groups: [{ id: 'private' }] }], pageParams: [null] };
+    qc.setQueryData(keyA, old);
+    qc.setQueryData(keyB, old);
+    const epoch = deviceCacheEpoch(A);
+    await evictRefusedOwnerRead(qc, A, epoch, {
+      groups: [], error: 'authorization-unverified' as const,
+    });
+    expect(qc.getQueryData(keyA)).toBeUndefined();
+    expect(qc.getQueryData(keyB)).toEqual(old);
+    qc.clear();
+  });
+
+  test('owner-only query selector includes account lists but never an unrelated owner', () => {
+    for (const family of [
+      'fedizen-notification-groups', 'fedizen-follow-requests',
+      'fedizen-messages', 'fedizen-circles', 'fedizen-circle',
+      'fedizen-circles-with', 'fedizen-audiences',
+      'fedizen-blocks', 'fedizen-mutes', 'fedizen-followed-tags',
+    ]) {
+      expect(isOwnerDeviceFeedQuery([family, A, 'cursor'], A)).toBe(true);
+      expect(isOwnerDeviceFeedQuery([family, B], A)).toBe(false);
+    }
+    expect(isOwnerDeviceFeedQuery(['content-filters', A], A)).toBe(false);
+  });
+
+  test('client readers recheck owner cache epoch before accepting an authorization refusal', () => {
+    for (const [path, snippets] of [
+      ['src/components/social/useNotificationGroups.ts', [
+        'const epoch = deviceCacheEpoch(uid)',
+        'evictRefusedOwnerRead(qc, uid, epoch, result)',
+        "if (pageParam && result.error) throw",
+      ]],
+      ['src/components/social/useFeeds.ts', [
+        'const epoch = deviceCacheEpoch(id)',
+        'evictRefusedOwnerRead(qc, id, epoch,',
+      ]],
+      ['src/components/social/useOwnPosts.ts', [
+        'const epoch = deviceCacheEpoch(uid)',
+        'evictRefusedOwnerRead(qc, uid, epoch,',
+      ]],
+      ['src/components/social/useFedizenLibrary.ts', [
+        'const epoch = deviceCacheEpoch(id)',
+        'evictRefusedOwnerRead(qc, id, epoch,',
+      ]],
+    ] as const) {
+      const source = read(path);
+      for (const snippet of snippets) expect(source).toContain(snippet);
+    }
+  });
+
+  test('ambiguous provider denial shape containing private bodies is never trusted', () => {
+    for (const body of [
+      { people: [{ id: 'private' }] },
+      { circles: [{ id: 'private' }] },
+      { audiences: [{ id: 'private' }] },
+      { tags: [{ id: 'private' }] },
+      { groups: [{ id: 'private' }] },
+    ]) {
+      expect(bodylessProviderDenial({ error: 'expired', ...body })).toBeNull();
+    }
+    expect(bodylessProviderDenial({ groups: [], error: 'expired' })).toBe('expired');
+    expect(bodylessProviderDenial({ people: [], error: 'needs-permission' })).toBe('needs-permission');
+    expect(bodylessProviderDenial({ people: [], error: 'unavailable' })).toBeNull();
+  });
+});
