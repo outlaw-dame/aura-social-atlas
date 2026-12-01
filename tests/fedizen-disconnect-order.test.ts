@@ -143,7 +143,7 @@ describe('Fedizen local-first disconnect / P0 #325', () => {
     expect(fn).toContain('disconnect(context.userId, data.expectedConsentGeneration)');
     expect(fn).toContain('consentGeneration: t.cache_generation');
     const browser = readFileSync('src/components/social/useFedizen.ts', 'utf8');
-    expect(browser).toContain('const expectedConsentGeneration = q.data?.consentGeneration;');
+    expect(browser).toContain('const expectedConsentGeneration = safeHome?.consentGeneration;');
     expect(browser).toContain('expectedAtlasUserId: id, expectedConsentGeneration');
 
     expect(body).not.toContain("await issuingClientId(db, userId)");

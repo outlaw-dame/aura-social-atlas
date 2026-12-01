@@ -127,9 +127,8 @@ export type FedizenHome = {
   canWrite?: boolean;
   /** Verified Fedizen account identifier from the user's own delegated grant. */
   accountHandle: string | null;
-  /** Opaque, non-secret version of owner consent observed for THIS Home.
-   * Only the same generation may be withdrawn by a later Disconnect click.
-   * This is NOT an authorization revision for feed content (#344). */
+  /** Opaque, non-secret consent generation captured for the owner's current
+   * provider grant; this is NOT a content-visibility revision (#344). */
   consentGeneration?: string;
   /** Server-authoritative rollout gate; prevents unnecessary native requests while disabled. */
   nativeReadEnabled?: boolean;
@@ -151,20 +150,32 @@ export const getFedizenHome = createServerFn({ method: 'GET' }).middleware([requ
   const { tokenFor, fedizenGet } = await import('./fedizen.server');
   const t = await tokenFor(context.userId);
   if (!t) return { connected: false, accountHandle: null, nativeReadEnabled: false, posts: [], notices: [] };
-  const [home, notes] = await Promise.all([fedizenGet(t.access_token, '/api/v1/timelines/home?limit=20'), fedizenGet(t.access_token, '/api/v1/notifications?limit=20')]);
+  // A freshly opened personalized Home needs current provider authorization,
+  // not an older Atlas process-microcached response (#344). This costs one
+  // provider GET per source on opening, not one GET per rendered status.
+  const [home, notes] = await Promise.all([
+    fedizenGet(t.access_token, '/api/v1/timelines/home?limit=20', { freshProvider: true }),
+    fedizenGet(t.access_token, '/api/v1/notifications?limit=20', { freshProvider: true }),
+  ]);
   const error = fedizenReadError(home.status, notes.status);
-  const { keepHome, keptHome } = await import('./home-keep.server');
-  // Fedizen didn't answer Home (it isn't a refusal of access): the Home read last time, marked with when.
-  if (home.status !== 200 && error === 'unavailable') {
-    const kept = keptHome(context.userId);
-    if (kept) return { connected: true, accountHandle: t.account_handle, consentGeneration: t.cache_generation, canWrite: hasScope(t.scope, 'write'), nativeReadEnabled: process.env['ATLAS_BONFIRE_NATIVE_GRAPHQL_READS'] === 'verified', posts: kept.posts, notices: kept.notices, ...(kept.next ? { next: kept.next } : {}), savedAt: kept.at };
+  // #344: Fedizen has not certified feed-wide content + moderation revisions.
+  // Never re-emit a 30-minute process-kept Home on failure: older cached
+  // bodies may have been deleted, re-audienced or blocked elsewhere.
+  // Any provider authorization denial (including notifications from the
+  // same grant) also withholds the entire personalized Home response.
+  if (home.status !== 200 || notes.status === 401 || notes.status === 403) {
+    return {
+      connected: true, accountHandle: t.account_handle, consentGeneration: t.cache_generation,
+      canWrite: hasScope(t.scope, 'write'),
+      nativeReadEnabled: process.env['ATLAS_BONFIRE_NATIVE_GRAPHQL_READS'] === 'verified',
+      posts: [], notices: [], error: error ?? 'unavailable',
+    };
   }
   // Posts' extras and notices' faces at the same time (each has its own time budget).
   const [posts, notices] = await Promise.all([
     withArticleAuthors(fromStatuses(home.data as never), 2000, t.access_token),
     withActorAvatars(fromNotifications(notes.data as never)),
   ]);
-  if (home.status === 200) keepHome(context.userId, { posts, notices, ...(home.next ? { next: home.next } : {}) });
   return {
     connected: true,
     accountHandle: t.account_handle, consentGeneration: t.cache_generation,
@@ -308,7 +319,11 @@ export const getFedizenHomePage = createServerFn({ method: 'GET' }).middleware([
     if (!PAGE_CURSOR.test(cursor)) return { posts: [], error: 'unavailable' };
     const t = await tokenFor(context.userId);
     if (!t) return { posts: [], error: 'not-connected' };
-    const r = await fedizenGet(t.access_token, `/api/v1/timelines/home?limit=20&max_id=${cursor}`).catch(() => null);
+    // An older cursor is never certified by a current first-page digest.
+    // Bypass the per-owner process microcache so every requested older page
+    // is fetched under the current provider bearer. Still not a substitute
+    // for provider-wide content revision certification (#344).
+    const r = await fedizenGet(t.access_token, `/api/v1/timelines/home?limit=20&max_id=${cursor}`, { freshProvider: true }).catch(() => null);
     if (!r || r.status !== 200) return { posts: [], error: r ? problem(r.status) : 'unavailable' };
     // A page the reader hasn't reached yet: link previews' creators within a short budget, so it never waits long.
     return { posts: await withArticleAuthors(fromStatuses(r.data as never), 800, t.access_token), ...(r.next ? { next: r.next } : {}) };
@@ -362,7 +377,9 @@ async function timelinePage(token: string, path: string, max: string | undefined
   const { fedizenGet, PAGE_CURSOR } = await import('./fedizen.server');
   const cursor = max ? encodeURIComponent(max) : undefined;
   if (cursor && !PAGE_CURSOR.test(cursor)) return { status: 400, posts: [] };
-  const r = await fedizenGet(token, `${path}${cursor ? `&max_id=${cursor}` : ''}`).catch(() => null);
+  // A personalized tag/list/local page must not inherit a process-cached
+  // earlier response across a blocked actor, changed audience or revocation.
+  const r = await fedizenGet(token, `${path}${cursor ? `&max_id=${cursor}` : ''}`, { freshProvider: true }).catch(() => null);
   if (!r || r.status !== 200) return { status: r?.status ?? 0, posts: [] };
   return { status: 200, posts: await withArticleAuthors(fromStatuses(r.data as never), cursor ? 800 : 2000, token), ...(r.next ? { next: r.next } : {}) };
 }
@@ -616,22 +633,32 @@ export const getForYou = createServerFn({ method: 'GET' }).middleware([requireSu
     const [{ fedizenGet }, { joinedGroups, popularInGroups }, { rankForYou, fromGroupPost }] = await Promise.all([import('./fedizen.server'), import('./groups.server'), import('./feed-types')]);
     const missing: ('following' | 'tags' | 'groups')[] = [];
     const [home, followed, joined] = await Promise.all([
-      fedizenGet(c.token, '/api/v1/timelines/home?limit=20'),
-      fedizenGet(c.token, '/api/v1/followed_tags?limit=20'),
+      fedizenGet(c.token, '/api/v1/timelines/home?limit=20', { freshProvider: true }),
+      fedizenGet(c.token, '/api/v1/followed_tags?limit=20', { freshProvider: true }),
       joinedGroups(context.userId).catch(() => null),
     ]);
-    if (home.status === 401) return { posts: [], tags: [], groups: [], missing: [], error: 'expired' };
+    // A single provider 401/403 is an authorization veto across this
+    // personalized aggregate. Never publish the successful parallel source
+    // bodies under an owner grant whose scope is now refused (#344/#325).
+    for (const status of [home.status, followed.status]) {
+      if (status === 401 || status === 403)
+        return { posts: [], tags: [], groups: [], missing: [],
+          error: status === 401 ? 'expired' : 'needs-permission' };
+    }
     if (home.status !== 200) missing.push('following');
     const tags = followed.status === 200 ? (followed.data as { name: string }[]).map(t => t.name.replace(/^#/, '')).slice(0, 4) : [];
     if (followed.status !== 200) missing.push('tags');
     const [tagFeeds, popular] = await Promise.all([
       Promise.all(tags.map(async tag => {
         // One tag that can't be read leaves the others, and the rest of For You, untouched.
-        const r = await fedizenGet(c.token, `/api/v1/timelines/tag/${encodeURIComponent(tag)}?limit=10`).catch(() => null);
-        return { tag, ok: r?.status === 200, posts: r?.status === 200 ? fromStatuses(r.data as never) : [], next: r?.status === 200 ? r.next : undefined };
+        const r = await fedizenGet(c.token, `/api/v1/timelines/tag/${encodeURIComponent(tag)}?limit=10`, { freshProvider: true }).catch(() => null);
+        return { tag, status: r?.status ?? 0, ok: r?.status === 200, posts: r?.status === 200 ? fromStatuses(r.data as never) : [], next: r?.status === 200 ? r.next : undefined };
       })),
       joined ? popularInGroups(joined.groups.map(g => g.id)).catch(() => null) : Promise.resolve(null),
     ]);
+    const tagDenial = tagFeeds.find(t => t.status === 401 || t.status === 403)?.status;
+    if (tagDenial) return { posts: [], tags: [], groups: [], missing: [],
+      error: tagDenial === 401 ? 'expired' : 'needs-permission' };
     if (tagFeeds.some(t => !t.ok) && !missing.includes('tags')) missing.push('tags');
     if (!joined || !joined.complete || !popular || !popular.complete) missing.push('groups');
     const joinedByName = new Map((joined?.groups ?? []).map(g => [g.name.toLowerCase(), g] as const));
@@ -692,13 +719,16 @@ async function olderForYou(token: string, older: ForYouCursors): Promise<{ posts
   const homeCursor = older.home ? at(older.home) : null;
   const tagEntries = Object.entries(older.tags ?? {}).flatMap(([tag, c]) => { const e = at(c); return e ? [[tag, e] as const] : []; });
   const [home, tagFeeds] = await Promise.all([
-    homeCursor ? fedizenGet(token, `/api/v1/timelines/home?limit=20&max_id=${homeCursor}`).catch(() => null) : Promise.resolve(null),
+    homeCursor ? fedizenGet(token, `/api/v1/timelines/home?limit=20&max_id=${homeCursor}`, { freshProvider: true }).catch(() => null) : Promise.resolve(null),
     Promise.all(tagEntries.map(async ([tag, c]) => {
-      const r = await fedizenGet(token, `/api/v1/timelines/tag/${encodeURIComponent(tag)}?limit=10&max_id=${c}`).catch(() => null);
-      return { tag, ok: r?.status === 200, posts: r?.status === 200 ? fromStatuses(r.data as never) : [], next: r?.status === 200 ? r.next : undefined };
+      const r = await fedizenGet(token, `/api/v1/timelines/tag/${encodeURIComponent(tag)}?limit=10&max_id=${c}`, { freshProvider: true }).catch(() => null);
+      return { tag, status: r?.status ?? 0, ok: r?.status === 200, posts: r?.status === 200 ? fromStatuses(r.data as never) : [], next: r?.status === 200 ? r.next : undefined };
     })),
   ]);
-  if (home?.status === 401) return { posts: [], tags: [], groups: [], missing: [], error: 'expired' };
+  const providerDenial = [home?.status, ...tagFeeds.map(t => t.status)]
+    .find(status => status === 401 || status === 403);
+  if (providerDenial) return { posts: [], tags: [], groups: [], missing: [],
+    error: providerDenial === 401 ? 'expired' : 'needs-permission' };
   if (homeCursor && home?.status !== 200) missing.push('following');
   if (tagFeeds.some(t => !t.ok)) missing.push('tags');
   const posts = rankForYou({ following: home?.status === 200 ? fromStatuses(home.data as never) : [], tags: tagFeeds.map(({ tag, posts }) => ({ tag, posts })), groups: [] });

@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'bun:test';
-import { mergeNativeBonfirePages, nextNativeHomeCursor, reconcileNativeContinuationStatus, selectBonfireHome, shouldRequestNativeBonfireHome } from '../src/lib/bonfire-native-presentation';
+import { QueryClient } from '@tanstack/react-query';
+import { mergeNativeBonfirePages, nativeDetailsQueryKey, nextNativeHomeCursor, reconcileNativeContinuationStatus, selectBonfireHome, shouldRequestNativeBonfireHome } from '../src/lib/bonfire-native-presentation';
 import type { FedizenHome } from '../src/lib/fedizen.functions';
 import type { NativeBonfireSnapshot } from '../src/lib/bonfire-private.functions';
 
@@ -76,7 +77,18 @@ describe('Native GraphQL rollout avoids unnecessary authenticated requests', () 
     expect(shouldRequestNativeBonfireHome(false, { ...rest, nativeReadEnabled: true })).toBe(false);
     expect(shouldRequestNativeBonfireHome(true, { ...rest, connected: false, nativeReadEnabled: true })).toBe(false);
     expect(shouldRequestNativeBonfireHome(true, { ...rest, nativeReadEnabled: true, error: 'expired' })).toBe(false);
+    expect(shouldRequestNativeBonfireHome(true, { ...rest, nativeReadEnabled: true, error: 'unavailable' })).toBe(false);
     expect(shouldRequestNativeBonfireHome(true, { ...rest, nativeReadEnabled: false })).toBe(false);
+  });
+
+  test('REST provider refusal cannot be silently bypassed by cached native Home', () => {
+    for (const error of ['expired', 'unavailable'] as const) {
+      const denied = { ...rest, error, nativeReadEnabled: true };
+      expect(shouldRequestNativeBonfireHome(true, denied)).toBe(false);
+      expect(mergeNativeBonfirePages(denied, [native])).toBeUndefined();
+      expect(selectBonfireHome(denied, native).source).toBe('rest');
+      expect(selectBonfireHome(denied, native).posts).toEqual(denied.posts);
+    }
   });
 
   test('an explicitly operator-enabled authenticated connection may query native', () => {
@@ -280,3 +292,36 @@ describe('Revoked server-side native visibility invalidates cached presentation'
     expect(reconcileNativeContinuationStatus(undefined, 'disabled')).toBeUndefined();
   });
 });
+
+describe('Native Home details cannot reuse a previous same-owner hydration (#344)', () => {
+  test('successive provider results change cache generation even with identical timestamps', () => {
+    const client = new QueryClient();
+    const key = ['fedizen-home', 'same-owner'];
+    try {
+      client.setQueryData(key, { posts: ['old'] }, { updatedAt: 1_000 });
+      const initial = client.getQueryState(key)!;
+      const firstKey = nativeDetailsQueryKey('same-owner', initial.dataUpdateCount, 1, ['post']);
+      // A second write in the same millisecond must not reuse old REST
+      // enrichment; dataUpdatedAt alone cannot distinguish these two reads.
+      client.setQueryData(key, { posts: ['new'] }, { updatedAt: 1_000 });
+      const later = client.getQueryState(key)!;
+      expect(later.dataUpdatedAt).toBe(initial.dataUpdatedAt);
+      expect(later.dataUpdateCount).toBe(initial.dataUpdateCount + 1);
+      expect(nativeDetailsQueryKey('same-owner', later.dataUpdateCount, 1, ['post']))
+        .not.toEqual(firstKey);
+    } finally { client.clear(); }
+  });
+
+  test('a different REST or native provider read changes the hydration cache key', () => {
+    const old = nativeDetailsQueryKey('same-owner', 100, 200, ['status-1']);
+    const newHome = nativeDetailsQueryKey('same-owner', 101, 200, ['status-1']);
+    const newNative = nativeDetailsQueryKey('same-owner', 100, 201, ['status-1']);
+    const replacement = nativeDetailsQueryKey('different-owner', 100, 200, ['status-1']);
+    expect(newHome).not.toEqual(old);
+    expect(newNative).not.toEqual(old);
+    expect(replacement).not.toEqual(old);
+    expect(nativeDetailsQueryKey('same-owner', 100, 200, ['a,b', 'c']))
+      .not.toEqual(nativeDetailsQueryKey('same-owner', 100, 200, ['a', 'b,c']));
+  });
+});
+

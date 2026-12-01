@@ -12,7 +12,7 @@ export function selectBonfireHome(
   rest: FedizenHome,
   native?: NativeBonfireSnapshot,
 ) {
-  const validNative = rest.connected && rest.nativeReadEnabled === true && native?.status === 'available' &&
+  const validNative = rest.connected && !rest.error && rest.nativeReadEnabled === true && native?.status === 'available' &&
     native.restAccountHandle !== null &&
     native.restAccountHandle === rest.accountHandle;
   if (validNative) {
@@ -44,7 +44,7 @@ export function shouldRequestNativeBonfireHome(
   rest: FedizenHome | undefined,
 ): boolean {
   return signedIn && rest?.connected === true && rest.nativeReadEnabled === true &&
-    rest.error !== 'expired';
+    !rest.error;
 }
 
 /**
@@ -62,7 +62,7 @@ export function mergeNativeBonfirePages(
   const first = pages[0];
   if (!first || first.status !== 'available') return first;
   if (!first.identity?.user?.id || first.restAccountHandle === null ||
-    !rest.connected || rest.nativeReadEnabled !== true || first.restAccountHandle !== rest.accountHandle) {
+    !rest.connected || !!rest.error || rest.nativeReadEnabled !== true || first.restAccountHandle !== rest.accountHandle) {
     return undefined;
   }
   // A Create and a Boost have different Activity IDs but can refer to the
@@ -191,6 +191,23 @@ export function reconcileCachedHome(
   if (status.handle !== null && cached.accountHandle !== null && status.handle !== cached.accountHandle) return { refetch: true };
   const enabled = status.nativeReadEnabled === true;
   return (cached.nativeReadEnabled === true) === enabled ? { refetch: false } : { refetch: false, patch: { nativeReadEnabled: enabled } };
+}
+
+/** Query keys bind a REST-hydrated native card to BOTH currently loaded
+ * provider responses. Prior status bodies must never be silently reused
+ * when Home or native pages are re-read for the same Atlas owner (#344).
+ * These per-query data update COUNTERS are local refresh generations, NOT
+ * Fedizen authorization revisions; they do not certify content while a page
+ * remains mounted.
+ * Keep refs separate (joining with commas admits ambiguous combinations).
+ */
+export function nativeDetailsQueryKey(
+  ownerId: string | undefined,
+  homeGeneration: number,
+  nativeGeneration: number,
+  refs: readonly string[],
+) {
+  return ['bonfire-native-details', ownerId, homeGeneration, nativeGeneration, ...refs] as const;
 }
 
 /**
