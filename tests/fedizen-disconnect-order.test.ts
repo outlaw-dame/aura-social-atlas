@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
-import { withdrawThenRevoke } from '../src/lib/fedizen-disconnect-order';
+import { withdrawThenRevoke, mayRevokeAfterWithdrawal } from '../src/lib/fedizen-disconnect-order';
 
 describe('Fedizen local-first disconnect / P0 #325', () => {
   test('a slow or failing remote issuer cannot keep the Atlas row authorized', async () => {
@@ -66,6 +66,16 @@ describe('Fedizen local-first disconnect / P0 #325', () => {
     expect(removed).toBe(true);
   });
 
+  test('reconnect observed after CAS suppresses delayed provider revoke', async () => {
+    let rows = false; // false: owner row deleted; true: replacement committed
+    expect(await mayRevokeAfterWithdrawal(async () => rows)).toBe(true);
+    rows = true;
+    expect(await mayRevokeAfterWithdrawal(async () => rows)).toBe(false);
+    expect(await mayRevokeAfterWithdrawal(async () => { throw new Error('DB offline'); })).toBe(false);
+    // An uncertain read (not a literal false) must also refuse the remote revoke.
+    expect(await mayRevokeAfterWithdrawal(async () => undefined as unknown as boolean)).toBe(false);
+  });
+
   test('the real owner handler commits the correct SHA-256 CAS before calling revoke', () => {
     const server = readFileSync('src/lib/fedizen.server.ts', 'utf8');
     const body = server.slice(server.indexOf('export async function disconnect('),
@@ -75,13 +85,18 @@ describe('Fedizen local-first disconnect / P0 #325', () => {
     const localDelete = body.indexOf("await db.rpc('atlas_disconnect_fedizen_grant'");
     const localFence = body.indexOf('await forgetConnection(userId);', localDelete);
     const registry = body.indexOf('await issuingApps(db, clientId)');
-    const remote = body.indexOf('return revokeFedizenToken(conn.access_token, apps);');
+    const remote = body.indexOf('return mayRevoke ? revokeFedizenToken(conn.access_token, apps) : false;');
     expect(issuer).toBeGreaterThan(0);
     expect(issuer).toBeLessThan(coordinator);
     expect(coordinator).toBeLessThan(localDelete);
     expect(localDelete).toBeLessThan(localFence);
     expect(localFence).toBeLessThan(remote);
     expect(localFence).toBeLessThan(registry);
+    const replacement = body.indexOf("const mayRevoke = await mayRevokeAfterWithdrawal(");
+    expect(replacement).toBeGreaterThan(registry);
+    expect(replacement).toBeLessThan(remote);
+    expect(body).toContain(".select('user_id').eq('user_id', userId).limit(1).maybeSingle()");
+    expect(body).toContain('return mayRevoke ? revokeFedizenToken(conn.access_token, apps) : false;');
     expect(body).toContain('await issuingClientId(db, userId).catch(() => null)');
     expect(body).toContain('await issuingApps(db, clientId).catch(() => [] as OAuthApp[])');
     // There may be no slow OAuth registration scan until after the exact

@@ -555,7 +555,21 @@ export async function disconnect(userId: string): Promise<{ revoked: boolean }> 
       // If its lookup fails after local CAS, the connection remains deleted
       // and the result reports upstream revocation as unconfirmed.
       const apps = await issuingApps(db, clientId).catch(() => [] as OAuthApp[]);
-      return revokeFedizenToken(conn.access_token, apps);
+      if (!apps.length) return false;
+      // A new consent can commit after old-grant withdrawal while the
+      // issuer metadata lookup waits. Never revoke a token if a replacement
+      // is now present, even if Fedizen unexpectedly reissued the same
+      // bearer. A transient DB failure is uncertain, NOT permission to revoke.
+      // This point-in-time check narrows the race but is not a distributed
+      // transactional lease (#325).
+      const { mayRevokeAfterWithdrawal } = await import('./fedizen-disconnect-order');
+      const mayRevoke = await mayRevokeAfterWithdrawal(async () => {
+        const { data, error } = await db.from('fedizen_connections')
+          .select('user_id').eq('user_id', userId).limit(1).maybeSingle();
+        if (error) throw new Error('Owner-grant status unavailable');
+        return data !== null;
+      });
+      return mayRevoke ? revokeFedizenToken(conn.access_token, apps) : false;
     });
     return { revoked };
   } finally {

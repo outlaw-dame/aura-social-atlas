@@ -14,3 +14,15 @@ export async function withdrawThenRevoke(
   if (removed !== true) throw new Error('Fedizen connection changed during disconnect.');
   return revoke();
 }
+
+/** Check for a concurrently reconnected owner before attempting remote
+ * OAuth revocation. Any replacement or unreadable canonical row blocks
+ * revocation of a bearer the provider might have reissued. The resulting
+ * decision is point-in-time, not a cross-process authorization lease.
+ */
+export async function mayRevokeAfterWithdrawal(
+  hasReplacement: () => Promise<boolean>,
+): Promise<boolean> {
+  try { return (await hasReplacement()) === false; }
+  catch { return false; }
+}
