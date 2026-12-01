@@ -186,7 +186,7 @@ export const translateWithInstance = createServerFn({ method: 'POST' })
   }).strict().parse(d))
   .handler(async ({ data, context }): Promise<
     { patch: import('./translation/instance').InstanceTranslationPatch; detected?: string; provider?: string } |
-    { error: 'not-connected' | 'not-public' | 'changed' | 'unverified' | 'unsupported-instance' | 'rate-limited' | 'unavailable' }
+    { error: 'not-connected' | 'not-public' | 'changed' | 'unverified' | 'unsupported-instance' | 'unsupported-language' | 'rate-limited' | 'unavailable' }
   > => {
     sameSession(data.expectedAtlasUserId, context.userId);
     try {
@@ -210,13 +210,27 @@ export const translateWithInstance = createServerFn({ method: 'POST' })
           : before.result === 'changed' ? 'changed' : 'unavailable',
       };
       const translated = await fedizenTranslateStatus(grant.access_token, data.statusId, data.target);
-      if (translated.status !== 200) return {
-        error: translated.status === 429 ? 'rate-limited'
-          : [404, 405, 501].includes(translated.status) ? 'unsupported-instance'
-          : translated.status === 401 ? 'not-connected'
-          : translated.status === 403 ? 'unsupported-instance'
-          : 'unavailable',
-      };
+      if (translated.status !== 200) {
+        // Mastodon uses 403 both for now-private posts AND for language
+        // pairs the configured backend does not support. A 404 can mean a
+        // deleted status OR an unimplemented route (Bonfire). Recheck once,
+        // bounded by the ordinary Fedizen budget, before naming the cause.
+        if (translated.status === 403 || translated.status === 404) {
+          const current = await check();
+          if (current.result !== 'verified') return {
+            error: current.result === 'not-public' ? 'not-public'
+              : current.result === 'changed' ? 'changed'
+              : current.result === 'unverified' ? 'unverified' : 'unavailable',
+          };
+          return { error: translated.status === 403 ? 'unsupported-language' : 'unsupported-instance' };
+        }
+        return {
+          error: translated.status === 429 ? 'rate-limited'
+            : translated.status === 405 || translated.status === 501 ? 'unsupported-instance'
+            : translated.status === 422 ? 'unsupported-language'
+            : translated.status === 401 ? 'not-connected' : 'unavailable',
+        };
+      }
       const { instanceTranslationPatch } = await import('./translation/instance');
       const result = instanceTranslationPatch(before.post!, translated.data, data.target);
       if (!result) return { error: 'unavailable' };

@@ -57,6 +57,7 @@ const PROBLEM: Record<string, string> = {
   'post-unavailable': 'Fedizen could not verify this post right now. Try again later.',
   'not-connected': 'Connect your Fedizen account to verify this post before translating.',
   'unsupported-instance': 'Fedizen does not expose a supported translation API yet. Choose DeepL, your AI provider, or on-device translation in Settings.',
+  'unsupported-language': 'Your instance cannot translate this language pair or declined the request. Try a different target or service.',
   'no-instance-status': 'This post is not available as a status on your connected instance. Choose on-device translation or another service.',
   'not-public': 'Only public and unlisted posts may be translated by the instance.',
   'not-configured': 'This Atlas server can’t keep keys.', failed: 'The browser couldn’t translate it.', unavailable: 'Translation isn’t available right now.',
@@ -319,7 +320,7 @@ function useTranslatable(item: Translatable) {
   if (done) line = { kind: 'done', source: sourceName, via: via(done.engine), original, toggle: () => setOriginal(o => !o), retranslate: l => { setSource(l); tap(l); } };
   else if (!offered) line = null;
   else if (state.busy) line = { kind: 'busy', source: sourceName };
-  else if (state.problem) line = { kind: 'problem', source: sourceName, message: state.problem === 'setup' ? 'This browser can’t translate on the device. Choose a translation service in Settings → Intelligence.' : PROBLEM[state.problem] ?? PROBLEM.unavailable, settings: ['setup', 'no-key', 'no-ai', 'device-off', 'unsupported-instance', 'no-instance-status'].includes(state.problem), run: () => tap() };
+  else if (state.problem) line = { kind: 'problem', source: sourceName, message: state.problem === 'setup' ? 'This browser can’t translate on the device. Choose a translation service in Settings → Intelligence.' : PROBLEM[state.problem] ?? PROBLEM.unavailable, settings: ['setup', 'no-key', 'no-ai', 'device-off', 'unsupported-instance', 'no-instance-status', 'not-connected'].includes(state.problem), run: () => tap() };
   else line = { kind: 'offer', source: sourceName, download: !!state.download && prefs.useDevice && device, run: () => tap() };
 
   return { ref, done: done && !original ? done : null, target, line };

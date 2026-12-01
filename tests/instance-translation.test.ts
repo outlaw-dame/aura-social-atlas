@@ -144,6 +144,8 @@ describe('bounded connected-instance transport', () => {
     expect(h).toContain("freshProvider: true");
     expect(h).toContain("if (before.result !== 'verified')");
     expect(h).toContain("if (after.result !== 'verified')");
+    expect(h).toContain("translated.status === 403 || translated.status === 404");
+    expect(h).toContain("'unsupported-language'");
     expect(h).toContain('proveCurrentPublicTranslation');
     expect(h).toContain('fedizenTranslateStatus(grant.access_token, data.statusId, data.target)');
     expect(h).not.toContain('originUrl');
