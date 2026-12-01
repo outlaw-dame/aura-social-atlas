@@ -231,6 +231,8 @@ describe('instance translation presentation', () => {
     expect(engines(post({ visibility: 'private' }), prefs, opts)).toEqual([]);
     expect(engines(post({ visibility: 'direct' }), prefs, opts)).toEqual([]);
     expect(engines(post(), prefs, { ...opts, instanceStatus: false })).toEqual([]);
+    expect(engines(post(), prefs, { ...opts, cloudReady: false })).toEqual([]);
+    expect(engines(post(), prefs, { ...opts, cloudReady: false, device: true })).toEqual(['device']);
     expect(engines(post(), prefs, { ...opts, manual: false })).toEqual([]);
     expect(engines(post(), prefs, { ...opts, device: true })).toEqual(['device', 'instance']);
     expect(noEngine(post(), prefs, { device: false, cloudReady: true, instanceStatus: false }))
@@ -300,7 +302,12 @@ describe('bounded connected-instance transport', () => {
     expect(h).toContain('fedizenTranslateStatus(grant.access_token, data.statusId, data.target)');
     expect(h).not.toContain('originUrl');
     const ui = readFileSync('src/components/social/useTranslation.tsx', 'utf8');
-    expect(ui).toContain('instanceStatus: !!item.verifyStatusId && manual');
+    expect(ui).toContain('instanceStatus: !!item.verifyStatusId && manual && !instanceDisabled');
+    expect(ui).toContain("queryKey: ['instance-translation-support', user?.id]");
+    expect(ui).toContain("instance.data?.status === 'disabled'");
+    expect(ui).toContain("cached.engine === 'instance'");
+    expect(ui).toContain("candidate?.engine === 'instance'");
+    expect(ui).toContain("instanceDisabled ? 'unsupported-instance'");
     expect(ui).toContain("prefs.cloud !== 'instance' && cloudReady");
     expect(ui).toContain('translationPayloadDigest(job.texts)');
     expect(ui).toContain('const { rich: _originalRich, ...base } = post;');

@@ -29,6 +29,17 @@ For a manual post with a valid instance-local status ID:
 
 When `configuration.translation.enabled === false`, the Settings option is unavailable. When the instance does not advertise a capability at all, the option can be chosen but does not dispatch until an explicit translation tap. A 404/405/501 from the route displays an unsupported-instance message; the user may choose DeepL or an AI service. The app does not invent a translation or silently switch providers.
 
+## Observed deployed Fedizen behavior (November 30, 2026 Eastern)
+
+The anonymous, zero-token, read-only [CI observation run #46558139087](https://github.com/outlaw-dame/aura-social-atlas/actions/runs/46558139087) returned **HTTP 200** for `GET /api/v2/instance` with explicit `configuration.translation.enabled=false`, and **HTTP 404** for `GET /api/v1/instance/translation_languages`. This does not prove that a POST handler is absent, but the instance itself currently advertises translation API functionality as disabled. Atlas must fail closed for users with a saved `instance` preference when the capability is explicitly disabled and should still permit their separately selected device translator. Neither observation authorizes a blind authenticated POST or a simulated provider success on staging.
+
+Bonfire source inspection established an existing internal translation implementation: `Bonfire.Translation.translate`, `Bonfire.Translation.LiveHandler`, and `Bonfire.Social.PostContents.translate`, called by Phoenix LiveView after reading the post with `Bonfire.Social.Objects.read`. That is NOT a stable Mastodon REST API or an OAuth-capable JSON endpoint. Do not call the `/LiveHandler/Bonfire.Translation/translate` route from Atlas or forward owner OAuth tokens to it; it uses the Bonfire web session/event contract. Provider issue #353 must expose a properly versioned, bounded authenticated API reusing the provider-side content, consent, boundaries and translation service.
+
+Provider references:
+- https://github.com/bonfire-networks/bonfire_translation/blob/main/lib/web/live_handler.ex
+- https://github.com/bonfire-networks/bonfire_translation/blob/main/lib/translation.ex
+- https://github.com/bonfire-networks/bonfire_social/blob/main/lib/post_contents.ex
+
 ## Acceptance and rollout
 
 - CI: exact-head Bun security/translation regressions, TypeScript, Atlas build, Device Lab, CodeQL and gateway/Postgres checks.

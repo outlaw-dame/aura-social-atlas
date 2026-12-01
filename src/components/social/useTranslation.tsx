@@ -3,7 +3,7 @@ import { useQuery } from '@tanstack/react-query';
 import { useServerFn } from '@tanstack/react-start';
 import { Languages } from 'lucide-react';
 import type { FedizenPost, PostArticle } from '@/lib/fedizen-feed';
-import { getTranslationKeys, translateWithDeepl, translateWithInstance, verifyPublicTranslationPost } from '@/lib/translation.functions';
+import { getInstanceTranslationSupport, getTranslationKeys, translateWithDeepl, translateWithInstance, verifyPublicTranslationPost } from '@/lib/translation.functions';
 import type { InstanceTranslationPatch } from '@/lib/translation/instance';
 import { postTranslationCacheKey } from '@/lib/translation/cache-key';
 import { translationPayloadDigest } from '@/lib/translation/public-proof';
@@ -89,9 +89,21 @@ function useTranslatable(item: Translatable) {
   const { user } = useAtlasAuth();
   const runner = useAiRunner();
   const ai = useIntelligence().data;
-  const keysFn = useServerFn(getTranslationKeys), deeplFn = useServerFn(translateWithDeepl), verifyFn = useServerFn(verifyPublicTranslationPost), instanceFn = useServerFn(translateWithInstance);
+  const keysFn = useServerFn(getTranslationKeys), deeplFn = useServerFn(translateWithDeepl), verifyFn = useServerFn(verifyPublicTranslationPost), instanceFn = useServerFn(translateWithInstance), instanceSupportFn = useServerFn(getInstanceTranslationSupport);
   const keys = useQuery({ queryKey: ['translation-keys', user?.id], queryFn: () => keysFn(), enabled: !!user && prefs.enabled && prefs.cloud === 'deepl', staleTime: 5 * 60_000 });
-  const cloudReady = prefs.cloud === 'instance' ? !!user : prefs.cloud === 'deepl' ? !!keys.data?.deepl : prefs.cloud === 'ai' ? runner.ready : false;
+  // One shared React Query key for the entire owner, not one Fedizen request
+  // per card. The server reports exactly whether its API is advertised; an
+  // explicit disabled flag must block dispatch, including a saved preference.
+  const instance = useQuery({
+    queryKey: ['instance-translation-support', user?.id],
+    queryFn: () => instanceSupportFn(),
+    enabled: !!user && prefs.enabled && prefs.cloud === 'instance',
+    staleTime: 10 * 60_000,
+    retry: false,
+    refetchOnWindowFocus: false,
+  });
+  const instanceDisabled = prefs.cloud === 'instance' && instance.data?.status === 'disabled';
+  const cloudReady = prefs.cloud === 'instance' ? !!user && !instanceDisabled : prefs.cloud === 'deepl' ? !!keys.data?.deepl : prefs.cloud === 'ai' ? runner.ready : false;
   const via = (e: Engine) => (e === 'device' ? 'on this device' : e === 'instance' ? 'through Fedizen' : e === 'deepl' ? 'with DeepL' : `with ${ai?.active ? PROVIDERS[ai.active.provider].product : 'your AI provider'}`);
   const { id, like } = item;
   // Include viewer, audience and original words: a private reply cannot be
@@ -133,7 +145,9 @@ function useTranslatable(item: Translatable) {
   // changed), it's no longer shown, and an answer still on its way for the old one is ignored.
   const [made1, setDone] = useState<(Done & { key: string }) | null>(null);
   // Turning translation off shows everything as written again, even what's already translated.
-  const done = !prefs.enabled ? null : made1?.key === cacheKey ? made1 : made.get(cacheKey) ?? null;
+  const candidate = made1?.key === cacheKey ? made1 : made.get(cacheKey) ?? null;
+  const done = !prefs.enabled || (instanceDisabled && candidate?.engine === 'instance')
+    ? null : candidate;
   const latest = useRef(cacheKey);
   latest.current = cacheKey;
   const [original, setOriginal] = useState(false);
@@ -193,7 +207,9 @@ function useTranslatable(item: Translatable) {
     else pendingAutomatic.current = false;
     if (!permitted()) return;
     const cached = made.get(key);
-    if (cached) { setDone({ ...cached, key }); setOriginal(false); setState({}); return; }
+    if (cached && !(instanceDisabled && cached.engine === 'instance')) {
+      setDone({ ...cached, key }); setOriginal(false); setState({}); return;
+    }
     let verifiedAudience = like;
     // Only a manual tap may resolve missing public-audience metadata. A
     // public URL, a group's GraphQL card or an authenticated read alone is
@@ -222,9 +238,10 @@ function useTranslatable(item: Translatable) {
       verifiedAudience = { ...like, visibility: 'public' };
     }
     const list = engines(verifiedAudience, prefs, { manual: manual || asked, device, cloudReady,
-      instanceStatus: !!item.verifyStatusId && manual });
+      instanceStatus: !!item.verifyStatusId && manual && !instanceDisabled });
     if (!list.length) {
-      if (manual) setState({ problem: noEngine(like, prefs, { device, cloudReady, instanceStatus: !!item.verifyStatusId }) });
+      if (manual) setState({ problem: instanceDisabled ? 'unsupported-instance'
+        : noEngine(like, prefs, { device, cloudReady, instanceStatus: !!item.verifyStatusId }) });
       return;
     }
     setState({ busy: true });
@@ -307,7 +324,7 @@ function useTranslatable(item: Translatable) {
     if (last === 'needs-download' && !manual) { pendingAutomatic.current = false; setState({ download: true, waiting: 'asked' }); return; }
     pendingAutomatic.current = false;
     setState({ problem: last });
-  }, [lang, like, item, prefs, device, cloudReady, id, identity, target, keyFor, source, deeplFn, verifyFn, instanceFn, user, runner, authorization]);
+  }, [lang, like, item, prefs, device, cloudReady, instanceDisabled, id, identity, target, keyFor, source, deeplFn, verifyFn, instanceFn, user, runner, authorization]);
 
   // Automatically once it's on screen: when the reader turned that on, or asked for the whole scope.
   const askedAll = !!scope?.all;

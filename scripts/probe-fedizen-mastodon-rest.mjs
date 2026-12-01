@@ -175,8 +175,9 @@ async function live() {
 }
 
 async function selfTest() {
-  const pub = ROUTES[0];
-  const home = ROUTES[5];
+  const pub = ROUTES.find(r => r.id === 'instance-v2');
+  const home = ROUTES.find(r => r.id === 'home-timeline');
+  assert.ok(pub && home, 'Required route IDs must exist independently of discovery ordering');
   assert.equal(classifyRoute(pub, 200, true, 'observed'), 'response-observed');
   assert.equal(classifyRoute(pub, 200, true, 'empty-unconfirmed'), 'shape-unconfirmed-empty');
   assert.equal(classifyRoute(pub, 200, false), 'shape-mismatch');
@@ -194,7 +195,7 @@ async function selfTest() {
   assert.equal(recognizeShape('translation-languages', { en: [] }), 'empty-unconfirmed');
   assert.equal(recognizeShape('translation-languages', { en: ['not a language'] }), 'mismatch');
   assert.equal(recognizeShape('translation-languages', { en: 'fr' }), 'mismatch');
-  assert.equal(recognizeShape('translation-languages', { en: ['de'], __proto__: 'not-used' }), 'observed');
+  assert.equal(recognizeShape('translation-languages', Object.fromEntries([['en', ['de']]])), 'observed');
   // Shape and capability checks are public, anonymous and non-content logging.
   const tr = ROUTES.find(r => r.id === 'translation-languages');
   assert.ok(tr);
@@ -208,7 +209,7 @@ async function selfTest() {
       operatorSecret: 'must-not-appear-in-logs',
     }), { status: 200, headers: { 'content-type': 'application/json' } });
   };
-  const capability = await probeRoute(ROUTES[0], capabilityFetch);
+  const capability = await probeRoute(pub, capabilityFetch);
   assert.equal(capability.translation, 'advertised-enabled');
   assert.equal(JSON.stringify(capability).includes('must-not-appear-in-logs'), false);
   const languageProbe = await probeRoute(tr, async (_url, init) => {
