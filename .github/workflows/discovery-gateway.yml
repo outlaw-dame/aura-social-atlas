@@ -230,6 +230,9 @@ jobs:
           done
           docker run --rm -i --network host -e PGPASSWORD postgres:16-alpine \
             psql "${args[@]}" < ../tests/postgres/fedizen-owner-grant-witness.sql
+      - name: Prove durable owner grant across two independent worker processes
+        timeout-minutes: 2
+        run: bun ci/owner-grant-cross-process.mjs
       - name: Verify pg_dump / pg_restore with real signing keys against disposable databases
         env:
           PGPASSWORD: gateway_ci_password
