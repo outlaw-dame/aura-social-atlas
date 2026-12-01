@@ -9,7 +9,7 @@
  * on every rendered card; this just removes pre-change browser snapshots.
  */
 import type { QueryClient } from '@tanstack/react-query';
-import { clearDeviceFeedCache } from './device-feed-cache';
+import { clearDeviceFeedCache, deviceCacheEpoch } from './device-feed-cache';
 import { broadcastDeviceCacheClear } from './device-cache-signals';
 
 /**
@@ -74,4 +74,29 @@ export async function revokeOwnerDeviceFeeds(qc: QueryClient, uid: string): Prom
   // has already cleared the old active result synchronously.
   void refreshing.catch(() => {});
   await disk;
+}
+
+/**
+ * A server-confirmed missing/withdrawn/unverifiable owner grant is not a
+ * transient transport failure. This classifier deliberately excludes 429,
+ * 503 and individual missing resources: those never imply owner revocation.
+ */
+export const ownerFeedAuthorizationRefused = (error: unknown): boolean =>
+  error === 'authorization-unverified' || error === 'expired' ||
+  error === 'needs-permission' || error === 'not-connected';
+
+/**
+ * An older feed page can discover revocation after an earlier page was
+ * rendered. Clear ALL cached owner representations before propagating that
+ * result, but do not let a delayed reply from an earlier device epoch erase
+ * a freshly reconnected owner's new session. Caller captures the epoch
+ * immediately before its provider request. No per-post checks or retries.
+ */
+export async function evictRefusedOwnerRead<T extends { error?: unknown }>(
+  qc: QueryClient, uid: string, readEpoch: number, result: T,
+): Promise<T> {
+  if (uid && readEpoch === deviceCacheEpoch(uid) && ownerFeedAuthorizationRefused(result.error)) {
+    await revokeOwnerDeviceFeeds(qc, uid);
+  }
+  return result;
 }
