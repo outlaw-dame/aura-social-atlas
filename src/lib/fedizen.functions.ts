@@ -116,9 +116,18 @@ export const getFedizenMessages = createServerFn({ method: 'GET' }).middleware([
   const { tokenFor, fedizenGet } = await import('./fedizen.server');
   const t = await tokenFor(context.userId);
   if (!t) return { connected: false, conversations: [] };
-  const r = await fedizenGet(t.access_token, '/api/v1/conversations?limit=30');
-  const error = r.status === 401 ? 'expired' : r.status !== 200 ? 'unavailable' : undefined;
-  return { connected: true, conversations: fromConversations(r.data as never), error };
+  const { beginOwnerReadBatch } = await import('./fedizen-owner-batch-witness.server');
+  const ownerBatch = await beginOwnerReadBatch(context.userId, t);
+  if (!ownerBatch) return { connected: true, conversations: [], error: 'unavailable' };
+  const r = await fedizenGet(t.access_token, '/api/v1/conversations?limit=30', { freshProvider: true });
+  if (r.status !== 200) return {
+    connected: true, conversations: [], error: r.status === 401 ? 'expired' : 'unavailable',
+  };
+  // Never decode/return private conversations when another process withdrew
+  // this owner grant while the provider request was in flight.
+  if (!(await ownerBatch.mayPublish()))
+    return { connected: true, conversations: [], error: 'unavailable' };
+  return { connected: true, conversations: fromConversations(r.data as never) };
 });
 
 export type FedizenHome = {
@@ -150,6 +159,12 @@ export const getFedizenHome = createServerFn({ method: 'GET' }).middleware([requ
   const { tokenFor, fedizenGet } = await import('./fedizen.server');
   const t = await tokenFor(context.userId);
   if (!t) return { connected: false, accountHandle: null, nativeReadEnabled: false, posts: [], notices: [] };
+  const { beginOwnerReadBatch } = await import('./fedizen-owner-batch-witness.server');
+  const ownerBatch = await beginOwnerReadBatch(context.userId, t);
+  if (!ownerBatch) return {
+    connected: true, accountHandle: t.account_handle,
+    nativeReadEnabled: false, posts: [], notices: [], error: 'unavailable',
+  };
   // A freshly opened personalized Home needs current provider authorization,
   // not an older Atlas process-microcached response (#344). This costs one
   // provider GET per source on opening, not one GET per rendered status.
@@ -167,7 +182,7 @@ export const getFedizenHome = createServerFn({ method: 'GET' }).middleware([requ
     return {
       connected: true, accountHandle: t.account_handle, consentGeneration: t.cache_generation,
       canWrite: hasScope(t.scope, 'write'),
-      nativeReadEnabled: process.env['ATLAS_BONFIRE_NATIVE_GRAPHQL_READS'] === 'verified',
+      nativeReadEnabled: false,
       posts: [], notices: [], error: error ?? 'unavailable',
     };
   }
@@ -176,6 +191,10 @@ export const getFedizenHome = createServerFn({ method: 'GET' }).middleware([requ
     withArticleAuthors(fromStatuses(home.data as never), 2000, t.access_token),
     withActorAvatars(fromNotifications(notes.data as never)),
   ]);
+  if (!(await ownerBatch.mayPublish())) return {
+    connected: true, accountHandle: t.account_handle,
+    nativeReadEnabled: false, posts: [], notices: [], error: 'unavailable',
+  };
   return {
     connected: true,
     accountHandle: t.account_handle, consentGeneration: t.cache_generation,
@@ -203,6 +222,9 @@ export const getGroupedNotifications = createServerFn({ method: 'GET' }).middlew
     if (cursor && !PAGE_CURSOR.test(cursor)) return { groups: [], error: 'unavailable' };
     const t = await tokenFor(context.userId);
     if (!t) return { groups: [], error: 'not-connected' };
+    const { beginOwnerReadBatch } = await import('./fedizen-owner-batch-witness.server');
+    const ownerBatch = await beginOwnerReadBatch(context.userId, t);
+    if (!ownerBatch) return { groups: [], error: 'unavailable' };
     const types = (FILTER_TYPES[data.filter] ?? []).map(x => `&types%5B%5D=${x}`).join('');
     const r = await fedizenGet(t.access_token, `/api/v2/notifications?limit=40${types}${cursor ? `&max_id=${cursor}` : ''}`).catch(() => null);
     if (!r || r.status !== 200) return { groups: [], error: r ? problem(r.status) : 'unavailable' };
@@ -214,6 +236,8 @@ export const getGroupedNotifications = createServerFn({ method: 'GET' }).middlew
     // Fedizen's placeholder pictures: read each person's own from their actor, as for single notifications.
     const faces = await actorAvatars(groups.flatMap(g => g.people.flatMap(p => (!p.avatar && p.actor ? [p.actor] : []))), 1000);
     const withFaces = faces.size ? groups.map(g => ({ ...g, people: g.people.map(p => (!p.avatar && p.actor && faces.get(p.actor) ? { ...p, avatar: faces.get(p.actor) } : p)) })) : groups;
+    if (!(await ownerBatch.mayPublish()))
+      return { groups: [], error: 'unavailable' };
     return { groups: withFaces, ...(r.next ? { next: r.next } : {}) };
   });
 
@@ -319,6 +343,9 @@ export const getFedizenHomePage = createServerFn({ method: 'GET' }).middleware([
     if (!PAGE_CURSOR.test(cursor)) return { posts: [], error: 'unavailable' };
     const t = await tokenFor(context.userId);
     if (!t) return { posts: [], error: 'not-connected' };
+    const { beginOwnerReadBatch } = await import('./fedizen-owner-batch-witness.server');
+    const ownerBatch = await beginOwnerReadBatch(context.userId, t);
+    if (!ownerBatch) return { posts: [], error: 'unavailable' };
     // An older cursor is never certified by a current first-page digest.
     // Bypass the per-owner process microcache so every requested older page
     // is fetched under the current provider bearer. Still not a substitute
@@ -326,7 +353,9 @@ export const getFedizenHomePage = createServerFn({ method: 'GET' }).middleware([
     const r = await fedizenGet(t.access_token, `/api/v1/timelines/home?limit=20&max_id=${cursor}`, { freshProvider: true }).catch(() => null);
     if (!r || r.status !== 200) return { posts: [], error: r ? problem(r.status) : 'unavailable' };
     // A page the reader hasn't reached yet: link previews' creators within a short budget, so it never waits long.
-    return { posts: await withArticleAuthors(fromStatuses(r.data as never), 800, t.access_token), ...(r.next ? { next: r.next } : {}) };
+    const posts = await withArticleAuthors(fromStatuses(r.data as never), 800, t.access_token);
+    if (!(await ownerBatch.mayPublish())) return { posts: [], error: 'unavailable' };
+    return { posts, ...(r.next ? { next: r.next } : {}) };
   });
 
 /**
@@ -340,15 +369,23 @@ export const getFedizenHomeLatest = createServerFn({ method: 'GET' }).middleware
     const { tokenFor, fedizenGet } = await import('./fedizen.server');
     const t = await tokenFor(context.userId);
     if (!t) return { posts: [], error: 'not-connected' };
+    const { beginOwnerReadBatch } = await import('./fedizen-owner-batch-witness.server');
+    const ownerBatch = await beginOwnerReadBatch(context.userId, t);
+    if (!ownerBatch) return { posts: [], error: 'unavailable' };
     const [r, n] = await Promise.all([
       fedizenGet(t.access_token, '/api/v1/timelines/home?limit=20').catch(() => null),
       fedizenGet(t.access_token, '/api/v1/notifications?limit=20').catch(() => null),
     ]);
-    if (!r || r.status !== 200) return { posts: [], error: r ? problem(r.status) : 'unavailable' };
+    // A 401/403 on the parallel notifications request invalidates the
+    // entire personalized response, even if Home returned 200 (#325).
+    if (!r || r.status !== 200 || n?.status === 401 || n?.status === 403)
+      return { posts: [], error: n?.status === 401 || n?.status === 403
+        ? problem(n.status) : r ? problem(r.status) : 'unavailable' };
     const [posts, notices] = await Promise.all([
       withArticleAuthors(fromStatuses(r.data as never), 1200, t.access_token),
       n?.status === 200 ? withActorAvatars(fromNotifications(n.data as never), 800) : Promise.resolve(null),
     ]);
+    if (!(await ownerBatch.mayPublish())) return { posts: [], error: 'unavailable' };
     return { posts, ...(r.next ? { next: r.next } : {}), ...(notices ? { notices } : {}) };
   });
 
