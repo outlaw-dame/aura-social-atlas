@@ -23,6 +23,8 @@ describe('Phase 14 private owner read families', () => {
       'getGroupedNotifications', 'getForYou', 'getFollowRequests',
       'getFedizenCircles', 'getFedizenAudiences', 'getFedizenCircleMembers',
       'getFedizenBlocks', 'getMutedAccounts',
+      'getFedizenTagFeed', 'getFollowedTags', 'getLikedPosts',
+      'getWhoReacted', 'searchFedizenPosts', 'getFedizenPostSource',
     ];
     for (const name of endpoints) {
       const sourceHandler = handler(source, name);
@@ -56,6 +58,19 @@ describe('Phase 14 private owner read families', () => {
     expect((older.match(/freshProvider: true/g) ?? []).length).toBe(2);
   });
 
+  test('personalized search rejects an owner denial from any parallel query', () => {
+    const source = read('src/lib/fedizen.functions.ts');
+    const search = handler(source, 'searchFedizenPosts');
+    expect(search).toContain('runs.map(r => r?.status).find(status => status === 401 || status === 403)');
+    expect(search).toContain('if (denied) return { posts: [], error: problem(denied) }');
+    const tag = handler(source, 'getFedizenTagFeed');
+    expect(tag).toContain('data.max, true');
+    expect(tag).toContain('witnessedPrivateRead(context.userId, c.token');
+    const ownSource = handler(source, 'getFedizenPostSource');
+    expect(ownSource).toContain('connection(context.userId, true)');
+    expect(ownSource).toContain('}, error => ({ ok: false, error }))');
+  });
+
   test('a simulated unread older Activity grant refusal discards only the acting owner cache', async () => {
     const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     const keyA = ['fedizen-notification-groups', A, 'all'];
@@ -78,6 +93,7 @@ describe('Phase 14 private owner read families', () => {
       'fedizen-messages', 'fedizen-circles', 'fedizen-circle',
       'fedizen-circles-with', 'fedizen-audiences',
       'fedizen-blocks', 'fedizen-mutes', 'fedizen-followed-tags',
+      'fedizen-who-reacted', 'fedizen-liked', 'fedizen-post-source',
     ]) {
       expect(isOwnerDeviceFeedQuery([family, A, 'cursor'], A)).toBe(true);
       expect(isOwnerDeviceFeedQuery([family, B], A)).toBe(false);
@@ -99,6 +115,7 @@ describe('Phase 14 private owner read families', () => {
       ['src/components/social/useOwnPosts.ts', [
         'const epoch = deviceCacheEpoch(uid)',
         'evictRefusedOwnerRead(qc, uid, epoch,',
+        'const response = await read({ data: { expectedAtlasUserId: owner, statusId: statusId! } })',
       ]],
       ['src/components/social/useFedizenLibrary.ts', [
         'const epoch = deviceCacheEpoch(id)',
