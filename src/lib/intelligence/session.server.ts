@@ -18,6 +18,11 @@ export function capturedLiveSessionContinuation(
 ): () => Promise<boolean> {
   return async () => {
     const current = now();
+    // Supabase user-session JWTs have a session_id. Without one, the
+    // existing Auth helper intentionally skips its 15-second cache; on a
+    // long-lived stream that would hit Auth on EVERY chunk. Refuse an
+    // unidentifiable live session rather than amplify network traffic.
+    if (typeof claims.session_id !== 'string' || !claims.session_id) return false;
     if (typeof claims.exp !== 'number' || !Number.isFinite(claims.exp) ||
         claims.exp * 1000 <= current) return false;
     return confirmLiveSession(supabase, token, claims, current);
