@@ -315,7 +315,7 @@ export async function connectionFor(
   userId: string,
 ) {
   const { data, error } = await db.from('fedizen_connections')
-    .select('access_token, account_handle, scope').eq('user_id', userId).maybeSingle();
+    .select('access_token, account_handle, scope, cache_generation').eq('user_id', userId).maybeSingle();
   if (error) throw new Error('Could not read Fedizen connection.');
   return data;
 }
@@ -513,7 +513,7 @@ async function issuingApps(db: Awaited<ReturnType<typeof admin>>, clientId: stri
  * A provider revocation failure cannot restore the locally deleted grant.
  * The remaining cross-process cached-token delivery race is tracked in #325.
  */
-export async function disconnect(userId: string): Promise<{ revoked: boolean }> {
+export async function disconnect(userId: string, expectedConsentGeneration: string): Promise<{ revoked: boolean }> {
   // Fence known owner grants synchronously, BEFORE a potentially slow
   // Supabase read or Fedizen's best-effort /oauth/revoke. Never let a second
   // owner mutation run concurrently in this process.
@@ -536,6 +536,12 @@ export async function disconnect(userId: string): Promise<{ revoked: boolean }> 
         typeof generation !== 'string' || !UUID.test(generation)) {
       throw new Error('Fedizen consent generation is unavailable.');
     }
+    // Bound to the consent generation that the owner actually observed in
+    // their current Home. A delayed browser disconnect arriving AFTER a
+    // separate tab/replica completed reconnection must NOT delete that new
+    // consent merely because it reads the newer row on arrival.
+    if (!UUID.test(expectedConsentGeneration) || generation !== expectedConsentGeneration)
+      throw new Error('Fedizen connection changed during disconnect.');
     retireAccountGrant(await accountKey(conn.access_token));
     // A literal null is verified legacy issuer metadata; unknown/malformed
     // issuer metadata skips remote revoke AFTER successful local withdrawal.
