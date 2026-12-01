@@ -1,5 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
+import { authorizedOwnerReadBatch, type GrantWitness } from '../src/lib/durable-owner-grant.server';
+import { accountKey, forgetAccountReads, grantSha256 } from '../src/lib/fedizen-rate-limit';
 import {
   nativeAuthorizedOwnerBatch, type NativeOwnerBatchDependencies,
 } from '../src/lib/bonfire-native-owner-authority.server';
@@ -103,6 +105,52 @@ describe('native Bonfire owner-grant authorization, server-only', () => {
     // Fedizen had returned a harmless transient GraphQL 503.
   });
 
+
+  test('native content mutation is transient and same grant may refresh successfully', async () => {
+    const token = 'native-content-' + ALICE;
+    const key = await accountKey(token);
+    let confirms = 0;
+    const deps: NativeOwnerBatchDependencies = {
+      readGrant: async () => ({ access_token: token }),
+      authorizedBatch: (owner, bearer, run) => authorizedOwnerReadBatch(owner, bearer, run, {
+        capture: async (): Promise<GrantWitness> => ({
+          mode: 'verified', ownerId: owner, grantKey: key,
+          generation: '5b04749e-273e-43e3-bcfb-a8ab624cb5df',
+          fullGrantSha256: await grantSha256(bearer),
+        }),
+        confirm: async () => { confirms++; return true; },
+      }),
+    };
+    const stale = await nativeAuthorizedOwnerBatch(ALICE, async () => {
+      forgetAccountReads(key);
+      return { posts: [{ id: 'private-before-write' }] };
+    }, deps);
+    expect(stale).toEqual({ kind: 'unavailable' });
+    expect(confirms).toBe(1);
+    const fresh = await nativeAuthorizedOwnerBatch(ALICE,
+      async () => ({ posts: [{ id: 'fresh' }] }), deps);
+    expect(fresh).toEqual({ kind: 'ok', value: { posts: [{ id: 'fresh' }] } });
+  });
+
+  test('native content mutation plus DB withdrawal does not become a harmless outage', async () => {
+    const token = 'native-denied-' + ALICE;
+    const key = await accountKey(token);
+    const deps: NativeOwnerBatchDependencies = {
+      readGrant: async () => ({ access_token: token }),
+      authorizedBatch: (owner, bearer, run) => authorizedOwnerReadBatch(owner, bearer, run, {
+        capture: async () => ({
+          mode: 'verified', ownerId: owner, grantKey: key,
+          generation: '5b04749e-273e-43e3-bcfb-a8ab624cb5df',
+          fullGrantSha256: await grantSha256(bearer),
+        }),
+        confirm: async () => false,
+      }),
+    };
+    const result = await nativeAuthorizedOwnerBatch(ALICE, async () => {
+      forgetAccountReads(key); return { posts: [{ id: 'private' }] };
+    }, deps);
+    expect(result).toEqual({ kind: 'authorization-unverified' });
+  });
 
   test('new native post previews are synchronously scoped to exact owner and cache epoch', () => {
     const reader = readFileSync('src/components/social/useNativeNewPosts.ts', 'utf8');

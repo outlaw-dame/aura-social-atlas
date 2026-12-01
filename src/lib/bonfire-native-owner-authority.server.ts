@@ -15,7 +15,8 @@ import { authorizedOwnerReadBatch, type OwnerReadBatchResult } from './durable-o
 export type NativeAuthorizedBatch<T> =
   | { kind: 'ok'; value: T }
   | { kind: 'disconnected' }
-  | { kind: 'authorization-unverified' };
+  | { kind: 'authorization-unverified' }
+  | { kind: 'unavailable' };
 
 export type NativeOwnerBatchDependencies = {
   /** One owner-keyed read of the process-cached connection (never client input). */
@@ -50,5 +51,9 @@ export async function nativeAuthorizedOwnerBatch<T>(
   const checked = await deps.authorizedBatch(ownerId, grant.access_token, read);
   return checked.authorized
     ? { kind: 'ok', value: checked.value }
-    : { kind: 'authorization-unverified' };
+    : checked.superseded
+      // No body returned, but grant intact: do not block native Home for
+      // the unchanged OAuth generation. Allow a fresh owner-authorized read.
+      ? { kind: 'unavailable' }
+      : { kind: 'authorization-unverified' };
 }

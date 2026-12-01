@@ -91,7 +91,7 @@ describe('bounded owner-scoped private batch publication', () => {
         return { posts: [{ id: 'blocked-private' }] };
       },
       { capture: captured, confirm: async () => true });
-    expect(result).toEqual({ authorized: false });
+    expect(result).toEqual({ authorized: false, superseded: true });
   });
 
   test('a local write while the DB result is pending prevents publish', async () => {
@@ -108,7 +108,7 @@ describe('bounded owner-scoped private batch publication', () => {
     await began;
     forgetAccountReads(key);
     finish();
-    expect(await resultPromise).toEqual({ authorized: false });
+    expect(await resultPromise).toEqual({ authorized: false, superseded: true });
   });
 
   test('same-bearer disconnect+reconnect in the same process retires captured read', async () => {
@@ -120,6 +120,30 @@ describe('bounded owner-scoped private batch publication', () => {
         return { posts: [{ id: 'private' }] };
       }, { capture: captured, confirm: async () => true });
     expect(result).toEqual({ authorized: false });
+  });
+
+  test('local mutation still requires one durable SQL check, then returns only superseded', async () => {
+    const token = 'mutation-with-sql-' + A;
+    const key = await accountKey(token);
+    let checks = 0;
+    const result = await authorizedOwnerReadBatch(A, token, async () => {
+      forgetAccountReads(key);
+      return { posts: [{ id: 'stale' }] };
+    }, { capture: captured, confirm: async () => { checks++; return true; } });
+    expect(result).toEqual({ authorized: false, superseded: true });
+    expect(checks).toBe(1);
+  });
+
+  test('durable rejection dominates a concurrent content mutation', async () => {
+    const token = 'mutation-plus-withdrawal-' + A;
+    const key = await accountKey(token);
+    let checks = 0;
+    const result = await authorizedOwnerReadBatch(A, token, async () => {
+      forgetAccountReads(key);
+      return { posts: [{ id: 'secret' }] };
+    }, { capture: captured, confirm: async () => { checks++; return false; } });
+    expect(result).toEqual({ authorized: false });
+    expect(checks).toBe(1);
   });
 
   test('one owner cannot reuse another owner witness', async () => {
