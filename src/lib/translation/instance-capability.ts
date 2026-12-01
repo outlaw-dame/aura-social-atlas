@@ -17,3 +17,26 @@ export function instanceTranslationCapability(value: unknown): InstanceTranslati
   const enabled = (translation as { enabled?: unknown }).enabled;
   return enabled === true ? 'available' : enabled === false ? 'disabled' : 'unknown';
 }
+
+/** Strict and testable admission at the *authenticated server* boundary.
+ * A missing metadata endpoint (404) can coexist with a working Mastodon
+ * translate route, but redirects, malformed statuses and transient outages
+ * never authorize additional outbound requests.
+ *
+ * "allow" is *only* permission to attempt the normal per-status visibility,
+ * source-digest and revision checks, NOT proof that the API exists.
+ */
+export type InstanceTranslationAdmission =
+  | 'allow' | 'not-connected' | 'rate-limited' | 'unavailable' | 'unsupported-instance';
+
+export function instanceTranslationAdmission(reply: { status: number; data: unknown[] }): InstanceTranslationAdmission {
+  if (reply.status === 401 || reply.status === 403) return 'not-connected';
+  if (reply.status === 429) return 'rate-limited';
+  if (reply.status === 200) {
+    return instanceTranslationCapability(reply.data[0]) === 'disabled'
+      ? 'unsupported-instance' : 'allow';
+  }
+  // Unsupported discovery alone does not mean status translation is absent.
+  if (reply.status === 404) return 'allow';
+  return 'unavailable';
+}

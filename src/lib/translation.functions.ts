@@ -199,15 +199,9 @@ export const translateWithInstance = createServerFn({ method: 'POST' })
       // Unknown/unadvertised capability is allowed only on this explicit
       // authenticated POST; the private/public source proof remains mandatory.
       const capability = await fedizenGet(grant.access_token, '/api/v2/instance');
-      if (capability.status === 401 || capability.status === 403)
-        return { error: 'not-connected' };
-      if (capability.status === 429) return { error: 'rate-limited' };
-      if (capability.status >= 500) return { error: 'unavailable' };
-      if (capability.status === 200) {
-        const { instanceTranslationCapability } = await import('./translation/instance-capability');
-        if (instanceTranslationCapability(capability.data[0]) === 'disabled')
-          return { error: 'unsupported-instance' };
-      }
+      const { instanceTranslationAdmission } = await import('./translation/instance-capability');
+      const admission = instanceTranslationAdmission(capability);
+      if (admission !== 'allow') return { error: admission };
       const { fromStatuses } = await import('./fedizen-feed');
       const { proveCurrentPublicTranslation } = await import('./translation/public-proof');
       const check = async () => {
