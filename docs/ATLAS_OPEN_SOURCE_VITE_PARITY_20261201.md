@@ -2,7 +2,7 @@
 
 ## Retired SDK lockfile-prune stage (#369)
 
-The subsequent isolated PR #369 removes both unused `@lovable.dev` package declarations and the inactive OAuth bridge. A one-time GitHub Actions Bun 1.4.3 run regenerated the lockfile from public npm, successfully pruned 35 orphaned package entries and proved that all 799 retained entries had unchanged names, versions, and SHA-512 hashes. The temporary write-capable generation workflow was deleted before final review. This stage becomes the active repository state only after #369 merges and Railway successfully deploys it. Keep historical sections below for the audit trail; they do not authorize reintroducing Lovable.
+The subsequent isolated PR #369 removes both unused `@lovable.dev` package declarations and the inactive OAuth bridge. An isolated Bun 1.4.3 regeneration from public npm initially pruned 35 orphaned entries with 799 retained names/versions/SRI hashes unchanged. Full CI then exposed an undeclared Node WebSocket test fixture that depended on transitive `ws` from the old wrapper. Atlas now declares the **previously locked `ws@8.22.0`** as an exact dev dependency, with its original SHA-512 checksum. A second regeneration proved the 799 retained entries unchanged and restored only that exact `ws` package: **800 entries total, 34 fewer than the original 834**. The temporary write-capable generation workflow was deleted before final review. This stage becomes the active repository state only after #369 merges and Railway successfully deploys it. Keep historical sections below for the audit trail; they do not authorize reintroducing Lovable.
 
 
 ## Subsequent active-build cutover (separate PR #367)
