@@ -470,6 +470,35 @@ export function touchHub(userId: string, id: string, authority?: LiveOwnerAuthor
   return true;
 }
 
+/**
+ * A retained stream can outlive a local moderation/read-epoch change while
+ * its OAuth generation is unchanged. New current owner authority alone does
+ * NOT authorize replaying that old stream. Validate the hub's ORIGINAL
+ * authority before admitting a direct /api/live-stream/:hubId read.
+ *
+ * The guard is default-OFF with the existing SQL rollout flag; no extra RPC
+ * is made on the ordinary path. An awaited check cannot resurrect an old ID:
+ * touchHub tests byId and closed state again on completion.
+ */
+export async function authorizedTouchHub(
+  userId: string, id: string, current?: LiveOwnerAuthority,
+): Promise<boolean> {
+  const h = byId.get(id);
+  if (!h || h.closed || h.userId !== userId) return false;
+  if (ownerWitnessEnabled()) {
+    if (!current?.generation || !current.fingerprint ||
+        !h.authority?.generation || !h.authority.fingerprint ||
+        h.authority.generation !== current.generation ||
+        h.authority.fingerprint !== current.fingerprint)
+      return false;
+    if (!(await liveMayPublish(h.authority))) {
+      close(h); // also abort already-active readers on this replica
+      return false;
+    }
+  }
+  return touchHub(userId, id, current);
+}
+
 /** For tests. */
 export function _resetHubs() {
   for (const h of [...hubs.values()]) close(h);
