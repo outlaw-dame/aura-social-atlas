@@ -1,0 +1,160 @@
+import { afterEach, describe, expect, test } from 'bun:test';
+import {
+  _resetLiveOwnerGrantSignalForTests, dispatchRemoteGrantRetirement,
+  ensureLiveOwnerGrantSignal, onRemoteGrantRetirement, ownerSignalDeps,
+  parseRemoteGrantRetirement,
+} from '../src/lib/live-owner-grant-signal.server';
+import { closeLiveUpstreamsForGeneration, liveDeps, openUpstream } from '../src/lib/live.server';
+import {
+  _resetHubs, closeHubForGeneration, hubDeps, hubFor, touchHub,
+} from '../src/lib/live-hub.server';
+
+const A = '11111111-1111-4111-8111-111111111111';
+const B = '22222222-2222-4222-8222-222222222222';
+const OLD = '33333333-3333-4333-8333-333333333333';
+const NEW = '44444444-4444-4444-8444-444444444444';
+const BG = '55555555-5555-4555-8555-555555555555';
+const replaced = (old=OLD, id=A) => ({ eventType: 'UPDATE', old: { owner_id: id, consent_generation: old },
+  new: { owner_id: id, consent_generation: NEW } });
+const deleted = (old=OLD, id=A) => ({ eventType: 'DELETE', old: { owner_id: id, consent_generation: old } });
+const originals = {
+  enabled: ownerSignalDeps.enabled,
+  client: ownerSignalDeps.client,
+  server: liveDeps.server,
+  stream: hubDeps.stream,
+  open: hubDeps.open,
+};
+const originalWitnessFlag = process.env['ATLAS_FEDIZEN_DURABLE_GRANT_WITNESS'];
+const originalSignalFlag = process.env['ATLAS_FEDIZEN_LIVE_REVOCATION_SIGNAL'];
+
+afterEach(() => {
+  _resetHubs();
+  _resetLiveOwnerGrantSignalForTests();
+  ownerSignalDeps.enabled = originals.enabled;
+  ownerSignalDeps.client = originals.client;
+  liveDeps.server = originals.server;
+  hubDeps.stream = originals.stream;
+  hubDeps.open = originals.open;
+  if (originalWitnessFlag === undefined) delete process.env['ATLAS_FEDIZEN_DURABLE_GRANT_WITNESS'];
+  else process.env['ATLAS_FEDIZEN_DURABLE_GRANT_WITNESS'] = originalWitnessFlag;
+  if (originalSignalFlag === undefined) delete process.env['ATLAS_FEDIZEN_LIVE_REVOCATION_SIGNAL'];
+  else process.env['ATLAS_FEDIZEN_LIVE_REVOCATION_SIGNAL'] = originalSignalFlag;
+});
+const tick = () => new Promise(r => setTimeout(r, 5));
+
+describe('server-only canonical connection-change notifications', () => {
+  test('strict parser ignores unauthenticated, oversized-looking and secret-bearing shapes', () => {
+    expect(parseRemoteGrantRetirement(replaced())).toEqual({ownerId:A,previousGeneration:OLD});
+    expect(parseRemoteGrantRetirement(deleted())).toEqual({ownerId:A,previousGeneration:OLD});
+    for (const bad of [
+      undefined, null, [], {}, {eventType:'INSERT',new:{owner_id:A,consent_generation:NEW}},
+      {eventType:'UPDATE',old:{owner_id:'not-uuid',consent_generation:OLD}},
+      {eventType:'UPDATE',old:{owner_id:A,consent_generation:'old-token'}},
+      {eventType:'UPDATE',old:{owner_id:A}},
+      {eventType:'UPDATE',old:{owner_id:'00000000-0000-0000-0000-000000000000',consent_generation:OLD}},
+      {eventType:'SELECT',old:{owner_id:A,consent_generation:OLD}},
+    ]) expect(parseRemoteGrantRetirement(bad)).toBeNull();
+  });
+
+  test('one optional subscriber per replica, never per tab, and only on explicit opt-in', async () => {
+    let starts = 0, joins = 0, changes: ((p:unknown)=>void) | undefined;
+    let status: ((v:string)=>void) | undefined;
+    let removals = 0;
+    const channel = {
+      on(_type: string, opts: {table: string}, fn:(payload:unknown)=>void) {
+        expect(opts.table).toBe('atlas_live_owner_grant_signals');
+        changes=fn; return this;
+      },
+      subscribe(cb:(v:string)=>void) { joins++; status=cb; cb('SUBSCRIBED'); return this; },
+    };
+    ownerSignalDeps.client = async () => {
+      starts++;
+      return { channel: () => channel, removeChannel: async () => { removals++; } } as never;
+    };
+    ownerSignalDeps.enabled = () => false;
+    for(let i=0;i<50;i++) ensureLiveOwnerGrantSignal();
+    await tick();
+    expect(starts).toBe(0);
+    ownerSignalDeps.enabled = () => true;
+    const observed: string[] = [];
+    const off = onRemoteGrantRetirement(e => observed.push(e.ownerId));
+    try {
+      for(let i=0;i<100;i++) ensureLiveOwnerGrantSignal();
+      await tick();
+      expect(starts).toBe(1);
+      expect(joins).toBe(1);
+      changes?.(deleted());
+      expect(observed).toEqual([A]);
+      status?.('CHANNEL_ERROR'); // best effort channel, canonical SQL remains authoritative
+      await tick();
+      expect(removals).toBe(1);
+    } finally { off(); }
+  });
+
+  test('a broken observer cannot prevent other owners from receiving retirements', () => {
+    const called: string[] = [];
+    const bad=onRemoteGrantRetirement(() => { throw Error('do not expose payload'); });
+    const good=onRemoteGrantRetirement(e => called.push(e.ownerId));
+    const old=console.warn;
+    let warnings=0;
+    console.warn=()=>{warnings++;};
+    try {
+      expect(dispatchRemoteGrantRetirement(deleted())).toBe(true);
+      expect(dispatchRemoteGrantRetirement({eventType:'INSERT',new:{owner_id:A}})).toBe(false);
+      expect(called).toEqual([A]);
+      expect(warnings).toBe(1);
+    } finally { bad();good();console.warn=old; }
+  });
+
+  test('remote old-generation event stops A hub, but never B or newly reconsented A', async () => {
+    process.env['ATLAS_FEDIZEN_DURABLE_GRANT_WITNESS']='verified';
+    process.env['ATLAS_FEDIZEN_LIVE_REVOCATION_SIGNAL']='off';
+    hubDeps.stream=(() => ({create:async()=>undefined,append:async()=>undefined,close:async()=>({})})) as never;
+    hubDeps.open=(() => () => {}) as never;
+    const authority=(generation:string)=>({generation,fingerprint:'0'.repeat(64),mayPublish:async()=>true});
+    const oldA=hubFor({base:'http://streams.test/v1/stream',token:'private'},A,authority(OLD));
+    const other=hubFor({base:'http://streams.test/v1/stream',token:'private'},B,authority(BG));
+    expect(touchHub(A,oldA.id,authority(OLD))).toBe(true);
+    expect(dispatchRemoteGrantRetirement(deleted())).toBe(true);
+    expect(closeHubForGeneration(A,OLD)).toBe(false);
+    expect(touchHub(A,oldA.id,authority(OLD))).toBe(false);
+    expect(touchHub(B,other.id,authority(BG))).toBe(true);
+    const renewed=hubFor({base:'http://streams.test/v1/stream',token:'private'},A,authority(NEW));
+    dispatchRemoteGrantRetirement(replaced());
+    expect(touchHub(A,renewed.id,authority(NEW))).toBe(true);
+    expect(touchHub(B,other.id,authority(BG))).toBe(true);
+  });
+
+  test('remote old-generation event cancels only the matching in-flight direct upstream', async () => {
+    liveDeps.server=async()=>new Promise(()=>undefined) as never; // capture active sockets, no provider I/O
+    const auth=(generation:string)=>({generation,fingerprint:'0'.repeat(64),mayPublish:async()=>true});
+    let endedOld=0, endedNew=0, endedB=0;
+    const stopOld=openUpstream(A,()=>undefined,()=>endedOld++,auth(OLD));
+    const stopNew=openUpstream(A,()=>undefined,()=>endedNew++,auth(NEW));
+    const stopB=openUpstream(B,()=>undefined,()=>endedB++,auth(BG));
+    try {
+      dispatchRemoteGrantRetirement(replaced());
+      expect(endedOld).toBe(1);
+      expect(endedNew).toBe(0);
+      expect(endedB).toBe(0);
+      expect(closeLiveUpstreamsForGeneration(A,OLD)).toBe(0);
+    } finally {stopOld();stopNew();stopB();}
+  });
+
+  test('subscription cannot start without BOTH independent rollout gates', async () => {
+    let attempts=0;
+    ownerSignalDeps.client=async()=>{attempts++;throw Error('unexpected subscriber');};
+    // Use the real feature-flag policy, not a fake enabled seam.
+    ownerSignalDeps.enabled=originals.enabled;
+    delete process.env['ATLAS_FEDIZEN_DURABLE_GRANT_WITNESS'];
+    process.env['ATLAS_FEDIZEN_LIVE_REVOCATION_SIGNAL']='enabled';
+    ensureLiveOwnerGrantSignal();
+    await tick();
+    expect(attempts).toBe(0);
+    process.env['ATLAS_FEDIZEN_DURABLE_GRANT_WITNESS']='verified';
+    delete process.env['ATLAS_FEDIZEN_LIVE_REVOCATION_SIGNAL'];
+    ensureLiveOwnerGrantSignal();
+    await tick();
+    expect(attempts).toBe(0);
+  });
+});
