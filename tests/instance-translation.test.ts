@@ -2,6 +2,7 @@ import { describe, test, expect, beforeEach, afterEach, mock } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { instanceTranslationPatch } from '../src/lib/translation/instance';
 import { postTranslationCacheKey } from '../src/lib/translation/cache-key';
+import { instanceTranslationAdmission, instanceTranslationCapability } from '../src/lib/translation/instance-capability';
 import { POST_HTTP_URL_RE, trimPostUrl } from '../src/lib/post-url';
 import { engines, noEngine } from '../src/lib/translation/plan';
 import { parseTranslation } from '../src/lib/translation/prefs';
@@ -49,6 +50,52 @@ describe('translation cache/dispatch identity', () => {
     expect(source).toContain('const key = keyFor(from);');
     expect(source).toContain('if (manual && from !== lang) latest.current = key;');
     expect(source).not.toContain('JSON.stringify([identity, target, from])');
+  });
+});
+
+describe('server-authoritative instance translation capability', () => {
+  test('only a boolean advertised flag determines support', () => {
+    expect(instanceTranslationCapability({ configuration: { translation: { enabled: false } } })).toBe('disabled');
+    expect(instanceTranslationCapability({ configuration: { translation: { enabled: true } } })).toBe('available');
+    for (const metadata of [
+      null, undefined, true, [], {}, { configuration: null },
+      { configuration: [] }, { configuration: {} },
+      { configuration: { translation: null } },
+      { configuration: { translation: { enabled: 'false' } } },
+      { configuration: { translation: { enabled: 0 } } },
+      { configuration: { translation: { enabled: 'true' } } },
+    ]) expect(instanceTranslationCapability(metadata)).toBe('unknown');
+  });
+
+  test('admission decision is bounded and fails closed for bad HTTP statuses', () => {
+    const test = (status: number, data: unknown[] = []) =>
+      instanceTranslationAdmission({ status, data });
+    expect(test(200, [{ configuration: { translation: { enabled: false } } }])).toBe('unsupported-instance');
+    expect(test(200, [{ configuration: { translation: { enabled: true } } }])).toBe('allow');
+    expect(test(200, [{ configuration: { translation: {} } }])).toBe('allow');
+    expect(test(404)).toBe('allow'); // discovery route may not be exposed
+    expect(test(401)).toBe('not-connected');
+    expect(test(403)).toBe('not-connected');
+    expect(test(429)).toBe('rate-limited');
+    for (const status of [0, 201, 204, 300, 301, 302, 307, 308, 400, 405, 422, 500, 502, 503, 504])
+      expect(test(status)).toBe('unavailable');
+  });
+
+  test('server POST checks metadata before any status read or provider translation', () => {
+    const api = readFileSync('src/lib/translation.functions.ts', 'utf8');
+    const request = api.slice(api.indexOf('export const translateWithInstance'));
+    const capability = request.indexOf("const capability = await fedizenGet(grant.access_token, '/api/v2/instance');");
+    const guard = request.indexOf("if (admission !== 'allow') return { error: admission }");
+    const proof = request.indexOf('const check = async () =>');
+    const translation = request.indexOf('const translated = await fedizenTranslateStatus(');
+    expect(capability).toBeGreaterThan(0);
+    expect(guard).toBeGreaterThan(capability);
+    expect(guard).toBeLessThan(proof);
+    expect(proof).toBeLessThan(translation);
+    expect(request).toContain('instanceTranslationAdmission(capability)');
+    const discovery = api.slice(api.indexOf('export const getInstanceTranslationSupport'),
+      api.indexOf('export const translateWithInstance'));
+    expect(discovery).toContain('instanceTranslationCapability(result.data[0])');
   });
 });
 
