@@ -19,9 +19,12 @@ export const Route = createFileRoute("/api/live-stream/watch")({
         const headers = { "cache-control": "no-store" };
         const { durableConfig } = await import("@/lib/assistant/durable.server");
         if (!durableConfig()) return new Response("Not found", { status: 404, headers });
-        const { userIdFromRequest } = await import("@/lib/intelligence/session.server");
-        const userId = await userIdFromRequest(request);
-        if (!userId) return new Response("Sign in to Atlas", { status: 401, headers });
+        // The same checks as reading the hub ($hubId.ts, #371/#372): a live session, the owner's current grant, and
+        // a hub opened under that grant.
+        const { liveSessionFromRequest } = await import("@/lib/intelligence/session.server");
+        const session = await liveSessionFromRequest(request);
+        if (!session) return new Response("Sign in to Atlas", { status: 401, headers });
+        const { userId } = session;
         const text = await request.text().catch(() => "");
         if (text.length > 512) return new Response("Too large", { status: 413, headers });
         let body: { hubId?: unknown; statusId?: unknown; on?: unknown; sub?: unknown; sig?: unknown };
@@ -32,7 +35,14 @@ export const Route = createFileRoute("/api/live-stream/watch")({
           || (sig !== undefined && (typeof sig !== "string" || !SIG.test(sig)))) {
           return new Response("Bad request", { status: 400, headers });
         }
-        const { watchConversation } = await import("@/lib/live-hub.server");
+        const { watchConversation, authorizedTouchHub } = await import("@/lib/live-hub.server");
+        // Stopping a watch needs no grant (it only ends work); starting or renewing one does.
+        if (on) {
+          const { currentLiveOwnerAuthority } = await import("@/lib/live-owner-authority.server");
+          const authority = await currentLiveOwnerAuthority(userId);
+          if (!authority) return new Response("Live authorization unavailable", { status: 503, headers });
+          if (!(await authorizedTouchHub(userId, hubId, authority))) return Response.json({ watching: false, reason: "no-hub" }, { status: 404, headers });
+        }
         const r = watchConversation(userId, hubId, statusId, on, sub, sig as string | undefined);
         if (!r.ok) return Response.json({ watching: false, reason: r.reason }, { status: r.reason === "no-hub" ? 404 : 429, headers });
         return Response.json({ watching: on }, { headers });

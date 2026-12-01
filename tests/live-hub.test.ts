@@ -511,6 +511,19 @@ describe('open conversations are watched by the hub, once for all tabs', () => {
     done();
   });
 
+  test("a change found after the owner's grant went is never published: the hub closes instead", async () => {
+    let allowed = true;
+    const { id } = hubFor(cfg, 'u1', { generation: 'g1', fingerprint: 'f1', mayPublish: async () => allowed });
+    const done = readerOpened('u1', id);
+    watchConversation('u1', id, 's1', true, TAB, 'a');
+    allowed = false;
+    sig = 'b';
+    await wait(60);
+    expect(threads()).toEqual([]);
+    expect(watchConversation('u1', id, 's1', true, TAB, 'a')).toEqual({ ok: false, reason: 'no-hub' });
+    done();
+  });
+
   test("only the person's own open hub, and only so many at once", () => {
     const { id } = hubFor(cfg, 'u1');
     expect(watchConversation('u2', id, 's1', true, TAB)).toEqual({ ok: false, reason: 'no-hub' });
@@ -521,7 +534,9 @@ describe('open conversations are watched by the hub, once for all tabs', () => {
 
   test('the watch route checks the person, the hub and every field', () => {
     const src = readFileSync(new URL('../src/routes/api/live-stream/watch.ts', import.meta.url), 'utf8');
-    expect(src).toContain('userIdFromRequest(request)');
+    expect(src).toContain('liveSessionFromRequest(request)');
+    expect(src).toContain('currentLiveOwnerAuthority(userId)');
+    expect(src).toContain('authorizedTouchHub(userId, hubId, authority)');
     expect(src).toContain('watchConversation(userId, hubId, statusId, on,');
     expect(src).toContain('text.length > 512');
   });

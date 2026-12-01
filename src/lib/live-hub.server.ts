@@ -353,6 +353,9 @@ async function checkConversation(h: Hub, statusId: string) {
   try {
     const sig = await hubDeps.context(h.userId, statusId).catch(() => null);
     if (h.closed || h.watched.get(statusId) !== w) return;
+    // As every other event this hub appends: only while the owner's grant still stands (#371).
+    if (sig !== null && h.authority && !(await liveMayPublish(h.authority))) { close(h); return; }
+    if (h.closed || h.watched.get(statusId) !== w) return;
     if (sig === 'gone') { append(h, { type: 'thread', statusId, gone: true }); h.watched.delete(statusId); return; }
     if (sig !== null) {
       changed = w.sig !== null && sig !== w.sig;
