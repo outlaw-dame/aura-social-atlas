@@ -110,6 +110,32 @@ describe('Phase 14 private owner read families', () => {
     }
   });
 
+
+  test('persistent owner denial clears once, not a recursively refetching cache loop', async () => {
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const key = ['fedizen-notification-groups', A, 'all'];
+    qc.setQueryData(key, { pages: [{ groups: [{ id: 'private' }] }] });
+    const first = deviceCacheEpoch(A);
+    await evictRefusedOwnerRead(qc, A, first, {
+      groups: [], error: 'authorization-unverified',
+    });
+    const purged = deviceCacheEpoch(A);
+    expect(purged).toBe(first + 1);
+    expect(qc.getQueryData(key)).toBeUndefined();
+    await evictRefusedOwnerRead(qc, A, purged, {
+      groups: [], error: 'authorization-unverified',
+    });
+    expect(deviceCacheEpoch(A)).toBe(purged);
+    // A fresh authorized response releases the latch for the next
+    // genuinely new revocation, still under the same signed-in owner.
+    await evictRefusedOwnerRead(qc, A, purged, { groups: [] });
+    await evictRefusedOwnerRead(qc, A, purged, {
+      groups: [], error: 'expired',
+    });
+    expect(deviceCacheEpoch(A)).toBe(purged + 1);
+    qc.clear();
+  });
+
   test('ambiguous provider denial shape containing private bodies is never trusted', () => {
     for (const body of [
       { people: [{ id: 'private' }] },

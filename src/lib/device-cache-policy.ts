@@ -99,11 +99,36 @@ export const ownerFeedAuthorizationRefused = (error: unknown): boolean =>
  * a freshly reconnected owner's new session. Caller captures the epoch
  * immediately before its provider request. No per-post checks or retries.
  */
+// Once an active observer gets a denied response, resetQueries refetches it
+// once. Without this per-client/owner epoch latch the same persistent 403
+// would recursively reset/refetch every active private query, exhausting
+// Fedizen's shared 60/min budget. A subsequent successful authenticated
+// provider result releases the latch; a new device epoch (e.g. reconnect)
+// is independently eligible for another refusal purge.
+const refusedOwnerEpochs = new WeakMap<QueryClient, Map<string, number>>();
+function refusalLatches(qc: QueryClient): Map<string, number> {
+  let map = refusedOwnerEpochs.get(qc);
+  if (!map) { map = new Map(); refusedOwnerEpochs.set(qc, map); }
+  return map;
+}
+
 export async function evictRefusedOwnerRead<T extends { error?: unknown }>(
   qc: QueryClient, uid: string, readEpoch: number, result: T,
 ): Promise<T> {
-  if (uid && readEpoch === deviceCacheEpoch(uid) && ownerFeedAuthorizationRefused(result.error)) {
-    await revokeOwnerDeviceFeeds(qc, uid);
+  if (!uid || readEpoch !== deviceCacheEpoch(uid)) return result;
+  const latches = refusalLatches(qc);
+  if (!ownerFeedAuthorizationRefused(result.error)) {
+    if (!result.error) latches.delete(uid);
+    return result;
   }
+  if (latches.get(uid) === readEpoch) return result;
+  // clearDeviceFeedCache increments the epoch synchronously BEFORE any I/O.
+  // Install the latch immediately so an automatic active-query retry cannot
+  // cause another purge while the durable IndexedDB deletion is in flight.
+  const purging = revokeOwnerDeviceFeeds(qc, uid);
+  latches.delete(uid);
+  latches.set(uid, deviceCacheEpoch(uid));
+  while (latches.size > 1_000) latches.delete(latches.keys().next().value!);
+  await purging;
   return result;
 }
