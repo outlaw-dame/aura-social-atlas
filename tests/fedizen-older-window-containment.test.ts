@@ -13,7 +13,7 @@ describe('P0 #344: provider-unverified personalized feed windows cannot be repla
     }
   });
 
-  test('a new mounted reader uses a distinct older-page cache scope with immediate eviction', () => {
+  test('older-page replay requires a post-mount success even if useId repeats on remount', () => {
     const s = source('src/components/social/useOlderPages.ts');
     expect(s).toContain('const instance = useId()');
     expect(s).toContain("queryKey: [...key, 'older', start ?? null, instance]");
