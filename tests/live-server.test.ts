@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { afterEach, describe, expect, test } from 'bun:test';
 
 const { liveStream, liveDeps, openUpstream, closeLiveUpstreamsForOwner } = await import('../src/lib/live.server');
@@ -173,4 +174,54 @@ describe('Live updates stream', () => {
     await readAll(liveStream('u1', new AbortController().signal), () => false);
     expect(urls).toEqual(['https://fedizen.net/api/v1/streaming?stream=user', 'https://fedizen.net/api/v1-bonfire/streaming']);
   });
+  test('pre-handshake Node frames cannot grow an unbounded private-event queue', async () => {
+    const oldOpen = liveDeps.openWs;
+    const prevFlag = process.env['ATLAS_FEDIZEN_DURABLE_GRANT_WITNESS'];
+    process.env['ATLAS_FEDIZEN_DURABLE_GRANT_WITNESS'] = 'off';
+    let closed = 0;
+    globalThis.fetch = (async (_url: string, init?: RequestInit) => {
+      if (new Headers(init?.headers).get('upgrade')) return new Response('no', { status: 400 });
+      return new Response('', { headers: { 'content-type': 'text/event-stream' } });
+    }) as typeof fetch;
+    liveDeps.openWs = async () => () => {
+      const listeners: Record<string, ((e: { data?: unknown }) => void)[]> = {};
+      const socket = {
+        close() { closed++; },
+        addEventListener(t: string, cb: (e: { data?: unknown }) => void) {
+          (listeners[t] ??= []).push(cb);
+        },
+      };
+      setTimeout(() => {
+        for (let i = 0; i < 34; i++) {
+          for (const cb of listeners.message ?? []) cb({ data: JSON.stringify({ event: 'delete', payload: String(i) }) });
+        }
+        for (const cb of listeners.open ?? []) cb({});
+      }, 0);
+      return socket;
+    };
+    try {
+      const output = await readAll(liveStream('u1', new AbortController().signal), () => false);
+      expect(closed).toBeGreaterThan(0);
+      expect(output).toContain('"type":"ready","posts":false');
+      expect(output).not.toContain('event: delete');
+    } finally {
+      liveDeps.openWs = oldOpen;
+      if (prevFlag === undefined) delete process.env['ATLAS_FEDIZEN_DURABLE_GRANT_WITNESS'];
+      else process.env['ATLAS_FEDIZEN_DURABLE_GRANT_WITNESS'] = prevFlag;
+    }
+  });
+
+  test('an oversized unfinished provider SSE event is terminated without retaining its payload', async () => {
+    const source = readFileSync('src/lib/live.server.ts', 'utf8');
+    expect(source).toContain('MAX_SSE_PARSE_BUFFER = 1_000_000');
+    expect(source).toContain('clearTimeout(handshakeTimer)');
+    globalThis.fetch = (async (_url: string, init?: RequestInit) => {
+      if (new Headers(init?.headers).get('upgrade')) return new Response('no', { status: 400 });
+      return new Response('x'.repeat(1_000_100), { headers: { 'content-type': 'text/event-stream' } });
+    }) as typeof fetch;
+    const output = await readAll(liveStream('u1', new AbortController().signal), () => false);
+    expect(output).toContain('"type":"ready","posts":false');
+    expect(output).not.toContain('xxxxxxxxxxxxxxxxxxxxxxxxxxxx');
+  });
+
 });
