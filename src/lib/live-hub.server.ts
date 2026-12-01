@@ -426,6 +426,15 @@ export function hubFor(
 export async function readyHubFor(
   cfg: DurableConfig, userId: string, waitMs = 3_000, authority?: LiveOwnerAuthority,
 ): Promise<ReturnType<typeof hubFor> | null> {
+  // A local moderation mutation rotates the read epoch without changing
+  // OAuth consent. An existing hub pinned to that old epoch must not be
+  // resurrected merely because a NEW canonical owner witness now passes.
+  if (ownerWitnessEnabled()) {
+    const previous = hubs.get(userId);
+    if (previous && !previous.closed &&
+        (!previous.authority || !(await liveMayPublish(previous.authority))))
+      close(previous);
+  }
   const r = hubFor(cfg, userId, authority);
   const h = byId.get(r.id);
   if (!h) return null;
