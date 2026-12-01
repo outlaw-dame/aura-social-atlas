@@ -31,8 +31,9 @@ const assertEvent = (v, owner, oldGeneration) => {
   assert.equal(v.event, 'retire');
   assert.equal(v.topic, 'atlas-server-owner-grant-changes');
   assert.equal(v.private, true);
-  assert.deepEqual(Object.keys(v.payload).sort(), ['owner_id','previous_generation'],
-    'broadcast payload must never include bearer, token hash or personal data');
+  assert.deepEqual(Object.keys(v.payload).sort(), ['id','owner_id','previous_generation'],
+    'broadcast payload must only include the two application fields and generated event ID');
+  assert.match(v.payload.id,/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
   assert.equal(v.payload.owner_id, owner);
   assert.equal(v.payload.previous_generation, oldGeneration);
 };
@@ -49,11 +50,28 @@ try {
     ALTER TABLE realtime.messages ENABLE ROW LEVEL SECURITY;
     GRANT USAGE ON SCHEMA realtime TO service_role;
     GRANT SELECT, INSERT ON realtime.messages TO service_role;
+    -- Reproduce the installed Supabase function's two important traits:
+    -- it adds an event UUID and SWALLOWS insert errors with a WARNING.
     CREATE FUNCTION realtime.send(jsonb,text,text,boolean)
-    RETURNS void LANGUAGE sql SECURITY INVOKER SET search_path=''
+    RETURNS void LANGUAGE plpgsql SECURITY INVOKER SET search_path=''
     AS $atlas$
-      INSERT INTO realtime.messages(payload,event,topic,private)
-        VALUES ($1,$2,$3,$4)
+    DECLARE
+      generated_id uuid;
+      final_payload jsonb;
+    BEGIN
+      BEGIN
+        generated_id := pg_catalog.gen_random_uuid();
+        IF $1 ? 'id' THEN
+          final_payload := $1;
+        ELSE
+          final_payload := pg_catalog.jsonb_set($1,'{id}',pg_catalog.to_jsonb(generated_id));
+        END IF;
+        INSERT INTO realtime.messages(payload,event,topic,private)
+          VALUES (final_payload,$2,$3,$4);
+      EXCEPTION WHEN OTHERS THEN
+        RAISE WARNING 'WarnSendingBroadcastMessage: %', SQLERRM;
+      END;
+    END
     $atlas$;
     GRANT EXECUTE ON FUNCTION realtime.send(jsonb,text,text,boolean)
       TO service_role;
@@ -146,9 +164,28 @@ try {
   assert.equal((await connection(replica,A)).length,0);
   assert.deepEqual((await connection(replica,B))[0],initialB);
 
-  // The SQL test's local message log is only a Realtime stub and not
-  // evidence of live delivery. Actual Supabase owns retention/cleanup.
-  console.log('PASS: exact private Broadcast trigger, two SQL sessions, rollback, token-free payload, RLS, owner isolation');
+  // When Supabase's daily Realtime partition is absent or the insert fails,
+  // realtime.send logs WarnSendingBroadcastMessage and RETURNS normally.
+  // The grant change still commits; a missing hint must NEVER be treated
+  // as permission to resume an old cached bearer.
+  await writer.unsafe(
+    "ALTER TABLE realtime.messages ADD CONSTRAINT atlas_test_no_broadcast CHECK (topic <> 'atlas-server-owner-grant-changes') NOT VALID"
+  );
+  const [bBeforeFailedHint] = await connection(replica,B);
+  await writer.unsafe(
+    "UPDATE public.fedizen_connections SET access_token='synthetic-b-new' WHERE user_id=$1::uuid",
+    [B],
+  );
+  const [bAfterFailedHint] = await connection(replica,B);
+  assert.equal(bAfterFailedHint.access_token,'synthetic-b-new');
+  assert.notEqual(bAfterFailedHint.access_token,bBeforeFailedHint.access_token);
+  assert.equal((await eventRows(replica)).length,4,
+    'synthetic Realtime failure must not invent a delivered hint');
+  await writer.unsafe('ALTER TABLE realtime.messages DROP CONSTRAINT atlas_test_no_broadcast');
+
+  // The SQL test's message log is only a Realtime stub. It cannot certify
+  // actual Supabase WebSocket subscription delivery or authorization.
+  console.log('PASS: private Broadcast trigger, 2 SQL sessions, rollback, swallowed lost hint, token-free payload and owner isolation');
 } finally {
   await Promise.allSettled([writer.end({timeout:3}),replica.end({timeout:3})]);
 }
