@@ -9,7 +9,13 @@ type TestSocket = { send(frame: string): void; closed(): boolean };
 const sockets = new Map<string, TestSocket>();
 const original = { fetch: globalThis.fetch, server: liveDeps.server, openWs: liveDeps.openWs };
 const oldFlag = process.env['ATLAS_FEDIZEN_DURABLE_GRANT_WITNESS'];
-const tick = () => new Promise(r => setTimeout(r, 15));
+async function until(ready: () => boolean): Promise<void> {
+  for (let i = 0; i < 100; i++) {
+    if (ready()) return;
+    await new Promise(r => setTimeout(r, 5));
+  }
+  throw new Error('Expected live event condition was not reached');
+}
 let network = 0;
 let connected = new Map<string, { access_token: string; cache_generation: string }>();
 const verified = async (uid: string, allowed: () => boolean): Promise<LiveOwnerAuthority> => ({
@@ -65,7 +71,7 @@ describe('private provider stream canonical grant witness', () => {
     wrong.fingerprint = await grantSha256('another-token');
     let ended = 0;
     const close = openUpstream('owner-a', e => events.push(e.type), () => ended++, wrong);
-    await tick();
+    await until(() => ended === 1);
     expect(network).toBe(0);
     expect(events).toEqual(['off']);
     expect(ended).toBe(1);
@@ -82,7 +88,7 @@ describe('private provider stream canonical grant witness', () => {
     const stopA = openUpstream('owner-a', e => gotA.push(e.type), () => doneA++, a);
     const stopB = openUpstream('owner-b', e => gotB.push(e.type), () => doneB++, b);
     try {
-      await tick();
+      await until(() => network === 2 && gotA.includes('ready') && gotB.includes('ready'));
       expect(network).toBe(2);
       expect(gotA).toEqual(['ready']);
       expect(gotB).toEqual(['ready']);
@@ -90,7 +96,7 @@ describe('private provider stream canonical grant witness', () => {
       const frame = JSON.stringify({ event: 'delete', payload: 'protected-post' });
       sockets.get('token-A')!.send(frame);
       sockets.get('token-B')!.send(frame);
-      await tick();
+      await until(() => gotA.includes('off') && gotB.includes('delete'));
       expect(gotA).toEqual(['ready', 'off']);
       expect(gotB).toContain('delete');
       expect(doneA).toBe(1);
@@ -110,11 +116,11 @@ describe('private provider stream canonical grant witness', () => {
     const emitted: string[] = [];
     const stop = openUpstream('owner-a', e => emitted.push(e.type), () => {}, guard);
     try {
-      await tick();
+      await until(() => emitted.includes('ready'));
       expect(emitted).toEqual(['ready']);
       refuse = true;
       sockets.get('token-A')!.send(JSON.stringify({ event: 'delete', payload: 'private' }));
-      await tick();
+      await until(() => emitted.includes('off'));
       expect(emitted).toEqual(['ready', 'off']);
     } finally { stop(); }
   });
