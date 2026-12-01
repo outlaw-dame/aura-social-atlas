@@ -15,6 +15,8 @@
  */
 import { FEDIZEN, fromStatuses } from './fedizen-feed';
 import { onLocalOwnerConnectionChange } from './owner-connection-change.server';
+import { liveGrantMatches, liveMayPublish, type LiveOwnerAuthority } from './live-owner-authority.server';
+import { ownerWitnessEnabled } from './fedizen-owner-batch-witness.server';
 import { fromBonfireSse, fromMastoFrame, readSse, toSse, type LiveEvent } from './live-events';
 
 const MAX_MS = 25 * 60_000, HEARTBEAT_MS = 25_000;
@@ -67,7 +69,10 @@ onLocalOwnerConnectionChange(closeLiveUpstreamsForOwner);
  * once connected, `off` (and the end) when there's no connection to Fedizen or access ended. `done` is called once,
  * when the upstream ends for any reason. Returns a function that closes it.
  */
-export function openUpstream(userId: string, out: (e: Outgoing) => void, done: () => void): () => void {
+export function openUpstream(
+  userId: string, out: (e: Outgoing) => void, done: () => void,
+  authority?: LiveOwnerAuthority,
+): () => void {
   let closed = false;
   const cleanups: (() => void)[] = [];
   const finish = () => {
@@ -83,11 +88,28 @@ export function openUpstream(userId: string, out: (e: Outgoing) => void, done: (
   live.add(finish);
   activeLiveByOwner.set(userId, live);
   let check: ((raw: unknown) => unknown | null) | null = null;
-  // Events go out in the order they came in.
+  // Each upstream has bounded queued frames. In verified mode a SQL RPC is
+  // required per personal event; do not allow a hostile upstream to accumulate
+  // unbounded promises while that request is slow.
   let queue = Promise.resolve();
-  const emit = (e: LiveEvent | null) => { if (e) queue = queue.then(() => send(e)).catch(() => {}); return queue; };
+  let queued = 0;
+  const MAX_PENDING_LIVE_EVENTS = 64;
+  const emit = (e: LiveEvent | null) => {
+    if (!e || closed) return queue;
+    if (queued >= MAX_PENDING_LIVE_EVENTS) { finish(); return queue; }
+    queued++;
+    queue = queue.then(() => send(e)).catch(() => {}).finally(() => { queued--; });
+    return queue;
+  };
   const send = async (e: LiveEvent) => {
     if (closed) return;
+    // A different replica may have withdrawn this grant since the provider
+    // opened. Recheck every private event, not just the socket handshake.
+    if (ownerWitnessEnabled() && (!authority || !(await liveMayPublish(authority)))) {
+      if (!closed) { out({ type: 'off', reason: 'authorization-unverified' }); finish(); }
+      return;
+    }
+    if (closed) return; // local disconnect may happen while SQL is pending
     if (e.type === 'post') {
       const st = check?.(e.status);
       const post = st ? fromStatuses([st as never])[0] : undefined;
@@ -104,6 +126,14 @@ export function openUpstream(userId: string, out: (e: Outgoing) => void, done: (
     const t = await tokenFor(userId);
     if (closed) return;
     if (!t) { out({ type: 'off', reason: 'not-connected' }); finish(); return; }
+    // The captured token must be the EXACT bearer/generation that had the
+    // canonical SQL preflight. A late old bearer cannot borrow new consent.
+    if (ownerWitnessEnabled() &&
+        (!authority || !(await liveGrantMatches(authority, t)) || !(await liveMayPublish(authority)))) {
+      if (!closed) { out({ type: 'off', reason: 'authorization-unverified' }); finish(); }
+      return;
+    }
+    if (closed) return;
     const auth = { Authorization: `Bearer ${t.access_token}` };
 
     // Mastodon's WebSocket API, where the runtime has outgoing WebSockets (Cloudflare Workers: a fetch with Upgrade).
@@ -184,7 +214,9 @@ export function openUpstream(userId: string, out: (e: Outgoing) => void, done: (
 }
 
 
-export function liveStream(userId: string, signal: AbortSignal): ReadableStream<Uint8Array> {
+export function liveStream(
+  userId: string, signal: AbortSignal, authority?: LiveOwnerAuthority,
+): ReadableStream<Uint8Array> {
   const enc = new TextEncoder();
   let ctl!: ReadableStreamDefaultController<Uint8Array>;
   let closed = false;
@@ -204,7 +236,7 @@ export function liveStream(userId: string, signal: AbortSignal): ReadableStream<
       const stop = setTimeout(finish, MAX_MS);
       cleanups.push(() => clearInterval(beat), () => clearTimeout(stop));
       signal.addEventListener('abort', finish, { once: true });
-      const close = openUpstream(userId, e => write(toSse(e)), finish);
+      const close = openUpstream(userId, e => write(toSse(e)), finish, authority);
       cleanups.push(close);
     },
     cancel() { finish(); },
