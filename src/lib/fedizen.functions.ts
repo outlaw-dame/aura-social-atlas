@@ -92,11 +92,14 @@ export const finishFedizenConnect = createServerFn({ method: 'POST' }).middlewar
   });
 
 export const disconnectFedizen = createServerFn({ method: 'POST' }).middleware([requireSupabaseAuth])
-  .inputValidator(d => z.object({ expectedAtlasUserId: z.string().uuid() }).parse(d))
+  .inputValidator(d => z.object({
+    expectedAtlasUserId: z.string().uuid(),
+    expectedConsentGeneration: z.string().uuid(),
+  }).parse(d))
   .handler(async ({ data, context }) => {
   assertFedizenSessionIntent(data.expectedAtlasUserId, context.userId);
   const { disconnect } = await import('./fedizen.server');
-  const { revoked } = await disconnect(context.userId);
+  const { revoked } = await disconnect(context.userId, data.expectedConsentGeneration);
   // Clear the old Fedizen identity's follow exclusions and relay counts as
   // well as its Home snapshot; the Atlas user may connect another identity.
   (await import('./fedibuzz-follows.server')).forgetRelayFollows(context.userId);
@@ -124,6 +127,10 @@ export type FedizenHome = {
   canWrite?: boolean;
   /** Verified Fedizen account identifier from the user's own delegated grant. */
   accountHandle: string | null;
+  /** Opaque, non-secret version of owner consent observed for THIS Home.
+   * Only the same generation may be withdrawn by a later Disconnect click.
+   * This is NOT an authorization revision for feed content (#344). */
+  consentGeneration?: string;
   /** Server-authoritative rollout gate; prevents unnecessary native requests while disabled. */
   nativeReadEnabled?: boolean;
   posts: FedizenPost[];
@@ -150,7 +157,7 @@ export const getFedizenHome = createServerFn({ method: 'GET' }).middleware([requ
   // Fedizen didn't answer Home (it isn't a refusal of access): the Home read last time, marked with when.
   if (home.status !== 200 && error === 'unavailable') {
     const kept = keptHome(context.userId);
-    if (kept) return { connected: true, accountHandle: t.account_handle, canWrite: hasScope(t.scope, 'write'), nativeReadEnabled: process.env['ATLAS_BONFIRE_NATIVE_GRAPHQL_READS'] === 'verified', posts: kept.posts, notices: kept.notices, ...(kept.next ? { next: kept.next } : {}), savedAt: kept.at };
+    if (kept) return { connected: true, accountHandle: t.account_handle, consentGeneration: t.cache_generation, canWrite: hasScope(t.scope, 'write'), nativeReadEnabled: process.env['ATLAS_BONFIRE_NATIVE_GRAPHQL_READS'] === 'verified', posts: kept.posts, notices: kept.notices, ...(kept.next ? { next: kept.next } : {}), savedAt: kept.at };
   }
   // Posts' extras and notices' faces at the same time (each has its own time budget).
   const [posts, notices] = await Promise.all([
@@ -160,7 +167,7 @@ export const getFedizenHome = createServerFn({ method: 'GET' }).middleware([requ
   if (home.status === 200) keepHome(context.userId, { posts, notices, ...(home.next ? { next: home.next } : {}) });
   return {
     connected: true,
-    accountHandle: t.account_handle,
+    accountHandle: t.account_handle, consentGeneration: t.cache_generation,
     canWrite: hasScope(t.scope, 'write'),
     nativeReadEnabled: process.env['ATLAS_BONFIRE_NATIVE_GRAPHQL_READS'] === 'verified',
     posts,
