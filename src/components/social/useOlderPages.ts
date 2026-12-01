@@ -32,7 +32,10 @@ export function useOlderPages<P extends { id: string }, C>(key: readonly unknown
     enabled: enabled && start != null, staleTime: 0, gcTime: 0,
     refetchOnMount: 'always', refetchOnWindowFocus: false, retry: false,
   });
-  const pages = q.data?.pages;
+  // Query cache data predating THIS observer is unverified. A successful
+  // fetch after mount is required before any older page can be rendered;
+  // failed refetches do not resurrect the previous cursor's bodies.
+  const pages = q.isFetchedAfterMount && q.isSuccess ? q.data?.pages : undefined;
   const posts = useMemo(() => (pages ?? []).reduce<P[]>((all, pg) => appendOlder(all, pg.posts), first).slice(first.length), [pages, first]);
   const { hasNextPage, isFetching, fetchNextPage, refetch } = q;
   const failed = q.isError;

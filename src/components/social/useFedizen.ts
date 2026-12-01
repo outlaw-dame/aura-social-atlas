@@ -42,6 +42,13 @@ export function useFedizen() {
     refetchOnMount: 'always',
     refetchOnWindowFocus: false,
   });
+  // React Query may contain an earlier successful result from another
+  // mounted feed observer. Never render its bodies while the current owner
+  // is still awaiting the fresh provider read (#344).
+  // TanStack Query's observer tracks a fetch after this component mounted;
+  // unlike Date.now() comparisons it cannot be bypassed by clock skew or a
+  // future-dated SSR/previous-owner cache timestamp.
+  const safeHome = q.isFetchedAfterMount && q.isSuccess ? q.data : undefined;
   const nativeKey = ['bonfire-native-home', id] as const;
   const nativeQuery = useInfiniteQuery({
     queryKey: nativeKey,
@@ -69,13 +76,13 @@ export function useFedizen() {
     },
     getNextPageParam: (_last, pages, _lastParam, pageParams) =>
       nextNativeHomeCursor(pages, pageParams),
-    enabled: shouldRequestNativeBonfireHome(!!id, q.data),
+    enabled: shouldRequestNativeBonfireHome(!!id, safeHome),
     staleTime: 60_000,
     retry: false,
   });
   // Cards that weren't read in time on the first load (GraphQL-only, Share only): their details are read right after,
   // with a longer allowance, and replace them in place.
-  const merged = mergeNativeBonfirePages(q.data ?? { connected: false, accountHandle: null, posts: [], notices: [] }, nativeQuery.data?.pages);
+  const merged = mergeNativeBonfirePages(safeHome ?? { connected: false, accountHandle: null, posts: [], notices: [] }, nativeQuery.data?.pages);
   // Details already read stay applied while the next set is fetched, and aren't asked for again.
   const [readDetails, setReadDetails] = useState<Record<string, import('@/lib/fedizen-feed').FedizenPost>>({});
   const toRead = nativeCardsToRead(merged).filter(ref => !readDetails[ref]);
@@ -101,18 +108,18 @@ export function useFedizen() {
     signedIn: !!id,
     /** The Atlas account Home belongs to (positions and markers are kept under it). */
     userId: id,
-    loading: !!id && q.isLoading,
-    data: q.data,
+    loading: !!id && (q.isLoading || (!safeHome && q.isFetching)),
+    data: safeHome,
     /** When the first page was fetched (or saved on this device, when Home opened on that). */
     updatedAt: q.dataUpdatedAt,
     native: withNativeDetails(merged, readDetails),
     /** Reads native Home again from its first page (after new posts were found). */
-    refreshNative: () => (shouldRequestNativeBonfireHome(!!id, q.data) ? nativeQuery.refetch().then(() => undefined) : Promise.resolve()),
+    refreshNative: () => (shouldRequestNativeBonfireHome(!!id, safeHome) ? nativeQuery.refetch().then(() => undefined) : Promise.resolve()),
     loadingMoreNative: nativeQuery.isFetchingNextPage,
     hasMoreNative: nativeQuery.hasNextPage,
     moreNativeError: nativeQuery.isFetchNextPageError,
     loadMoreNative: () => {
-      if (id && shouldRequestNativeBonfireHome(true, q.data) && nativeQuery.hasNextPage && !nativeQuery.isFetching) {
+      if (id && shouldRequestNativeBonfireHome(true, safeHome) && nativeQuery.hasNextPage && !nativeQuery.isFetching) {
         void nativeQuery.fetchNextPage();
       }
     },
@@ -122,7 +129,7 @@ export function useFedizen() {
     actionBusy,
     embedded,
     queryError: q.isError,
-    retry: () => { void q.refetch(); if (shouldRequestNativeBonfireHome(!!id, q.data)) void nativeQuery.refetch(); },
+    retry: () => { void q.refetch(); if (shouldRequestNativeBonfireHome(!!id, safeHome)) void nativeQuery.refetch(); },
     connect: async () => {
       if (!id || pending.current) return;
       pending.current = true;

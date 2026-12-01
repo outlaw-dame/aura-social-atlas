@@ -18,6 +18,7 @@ describe('P0 #344: provider-unverified personalized feed windows cannot be repla
     expect(s).toContain('const instance = useId()');
     expect(s).toContain("queryKey: [...key, 'older', start ?? null, instance]");
     expect(s).toContain('staleTime: 0, gcTime: 0');
+    expect(s).toContain('q.isFetchedAfterMount && q.isSuccess ? q.data?.pages : undefined;');
     expect(s).toContain("refetchOnMount: 'always'");
     expect(s).toContain('retry: false');
     expect(s).not.toContain('staleTime: 5 * 60_000');
@@ -29,11 +30,14 @@ describe('P0 #344: provider-unverified personalized feed windows cannot be repla
     for (const unsafe of ['readHomeCache<', 'writeHomeCache(', 'savedHome(', 'initialData: cached.data'])
       expect(home).not.toContain(unsafe);
     expect(home).toContain("refetchOnMount: 'always'");
+    expect(home).toContain('q.isFetchedAfterMount && q.isSuccess ? q.data : undefined;');
     const feeds = source('src/components/social/useFeeds.ts');
     expect(feeds).not.toContain('readKeptFeed<');
     expect(feeds).not.toContain('writeKeptFeed(');
     expect(feeds).not.toContain('initialData: kept.data');
     expect(feeds).toContain('clearKeptFeeds(id)');
+    expect(feeds.match(/q\.isFetchedAfterMount && q\.isSuccess/g)?.length).toBe(4);
+    expect(feeds).not.toContain('dataUpdatedAt >= Date.now()');
   });
 
   test('first Home and cursor reads get fresh provider authorization, with no stale server fallback', () => {

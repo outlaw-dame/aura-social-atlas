@@ -25,7 +25,8 @@ export function useForYou(enabled: boolean) {
     enabled: !!id && enabled, staleTime: 0, gcTime: 0,
     refetchOnMount: 'always', retry: false,
   });
-  return q;
+  const safe = q.isFetchedAfterMount && q.isSuccess;
+  return { ...q, data: safe ? q.data : undefined };
 }
 
 /** The hashtags the person follows (lowercase), as a set for marking posts. Empty when signed out or not connected. */
@@ -78,12 +79,16 @@ export function useTagFeed(tag: string | null) {
   const { user } = useAtlasAuth();
   const read = useServerFn(getFedizenTagFeed);
   const id = user?.id;
-  return useQuery({
+  const q = useQuery({
     queryKey: ['fedizen-tag-feed', id, tag],
     queryFn: () => read({ data: { expectedAtlasUserId: id!, tag: tag! } }),
-    // A feed is fresh for a minute; a failure isn't, so reopening the tag (or remounting) asks Fedizen again.
-    enabled: !!id && !!tag, staleTime: q => (q.state.data?.error ? 0 : 60_000),
+    // No provider-wide authorization revision: no successful older query
+    // may be reused as evidence on a new mounted view (#344).
+    enabled: !!id && !!tag, staleTime: 0, gcTime: 0,
+    refetchOnMount: 'always', retry: false,
   });
+  const safe = q.isFetchedAfterMount && q.isSuccess;
+  return { ...q, data: safe ? q.data : undefined };
 }
 
 /** A pinned circle's feed. */
@@ -91,11 +96,14 @@ export function useCircleFeed(circleId: string | null) {
   const { user } = useAtlasAuth();
   const read = useServerFn(getCircleFeed);
   const id = user?.id;
-  return useQuery({
+  const q = useQuery({
     queryKey: ['fedizen-circle-feed', id, circleId],
     queryFn: () => { if (!id || !circleId) throw new Error('Nothing to read.'); return read({ data: { expectedAtlasUserId: id, id: circleId } }); },
-    enabled: !!id && !!circleId, staleTime: 60_000,
+    enabled: !!id && !!circleId, staleTime: 0, gcTime: 0,
+    refetchOnMount: 'always', retry: false,
   });
+  const safe = q.isFetchedAfterMount && q.isSuccess;
+  return { ...q, data: safe ? q.data : undefined };
 }
 
 export const FEED_PROBLEM = {
@@ -212,7 +220,9 @@ export function useLocalFeed() {
     enabled: !!id, staleTime: 0, gcTime: 0,
     refetchOnMount: 'always', retry: false,
   });
-  const older = useOlderPages(['fedizen-local', id], q.data?.posts ?? EMPTY, q.data?.next, (max: string) => read({ data: { expectedAtlasUserId: id!, max } }), !!id && !!q.data && !q.data.error);
-  return { q, older, connected: !!id && !!q.data && !q.data.error };
+  const safe = q.isFetchedAfterMount && q.isSuccess;
+  const data = safe ? q.data : undefined;
+  const older = useOlderPages(['fedizen-local', id], data?.posts ?? EMPTY, data?.next, (max: string) => read({ data: { expectedAtlasUserId: id!, max } }), !!id && !!data && !data.error);
+  return { q: { ...q, data }, older, connected: !!id && !!data && !data.error };
 }
 const EMPTY: FedizenPost[] = [];
