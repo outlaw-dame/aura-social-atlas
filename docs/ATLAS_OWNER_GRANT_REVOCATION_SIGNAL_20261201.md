@@ -35,13 +35,24 @@ canonical owner-row table. Inside the **same grant transaction**, it
 calls the existing Supabase `realtime.send` with `private=true`
 on exactly one fixed topic `atlas-server-owner-grant-changes`.
 
-Payload has exactly two nonsecret UUID strings: `owner_id` and
-`previous_generation`. It has no access tokens, bearer hashes,
-account handles, social posts, or session ID. INSERT does not broadcast;
+The application-defined payload has exactly two nonsecret UUID strings:
+`owner_id` and `previous_generation`. Supabase's actual
+`realtime.send` additionally injects a freshly generated message
+`id` UUID. There are **no** access tokens, bearer hashes, account
+handles, social posts, or session identifiers. INSERT does not broadcast;
 only previously issued consent is retired. Unexpected bearer replacement
-also signals the old generation. The trigger fails the canonical mutation
-if it cannot write the private message: no silent decoupling of the
-committed grant mutation and its publication hint.
+also signals the old generation.
+
+**Crucial failover behavior verified against the live Supabase function
+definition:** `realtime.send` CATCHES message insertion errors, reports
+`WarnSendingBroadcastMessage` and returns normally. This may happen if
+today's Realtime-managed daily partition has not yet been created by
+an attached WebSocket client. A grant mutation can therefore commit
+**without any Broadcast**. When the message does insert, it participates
+in the canonical grant transaction and cannot become visible before
+the transaction commits. Neither event availability nor near-instant
+delivery is guaranteed. SQL authorization witnesses must independently
+deny old bearer/generation usage.
 
 `realtime.messages` is Supabase-managed, partitioned and RLS-enabled.
 The migration installs a **RESTRICTIVE SELECT policy for anon and
@@ -54,17 +65,19 @@ by read-only inspection of the connected Atlas staging Supabase database.
 These facts **do not yet prove the actual Realtime authorization handshake
 or event delivery on two Railway replicas.**
 
-One additional transactional message is written per consent UPDATE/DELETE,
+The trigger attempts at most one message per consent UPDATE/DELETE,
 with no extra PostgreSQL queries on each private post, hub or chunk solely
-for Broadcast. Realtime handles message retention; Atlas does not create
-unbounded per-owner history or add Redis.
+for Broadcast. Actual Supabase retains successful Realtime Broadcast
+messages for about three days using managed partitions; Atlas creates
+no per-owner history and adds no Redis. The trigger writes no durable
+authorization journal and cannot attest to delivery.
 
 ## Server consumer
 
 `src/lib/live-owner-grant-signal.server.ts` opens one private Broadcast
 subscription per Nitro server process, **not per user, tab, hub or device**.
 The internal strict parser accepts only
-`{ event: "retire", payload: { owner_id: UUID, previous_generation: UUID } }`
+`{ event: "retire", payload: { owner_id: UUID, previous_generation: UUID, id: UUID } }`
 and rejects other event shapes, malformed IDs and legacy raw Postgres
 Changes events. Optional module listeners are capped at eight. An
 old-generation notification retires only that generation's local
@@ -87,14 +100,17 @@ both flags are OFF, without opening a Broadcast channel.
 ## Evidence and required acceptance
 
 The disposable PostgreSQL CI test runs the exact SQL migration against
-two independent SQL connections, with a minimal local stub of
-`realtime.send` matching its transactional SQL insert. It verifies
-the private flag/topic, exactly two nonsecret fields, canonical old
-generation, trigger invoker mode, restrictive RLS policy, service-only
-EXECUTE grant, rollback semantics, owner B isolation, same-bearer
-reconsent, bearer replacement and atomic grant DELETE. This test
-**does not** emulate Realtime WebSocket delivery or authorization; actual
-Supabase and two Railway replicas are separately required.
+two independent SQL connections, with a local `realtime.send` emulation
+that adds Supabase's generated message ID and **swallows message insertion
+failures** exactly as the installed live Supabase function does. It verifies
+private flag/topic, two application-defined UUIDs plus server-generated
+ID, canonical old generation, trigger invoker mode, restrictive RLS
+policy, service-role-only EXECUTE grant, rollback semantics, owner B
+isolation, same-bearer reconsent, bearer replacement and atomic grant
+DELETE. It also proves that a deliberately failed Realtime insert can
+coexist with a successfully committed grant change. This test **does not**
+emulate Realtime WebSocket delivery or authorization; actual Supabase
+and two Railway replicas are separately required.
 
 Before deployment/operator acceptance:
 
