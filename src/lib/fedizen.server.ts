@@ -491,17 +491,29 @@ async function issuingClientId(db: Awaited<ReturnType<typeof admin>>, userId: st
   // registry cannot keep another replica's old owner row available.
   const { data: rec, error } = await db.from('fedizen_connections')
     .select('client_id').eq('user_id', userId).maybeSingle();
-  return !error && typeof (rec as { client_id?: unknown } | null)?.client_id === 'string'
-    ? (rec as { client_id: string }).client_id : null;
+  // Only a LITERAL null is a verified legacy grant. An unavailable row,
+  // unknown field, or SQL error is not evidence that the old OAuth issuer
+  // was absent. In those cases local withdrawal still proceeds, but remote
+  // revocation must fail closed rather than try unrelated registrations.
+  if (error || !rec) throw new Error('Fedizen issuer metadata unavailable');
+  const value = (rec as { client_id?: unknown }).client_id;
+  if (value === null) return null;
+  if (typeof value === 'string' && value.length > 0) return value;
+  throw new Error('Fedizen issuer metadata invalid');
 }
 
-async function issuingApps(db: Awaited<ReturnType<typeof admin>>, clientId: string | null): Promise<OAuthApp[]> {
-  if (clientId) {
-    const { data } = await db.from('fedizen_oauth_apps').select('client_id, client_secret').eq('client_id', clientId).limit(1);
-    const own = parseApps(data);
-    if (own.length) return own;
+async function issuingApps(db: Awaited<ReturnType<typeof admin>>, clientId: string | null | undefined): Promise<OAuthApp[]> {
+  // Undefined signals UNKNOWN metadata (read failure/malformed row). Never
+  // turn uncertainty into a legacy fallback and try another OAuth client.
+  if (clientId === undefined) return [];
+  if (clientId !== null) {
+    const { data, error } = await db.from('fedizen_oauth_apps')
+      .select('client_id, client_secret').eq('client_id', clientId).limit(1);
+    // A known issuer that no longer has credentials is unrevocable from
+    // Atlas, not a license to try credentials for unrelated applications.
+    return error ? [] : parseApps(data);
   }
-  // Legacy connection without the issuing client_id: one bounded fallback
+  // Verified legacy connection with a literal null client_id: one bounded fallback
   // page. Do not scan all registered apps or make unbounded sequential revoke
   // attempts. The local grant is already gone even if none is the issuer.
   const { data, error } = await db.from('fedizen_oauth_apps')
@@ -533,7 +545,7 @@ export async function disconnect(userId: string): Promise<{ revoked: boolean }> 
     // Capture only the old row's issuing client_id while it exists. Look up
     // actual OAuth app secrets AFTER the local CAS commits: slow registry
     // scans must not extend the old grant's visibility on another replica.
-    const clientId = await issuingClientId(db, userId).catch(() => null);
+    const clientId = await issuingClientId(db, userId).catch(() => undefined);
     const { withdrawThenRevoke } = await import('./fedizen-disconnect-order');
     const revoked = await withdrawThenRevoke(async () => {
       // Atomic service-role SQL CAS: no bearer in URL parameters or logs.
