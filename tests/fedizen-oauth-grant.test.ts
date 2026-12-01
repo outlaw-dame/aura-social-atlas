@@ -73,7 +73,7 @@ describe('Fedizen per-account connection DB read failures', () => {
       select(columns: string) { selected = columns; return builder; },
       eq(key: string, value: string) { conditions.set(key, value); return builder; },
       async maybeSingle() {
-        expect(selected).toBe('access_token, account_handle, scope');
+        expect(selected).toBe('access_token, account_handle, scope, cache_generation');
         expect(conditions.get('user_id')).toBeDefined();
         return dbError ? { data: null, error: { code: 'DB_DOWN' } } :
           { data: records[conditions.get('user_id')! ] ?? null, error: null };

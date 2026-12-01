@@ -92,11 +92,14 @@ export const finishFedizenConnect = createServerFn({ method: 'POST' }).middlewar
   });
 
 export const disconnectFedizen = createServerFn({ method: 'POST' }).middleware([requireSupabaseAuth])
-  .inputValidator(d => z.object({ expectedAtlasUserId: z.string().uuid() }).parse(d))
+  .inputValidator(d => z.object({
+    expectedAtlasUserId: z.string().uuid(),
+    expectedConsentGeneration: z.string().uuid(),
+  }).parse(d))
   .handler(async ({ data, context }) => {
   assertFedizenSessionIntent(data.expectedAtlasUserId, context.userId);
   const { disconnect } = await import('./fedizen.server');
-  const { revoked } = await disconnect(context.userId);
+  const { revoked } = await disconnect(context.userId, data.expectedConsentGeneration);
   // Clear the old Fedizen identity's follow exclusions and relay counts as
   // well as its Home snapshot; the Atlas user may connect another identity.
   (await import('./fedibuzz-follows.server')).forgetRelayFollows(context.userId);
@@ -113,9 +116,18 @@ export const getFedizenMessages = createServerFn({ method: 'GET' }).middleware([
   const { tokenFor, fedizenGet } = await import('./fedizen.server');
   const t = await tokenFor(context.userId);
   if (!t) return { connected: false, conversations: [] };
-  const r = await fedizenGet(t.access_token, '/api/v1/conversations?limit=30');
-  const error = r.status === 401 ? 'expired' : r.status !== 200 ? 'unavailable' : undefined;
-  return { connected: true, conversations: fromConversations(r.data as never), error };
+  const { beginOwnerReadBatch } = await import('./fedizen-owner-batch-witness.server');
+  const ownerBatch = await beginOwnerReadBatch(context.userId, t);
+  if (!ownerBatch) return { connected: true, conversations: [], error: 'unavailable' };
+  const r = await fedizenGet(t.access_token, '/api/v1/conversations?limit=30', { freshProvider: true });
+  if (r.status !== 200) return {
+    connected: true, conversations: [], error: r.status === 401 ? 'expired' : 'unavailable',
+  };
+  // Never decode/return private conversations when another process withdrew
+  // this owner grant while the provider request was in flight.
+  if (!(await ownerBatch.mayPublish()))
+    return { connected: true, conversations: [], error: 'unavailable' };
+  return { connected: true, conversations: fromConversations(r.data as never) };
 });
 
 export type FedizenHome = {
@@ -124,6 +136,9 @@ export type FedizenHome = {
   canWrite?: boolean;
   /** Verified Fedizen account identifier from the user's own delegated grant. */
   accountHandle: string | null;
+  /** Opaque, non-secret consent generation captured for the owner's current
+   * provider grant; this is NOT a content-visibility revision (#344). */
+  consentGeneration?: string;
   /** Server-authoritative rollout gate; prevents unnecessary native requests while disabled. */
   nativeReadEnabled?: boolean;
   posts: FedizenPost[];
@@ -144,23 +159,45 @@ export const getFedizenHome = createServerFn({ method: 'GET' }).middleware([requ
   const { tokenFor, fedizenGet } = await import('./fedizen.server');
   const t = await tokenFor(context.userId);
   if (!t) return { connected: false, accountHandle: null, nativeReadEnabled: false, posts: [], notices: [] };
-  const [home, notes] = await Promise.all([fedizenGet(t.access_token, '/api/v1/timelines/home?limit=20'), fedizenGet(t.access_token, '/api/v1/notifications?limit=20')]);
+  const { beginOwnerReadBatch } = await import('./fedizen-owner-batch-witness.server');
+  const ownerBatch = await beginOwnerReadBatch(context.userId, t);
+  if (!ownerBatch) return {
+    connected: true, accountHandle: t.account_handle,
+    nativeReadEnabled: false, posts: [], notices: [], error: 'unavailable',
+  };
+  // A freshly opened personalized Home needs current provider authorization,
+  // not an older Atlas process-microcached response (#344). This costs one
+  // provider GET per source on opening, not one GET per rendered status.
+  const [home, notes] = await Promise.all([
+    fedizenGet(t.access_token, '/api/v1/timelines/home?limit=20', { freshProvider: true }),
+    fedizenGet(t.access_token, '/api/v1/notifications?limit=20', { freshProvider: true }),
+  ]);
   const error = fedizenReadError(home.status, notes.status);
-  const { keepHome, keptHome } = await import('./home-keep.server');
-  // Fedizen didn't answer Home (it isn't a refusal of access): the Home read last time, marked with when.
-  if (home.status !== 200 && error === 'unavailable') {
-    const kept = keptHome(context.userId);
-    if (kept) return { connected: true, accountHandle: t.account_handle, canWrite: hasScope(t.scope, 'write'), nativeReadEnabled: process.env['ATLAS_BONFIRE_NATIVE_GRAPHQL_READS'] === 'verified', posts: kept.posts, notices: kept.notices, ...(kept.next ? { next: kept.next } : {}), savedAt: kept.at };
+  // #344: Fedizen has not certified feed-wide content + moderation revisions.
+  // Never re-emit a 30-minute process-kept Home on failure: older cached
+  // bodies may have been deleted, re-audienced or blocked elsewhere.
+  // Any provider authorization denial (including notifications from the
+  // same grant) also withholds the entire personalized Home response.
+  if (home.status !== 200 || notes.status === 401 || notes.status === 403) {
+    return {
+      connected: true, accountHandle: t.account_handle, consentGeneration: t.cache_generation,
+      canWrite: hasScope(t.scope, 'write'),
+      nativeReadEnabled: false,
+      posts: [], notices: [], error: error ?? 'unavailable',
+    };
   }
   // Posts' extras and notices' faces at the same time (each has its own time budget).
   const [posts, notices] = await Promise.all([
     withArticleAuthors(fromStatuses(home.data as never), 2000, t.access_token),
     withActorAvatars(fromNotifications(notes.data as never)),
   ]);
-  if (home.status === 200) keepHome(context.userId, { posts, notices, ...(home.next ? { next: home.next } : {}) });
+  if (!(await ownerBatch.mayPublish())) return {
+    connected: true, accountHandle: t.account_handle,
+    nativeReadEnabled: false, posts: [], notices: [], error: 'unavailable',
+  };
   return {
     connected: true,
-    accountHandle: t.account_handle,
+    accountHandle: t.account_handle, consentGeneration: t.cache_generation,
     canWrite: hasScope(t.scope, 'write'),
     nativeReadEnabled: process.env['ATLAS_BONFIRE_NATIVE_GRAPHQL_READS'] === 'verified',
     posts,
@@ -185,8 +222,13 @@ export const getGroupedNotifications = createServerFn({ method: 'GET' }).middlew
     if (cursor && !PAGE_CURSOR.test(cursor)) return { groups: [], error: 'unavailable' };
     const t = await tokenFor(context.userId);
     if (!t) return { groups: [], error: 'not-connected' };
+    const { beginOwnerReadBatch } = await import('./fedizen-owner-batch-witness.server');
+    const ownerBatch = await beginOwnerReadBatch(context.userId, t);
+    if (!ownerBatch) return { groups: [], error: 'unavailable' };
     const types = (FILTER_TYPES[data.filter] ?? []).map(x => `&types%5B%5D=${x}`).join('');
-    const r = await fedizenGet(t.access_token, `/api/v2/notifications?limit=40${types}${cursor ? `&max_id=${cursor}` : ''}`).catch(() => null);
+    // #344: reopen notifications under CURRENT Fedizen moderation/visibility,
+    // not another request's process-microcached notification bodies.
+    const r = await fedizenGet(t.access_token, `/api/v2/notifications?limit=40${types}${cursor ? `&max_id=${cursor}` : ''}`, { freshProvider: true }).catch(() => null);
     if (!r || r.status !== 200) return { groups: [], error: r ? problem(r.status) : 'unavailable' };
     const page = r.data[0] as Parameters<typeof fromGroupedNotifications>[0];
     // Whose post a reply answers tells "replied to you" from a reply elsewhere: only looked up when a page has replies.
@@ -196,6 +238,8 @@ export const getGroupedNotifications = createServerFn({ method: 'GET' }).middlew
     // Fedizen's placeholder pictures: read each person's own from their actor, as for single notifications.
     const faces = await actorAvatars(groups.flatMap(g => g.people.flatMap(p => (!p.avatar && p.actor ? [p.actor] : []))), 1000);
     const withFaces = faces.size ? groups.map(g => ({ ...g, people: g.people.map(p => (!p.avatar && p.actor && faces.get(p.actor) ? { ...p, avatar: faces.get(p.actor) } : p)) })) : groups;
+    if (!(await ownerBatch.mayPublish()))
+      return { groups: [], error: 'unavailable' };
     return { groups: withFaces, ...(r.next ? { next: r.next } : {}) };
   });
 
@@ -301,10 +345,19 @@ export const getFedizenHomePage = createServerFn({ method: 'GET' }).middleware([
     if (!PAGE_CURSOR.test(cursor)) return { posts: [], error: 'unavailable' };
     const t = await tokenFor(context.userId);
     if (!t) return { posts: [], error: 'not-connected' };
-    const r = await fedizenGet(t.access_token, `/api/v1/timelines/home?limit=20&max_id=${cursor}`).catch(() => null);
+    const { beginOwnerReadBatch } = await import('./fedizen-owner-batch-witness.server');
+    const ownerBatch = await beginOwnerReadBatch(context.userId, t);
+    if (!ownerBatch) return { posts: [], error: 'unavailable' };
+    // An older cursor is never certified by a current first-page digest.
+    // Bypass the per-owner process microcache so every requested older page
+    // is fetched under the current provider bearer. Still not a substitute
+    // for provider-wide content revision certification (#344).
+    const r = await fedizenGet(t.access_token, `/api/v1/timelines/home?limit=20&max_id=${cursor}`, { freshProvider: true }).catch(() => null);
     if (!r || r.status !== 200) return { posts: [], error: r ? problem(r.status) : 'unavailable' };
     // A page the reader hasn't reached yet: link previews' creators within a short budget, so it never waits long.
-    return { posts: await withArticleAuthors(fromStatuses(r.data as never), 800, t.access_token), ...(r.next ? { next: r.next } : {}) };
+    const posts = await withArticleAuthors(fromStatuses(r.data as never), 800, t.access_token);
+    if (!(await ownerBatch.mayPublish())) return { posts: [], error: 'unavailable' };
+    return { posts, ...(r.next ? { next: r.next } : {}) };
   });
 
 /**
@@ -318,15 +371,26 @@ export const getFedizenHomeLatest = createServerFn({ method: 'GET' }).middleware
     const { tokenFor, fedizenGet } = await import('./fedizen.server');
     const t = await tokenFor(context.userId);
     if (!t) return { posts: [], error: 'not-connected' };
+    const { beginOwnerReadBatch } = await import('./fedizen-owner-batch-witness.server');
+    const ownerBatch = await beginOwnerReadBatch(context.userId, t);
+    if (!ownerBatch) return { posts: [], error: 'unavailable' };
+    // This background first-page poll does NOT certify all older windows,
+    // but must not reuse a previous process-owned 200 after remote delete,
+    // audience change or moderation; upstream 429 stays a refusal (#344).
     const [r, n] = await Promise.all([
-      fedizenGet(t.access_token, '/api/v1/timelines/home?limit=20').catch(() => null),
-      fedizenGet(t.access_token, '/api/v1/notifications?limit=20').catch(() => null),
+      fedizenGet(t.access_token, '/api/v1/timelines/home?limit=20', { freshProvider: true }).catch(() => null),
+      fedizenGet(t.access_token, '/api/v1/notifications?limit=20', { freshProvider: true }).catch(() => null),
     ]);
-    if (!r || r.status !== 200) return { posts: [], error: r ? problem(r.status) : 'unavailable' };
+    // A 401/403 on the parallel notifications request invalidates the
+    // entire personalized response, even if Home returned 200 (#325).
+    if (!r || r.status !== 200 || n?.status === 401 || n?.status === 403)
+      return { posts: [], error: n?.status === 401 || n?.status === 403
+        ? problem(n.status) : r ? problem(r.status) : 'unavailable' };
     const [posts, notices] = await Promise.all([
       withArticleAuthors(fromStatuses(r.data as never), 1200, t.access_token),
       n?.status === 200 ? withActorAvatars(fromNotifications(n.data as never), 800) : Promise.resolve(null),
     ]);
+    if (!(await ownerBatch.mayPublish())) return { posts: [], error: 'unavailable' };
     return { posts, ...(r.next ? { next: r.next } : {}), ...(notices ? { notices } : {}) };
   });
 
@@ -355,18 +419,20 @@ async function timelinePage(token: string, path: string, max: string | undefined
   const { fedizenGet, PAGE_CURSOR } = await import('./fedizen.server');
   const cursor = max ? encodeURIComponent(max) : undefined;
   if (cursor && !PAGE_CURSOR.test(cursor)) return { status: 400, posts: [] };
-  const r = await fedizenGet(token, `${path}${cursor ? `&max_id=${cursor}` : ''}`).catch(() => null);
+  // A personalized tag/list/local page must not inherit a process-cached
+  // earlier response across a blocked actor, changed audience or revocation.
+  const r = await fedizenGet(token, `${path}${cursor ? `&max_id=${cursor}` : ''}`, { freshProvider: true }).catch(() => null);
   if (!r || r.status !== 200) return { status: r?.status ?? 0, posts: [] };
   return { status: 200, posts: await withArticleAuthors(fromStatuses(r.data as never), cursor ? 800 : 2000, token), ...(r.next ? { next: r.next } : {}) };
 }
 
 /** The connection for a personal read or write; writes need a grant that includes `write`. */
-async function connection(userId: string, write = false): Promise<{ error: 'not-connected' | 'needs-permission' } | { token: string }> {
+async function connection(userId: string, write = false): Promise<{ error: 'not-connected' | 'needs-permission' } | { token: string; grant: { access_token: string; cache_generation?: string | null } }> {
   const { tokenFor } = await import('./fedizen.server');
   const t = await tokenFor(userId);
   if (!t) return { error: 'not-connected' as const };
   if (write && !hasScope(t.scope, 'write')) return { error: 'needs-permission' as const };
-  return { token: t.access_token };
+  return { token: t.access_token, grant: t };
 }
 
 /** Your Fedizen bookmarks, newest first. Each post keeps the audience its author gave it. */
@@ -609,22 +675,32 @@ export const getForYou = createServerFn({ method: 'GET' }).middleware([requireSu
     const [{ fedizenGet }, { joinedGroups, popularInGroups }, { rankForYou, fromGroupPost }] = await Promise.all([import('./fedizen.server'), import('./groups.server'), import('./feed-types')]);
     const missing: ('following' | 'tags' | 'groups')[] = [];
     const [home, followed, joined] = await Promise.all([
-      fedizenGet(c.token, '/api/v1/timelines/home?limit=20'),
-      fedizenGet(c.token, '/api/v1/followed_tags?limit=20'),
+      fedizenGet(c.token, '/api/v1/timelines/home?limit=20', { freshProvider: true }),
+      fedizenGet(c.token, '/api/v1/followed_tags?limit=20', { freshProvider: true }),
       joinedGroups(context.userId).catch(() => null),
     ]);
-    if (home.status === 401) return { posts: [], tags: [], groups: [], missing: [], error: 'expired' };
+    // A single provider 401/403 is an authorization veto across this
+    // personalized aggregate. Never publish the successful parallel source
+    // bodies under an owner grant whose scope is now refused (#344/#325).
+    for (const status of [home.status, followed.status]) {
+      if (status === 401 || status === 403)
+        return { posts: [], tags: [], groups: [], missing: [],
+          error: status === 401 ? 'expired' : 'needs-permission' };
+    }
     if (home.status !== 200) missing.push('following');
     const tags = followed.status === 200 ? (followed.data as { name: string }[]).map(t => t.name.replace(/^#/, '')).slice(0, 4) : [];
     if (followed.status !== 200) missing.push('tags');
     const [tagFeeds, popular] = await Promise.all([
       Promise.all(tags.map(async tag => {
         // One tag that can't be read leaves the others, and the rest of For You, untouched.
-        const r = await fedizenGet(c.token, `/api/v1/timelines/tag/${encodeURIComponent(tag)}?limit=10`).catch(() => null);
-        return { tag, ok: r?.status === 200, posts: r?.status === 200 ? fromStatuses(r.data as never) : [], next: r?.status === 200 ? r.next : undefined };
+        const r = await fedizenGet(c.token, `/api/v1/timelines/tag/${encodeURIComponent(tag)}?limit=10`, { freshProvider: true }).catch(() => null);
+        return { tag, status: r?.status ?? 0, ok: r?.status === 200, posts: r?.status === 200 ? fromStatuses(r.data as never) : [], next: r?.status === 200 ? r.next : undefined };
       })),
       joined ? popularInGroups(joined.groups.map(g => g.id)).catch(() => null) : Promise.resolve(null),
     ]);
+    const tagDenial = tagFeeds.find(t => t.status === 401 || t.status === 403)?.status;
+    if (tagDenial) return { posts: [], tags: [], groups: [], missing: [],
+      error: tagDenial === 401 ? 'expired' : 'needs-permission' };
     if (tagFeeds.some(t => !t.ok) && !missing.includes('tags')) missing.push('tags');
     if (!joined || !joined.complete || !popular || !popular.complete) missing.push('groups');
     const joinedByName = new Map((joined?.groups ?? []).map(g => [g.name.toLowerCase(), g] as const));
@@ -685,13 +761,16 @@ async function olderForYou(token: string, older: ForYouCursors): Promise<{ posts
   const homeCursor = older.home ? at(older.home) : null;
   const tagEntries = Object.entries(older.tags ?? {}).flatMap(([tag, c]) => { const e = at(c); return e ? [[tag, e] as const] : []; });
   const [home, tagFeeds] = await Promise.all([
-    homeCursor ? fedizenGet(token, `/api/v1/timelines/home?limit=20&max_id=${homeCursor}`).catch(() => null) : Promise.resolve(null),
+    homeCursor ? fedizenGet(token, `/api/v1/timelines/home?limit=20&max_id=${homeCursor}`, { freshProvider: true }).catch(() => null) : Promise.resolve(null),
     Promise.all(tagEntries.map(async ([tag, c]) => {
-      const r = await fedizenGet(token, `/api/v1/timelines/tag/${encodeURIComponent(tag)}?limit=10&max_id=${c}`).catch(() => null);
-      return { tag, ok: r?.status === 200, posts: r?.status === 200 ? fromStatuses(r.data as never) : [], next: r?.status === 200 ? r.next : undefined };
+      const r = await fedizenGet(token, `/api/v1/timelines/tag/${encodeURIComponent(tag)}?limit=10&max_id=${c}`, { freshProvider: true }).catch(() => null);
+      return { tag, status: r?.status ?? 0, ok: r?.status === 200, posts: r?.status === 200 ? fromStatuses(r.data as never) : [], next: r?.status === 200 ? r.next : undefined };
     })),
   ]);
-  if (home?.status === 401) return { posts: [], tags: [], groups: [], missing: [], error: 'expired' };
+  const providerDenial = [home?.status, ...tagFeeds.map(t => t.status)]
+    .find(status => status === 401 || status === 403);
+  if (providerDenial) return { posts: [], tags: [], groups: [], missing: [],
+    error: providerDenial === 401 ? 'expired' : 'needs-permission' };
   if (homeCursor && home?.status !== 200) missing.push('following');
   if (tagFeeds.some(t => !t.ok)) missing.push('tags');
   const posts = rankForYou({ following: home?.status === 200 ? fromStatuses(home.data as never) : [], tags: tagFeeds.map(({ tag, posts }) => ({ tag, posts })), groups: [] });
@@ -1190,38 +1269,46 @@ export const getFedizenThread = createServerFn({ method: 'GET' }).middleware([re
     const empty = { post: null, ancestors: [], descendants: [] };
     const c = await connection(context.userId);
     if ('error' in c) return { ...empty, error: c.error };
-    const [{ fedizenGet, fedizenRoomIn }, keep] = await Promise.all([import('./fedizen.server'), import('./thread-keep.server')]);
+    const { fedizenGet, fedizenRoomIn } = await import('./fedizen.server');
+    const { beginOwnerReadBatch } = await import('./fedizen-owner-batch-witness.server');
+    const ownerBatch = await beginOwnerReadBatch(context.userId, c.grant);
+    // An old bearer captured on a different worker must not start a NEW
+    // private conversation request after the canonical grant was withdrawn.
+    if (!ownerBatch) return { ...empty, error: 'unavailable' };
     // Opening a conversation is what the reader is waiting on: it may use the whole of Atlas's minute with Fedizen
     // and wait for room (fedizen-instance-budget.ts). Checking an open one for new replies is ordinary work.
     const opts = data.refresh ? {} : { foreground: true };
-    // Pinned before reading: a block or like while this is read or enriched means it is not kept (thread-keep.server.ts).
-    const pin = await keep.pinConversation(c.token);
     const [one, ctx] = await Promise.all([
-      fedizenGet(c.token, `/api/v1/statuses/${data.statusId}`, opts).catch(() => null),
-      fedizenGet(c.token, `/api/v1/statuses/${data.statusId}/context`, opts).catch(() => null),
+      fedizenGet(c.token, `/api/v1/statuses/${data.statusId}`, { ...opts, freshProvider: true }).catch(() => null),
+      fedizenGet(c.token, `/api/v1/statuses/${data.statusId}/context`, { ...opts, freshProvider: true }).catch(() => null),
     ]);
     // `slow`: Fedizen didn't answer within fedizenGet's time limit (or couldn't be reached), rather than refusing.
     const slow = (r: Awaited<ReturnType<typeof fedizenGet>> | null) => !r || r.failure === 'unreachable';
     // Refused for now (Fedizen's limit, or Atlas's share of it spent): when to try again, so the page waits for room.
     const retryInMs = [one, ctx].some(r => r?.status === 429) ? Math.min(60_000, Math.max(2_000, fedizenRoomIn('ordinary'))) : undefined;
-    const fallback = async (error: Problem | 'not-found', isSlow: boolean) => {
-      // The last copy this account read whole, when Fedizen can't answer now (never for "not found": it's gone).
-      const k = error === 'not-found' ? null : await keep.keptConversation<{ post: FedizenPost; ancestors: FedizenPost[]; descendants: FedizenPost[]; capped?: true }>(c.token, data.statusId);
-      return { ...(k ? k.value : empty), error, ...(isSlow ? { slow: true as const } : {}), ...(k ? { stale: { ageMs: k.ageMs } } : {}), ...(retryInMs ? { retryInMs } : {}) };
-    };
-    if (one?.status === 404) {
-      // Fedizen says it's gone: so is the kept copy, so a later slow or refused read can't bring it back.
-      await keep.forgetConversation(c.token, data.statusId);
-      return { ...empty, error: 'not-found' as const };
-    }
+    // #344: an older Atlas-kept thread has no Fedizen-wide revision,
+    // so an upstream outage/429 is NOT permission to republish its replies.
+    const fallback = (error: Problem | 'not-found', isSlow: boolean) => ({
+      ...empty, error,
+      ...(isSlow ? { slow: true as const } : {}),
+      ...(retryInMs ? { retryInMs } : {}),
+    });
+    if (one?.status === 404) return { ...empty, error: 'not-found' as const };
     if (!one || one.status !== 200) return fallback(!one ? 'unavailable' : problem(one.status), slow(one));
     const [post] = fromStatuses(one.data as never);
-    if (!post) { await keep.forgetConversation(c.token, data.statusId); return { ...empty, error: 'not-found' }; }
+    if (!post) return { ...empty, error: 'not-found' };
     if (ctx?.status !== 200) {
-      // The post alone still opens when its conversation can't be read; the kept replies come with it when there are.
-      const k = await keep.keptConversation<{ post: FedizenPost; ancestors: FedizenPost[]; descendants: FedizenPost[]; capped?: true }>(c.token, data.statusId);
+      // A provider refusal invalidates even a successful parallel post read.
+      if (ctx?.status === 401 || ctx?.status === 403)
+        return { ...empty, error: problem(ctx.status) };
+      // A fresh 200 status is usable, but NEVER blend it with previously
+      // retained replies whose deletion/moderation/audience cannot be proven.
       const [fresh] = await withArticleAuthorsAndFaces([post], 1500);
-      return { ...(k ? { ...k.value, post: fresh } : { ...empty, post: fresh }), error: 'unavailable' as const, ...(slow(ctx) ? { slow: true as const } : {}), ...(k ? { stale: { ageMs: k.ageMs } } : {}), ...(retryInMs ? { retryInMs } : {}) };
+      if (!(await ownerBatch.mayPublish()))
+        return { ...empty, error: 'unavailable' };
+      return { ...empty, post: fresh, error: 'unavailable' as const,
+        ...(slow(ctx) ? { slow: true as const } : {}),
+        ...(retryInMs ? { retryInMs } : {}) };
     }
     const raw = ctx.data[0] as { ancestors: never[]; descendants: never[] };
     const all = await withArticleAuthorsAndFaces([post, ...fromStatuses(raw.ancestors), ...fromStatuses(raw.descendants)], 1500);
@@ -1230,7 +1317,8 @@ export const getFedizenThread = createServerFn({ method: 'GET' }).middleware([re
     const { CONTEXT_REPLY_LIMIT } = await import('./thread-limits');
     const capped = raw.descendants.length >= CONTEXT_REPLY_LIMIT;
     const whole = { post: all[0]!, ancestors: all.slice(1, 1 + n), descendants: all.slice(1 + n), ...(capped ? { capped: true as const } : {}) };
-    keep.keepConversation(pin, data.statusId, whole);
+    if (!(await ownerBatch.mayPublish()))
+      return { ...empty, error: 'unavailable' };
     return whole;
   });
 

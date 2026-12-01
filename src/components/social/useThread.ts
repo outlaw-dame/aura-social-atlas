@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { findCachedPost } from '@/lib/post-cache';
+import { useQuery } from '@tanstack/react-query';
 import { useServerFn } from '@tanstack/react-start';
 import { getFedizenThread } from '@/lib/fedizen.functions';
 import { getOriginReplies } from '@/lib/origin-replies.functions';
@@ -37,7 +36,9 @@ const key = (p: FedizenPost) => p.statusId ?? p.id;
  * 45 s while visible, on returning to the tab and on reconnecting. Edits, deletions and new replies show in place at
  * once; `arrived` says which posts were added while open, and when (the page keeps the reader's place and marks them).
  */
-export function useThread(statusId: string | null, seed?: FedizenPost) {
+export function useThread(statusId: string | null, _seed?: FedizenPost) {
+  // #344: a feed-card seed does not certify CURRENT thread visibility.
+  // Only a provider-confirmed response from this mounted reader can display bodies.
   const { user } = useAtlasAuth();
   const read = useServerFn(getFedizenThread);
   const originFn = useServerFn(getOriginReplies);
@@ -65,7 +66,7 @@ export function useThread(statusId: string | null, seed?: FedizenPost) {
       } catch (e) { failures.current += 1; throw e; }
     },
     enabled: !!id && !!statusId,
-    staleTime: 30_000,
+    staleTime: 0, gcTime: 0, refetchOnMount: 'always', retry: false,
     refetchInterval: () => nextReadIn(failures.current, retryIn.current, watched.current),
   });
   const [sort, setSortState] = useState<ReplySort>(savedSort);
@@ -77,21 +78,29 @@ export function useThread(statusId: string | null, seed?: FedizenPost) {
   // What the reader is looking at, reconciled with each read of Fedizen.
   type View = { id: string; data: ThreadData; arrived: ReadonlyMap<string, number> };
   const [view, setView] = useState<View | null>(null);
-  useEffect(() => { failures.current = 0; opened.current = false; retryIn.current = undefined; }, [statusId]);
+  useEffect(() => { failures.current = 0; opened.current = false; retryIn.current = undefined; setView(null); }, [statusId, id]);
   useEffect(() => {
-    const live = q.data;
-    if (!statusId || !live?.post) return;
+    const live = q.isFetchedAfterMount && q.isSuccess ? q.data : undefined;
+    if (!id || !statusId || !live?.post) {
+      // A fresh 401/403/429, remote deletion, or network failure may NOT
+      // leave the last private conversation in component state.
+      setView(null);
+      return;
+    }
     const data: ThreadData = { post: live.post, ancestors: live.ancestors, descendants: live.descendants };
     setView(v => {
-      if (!v || v.id !== statusId) return { id: statusId, data, arrived: new Map() };
-      const r = reconcile(v.data, data, { deleted, complete: !live.error });
+      if (!v || v.id !== statusId || live.error)
+        // A partial fresh post is NOT permission to carry older replies into
+        // an unavailable/denied conversation. Start from the new payload.
+        return { id: statusId, data, arrived: new Map() };
+      const r = reconcile(v.data, data, { deleted, complete: true });
       if (!r.added.length) return { ...v, data: r.shown };
       const arrived = new Map(v.arrived);
       const at = Date.now();
       r.added.forEach(p => arrived.set(key(p), at));
       return { ...v, data: r.shown, arrived };
     });
-  }, [q.data, statusId]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [q.data, statusId, id, q.isFetchedAfterMount, q.isSuccess]); // eslint-disable-line react-hooks/exhaustive-deps
   // A post deleted while open becomes its placeholder at once.
   useEffect(() => {
     setView(v => {
@@ -128,7 +137,8 @@ export function useThread(statusId: string | null, seed?: FedizenPost) {
   // the lease every minute while it stays open and the hub is being read, and stop when it closes.
   const live = useLiveState();
   const hub = live.connected ? live.hub : null;
-  const whole = !!q.data?.post && !q.data.error;
+  // Only a read made on this mount counts (main #366: nothing shown or watched from another query's last payload).
+  const whole = q.isFetchedAfterMount && q.isSuccess && !!q.data?.post && !q.data.error;
   const sigRef = useRef<string | undefined>(undefined);
   sigRef.current = whole && q.data ? sigOfThread(q.data) : sigRef.current;
   // Read whole at least once (a later failed read doesn't stop the watch: the hub keeps trying too).
@@ -155,15 +165,11 @@ export function useThread(statusId: string | null, seed?: FedizenPost) {
     };
   }, [id, statusId, hub, ready]);
 
-  const current = view && view.id === statusId ? view : null;
-  // Until Fedizen answers: the post that was tapped, else the same post from anywhere Atlas already has it (a feed,
-  // Saved, Activity's post, another conversation), so it opens at once from a notification or a link too.
-  const qc = useQueryClient();
-  const cached = useMemo(() => (seed?.statusId === statusId ? seed : statusId && !current
-    ? findCachedPost(qc.getQueryCache().getAll().filter(x => x.queryKey[0] !== 'fedizen-thread' || x.queryKey[2] !== statusId).map(x => x.state.data), statusId)
-    : undefined), [seed, statusId, qc, !current]); // eslint-disable-line react-hooks/exhaustive-deps
-  // Fedizen says the post is gone: don't keep showing the copy Atlas had.
-  const focus = current?.data.post ?? (q.data?.error === 'not-found' ? undefined : cached);
+  const current = id && q.isFetchedAfterMount && q.isSuccess && q.data?.post && view?.id === statusId ? view : null;
+  // A cached feed seed (even from this user) can precede an external block,
+  // audience change or deletion. Show thread bodies ONLY after fresh provider
+  // authorization on this mount, not from another query's last payload.
+  const focus = current?.data.post;
   // Replies on the post's own server that Fedizen hasn't received (origin-replies.ts), read-only. Added when the thread
   // is built, never into what Fedizen sent, so a later read of Fedizen can't take them for deleted posts.
   const origin = originOf(current?.data.post.url ?? focus?.url);
@@ -173,10 +179,10 @@ export function useThread(statusId: string | null, seed?: FedizenPost) {
     queryFn: () => originFn({ data: { expectedAtlasUserId: id!, url: (current?.data.post.url ?? focus?.url)! } }),
     // Read once a conversation opens and every 5 minutes while it's on screen (not while the tab is hidden, not on
     // every focus): each read checks the reply authors with Fedizen, and that load counts toward its rate limit.
-    enabled: !!id && !!origin && origin.host !== 'fedizen.net' && !!current, staleTime: 5 * 60_000, retry: false, refetchOnWindowFocus: false,
+    enabled: !!id && !!origin && origin.host !== 'fedizen.net' && !!current && !q.data?.error, staleTime: 5 * 60_000, retry: false, refetchOnWindowFocus: false,
     refetchInterval: 5 * 60_000, refetchIntervalInBackground: false,
   });
-  const originExtra = useMemo(() => (origin && current && fromOrigin.data?.replies.length
+  const originExtra = useMemo(() => (origin && current && !q.data?.error && fromOrigin.data?.replies.length
     ? repliesFedizenLacks(origin, current.data.post, [current.data.post, ...current.data.ancestors, ...current.data.descendants], fromOrigin.data.replies)
     : NO_POSTS), [origin?.host, origin?.id, current?.data, fromOrigin.data]); // eslint-disable-line react-hooks/exhaustive-deps
   const thread = useMemo(() => (focus ? buildThread(focus, current?.data.ancestors ?? [], [...(current?.data.descendants ?? []), ...originExtra], { sort, isMe }) : null), [focus, current?.data, originExtra, sort, isMe]);
@@ -184,7 +190,7 @@ export function useThread(statusId: string | null, seed?: FedizenPost) {
     thread, loading: q.isLoading, refreshing: q.isFetching && !q.isLoading,
     error: q.isError ? 'unavailable' as const : q.data?.error, refetch: () => { opened.current = false; void q.refetch(); }, sort, setSort, signedIn: !!user,
     /** What's shown is the copy Atlas kept from a few minutes ago (Fedizen couldn't answer now): how old, in ms. */
-    staleMs: q.data?.stale?.ageMs,
+    staleMs: undefined,
     /** The last read failed because Fedizen didn't answer in time (or couldn't be reached), not because it refused.
      *  Only Atlas's server can tell: a request that failed on the way to Atlas itself isn't called slow. */
     slow: !q.isError && !!q.data?.slow,

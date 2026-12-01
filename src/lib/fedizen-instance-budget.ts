@@ -17,7 +17,9 @@
  * A read that can't be sent soon is refused here, without reaching Fedizen (Google SRE book, ch. 21, client-side
  * throttling), and a 429 from Fedizen stops reads for everyone until its Retry-After passes, since it is one limit.
  *
- * One process only: with more than one Atlas server, each would spend this much (see the merge-gate document).
+ * This scheduling pool is per-process. In verified distributed mode, the separate service-only PostgreSQL
+ * shared budget also claims a global slot before HTTP dispatch across every Atlas replica.
+ * Never enable >1 shared-egress replica with this local pool alone (#325).
  */
 export type BudgetClass = 'priority' | 'ordinary' | 'detail' | 'background';
 /** A provisional read budget slot: keep it only after an outbound fetch is committed. */

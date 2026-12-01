@@ -9,6 +9,17 @@ on:
       - 'scripts/test-drizzle-release-gate.mjs'
       - 'supabase/migrations/20261129233000_fedizen_grant_atomic_disconnect.sql'
       - 'scripts/test-fedizen-owner-migration.mjs'
+      - 'scripts/test-fedizen-disconnect-postgres.mjs'
+      - 'scripts/test-fedizen-disconnect-generation-postgres.mjs'
+      - 'supabase/migrations/20261201043000_fedizen_disconnect_consent_generation.sql'
+      - 'supabase/migrations/20261201120000_fedizen_owner_batch_grant_witness.sql'
+      - 'scripts/test-fedizen-owner-batch-witness-postgres.mjs'
+      - 'supabase/migrations/20261201091500_fedizen_shared_instance_budget.sql'
+      - 'scripts/test-fedizen-shared-budget-postgres.mjs'
+      - 'src/integrations/supabase/types.ts'
+      - 'src/lib/fedizen-disconnect-order.ts'
+      - 'src/lib/fedizen.server.ts'
+      - 'tests/fedizen-disconnect-order.test.ts'
       - 'scripts/disposable-postgres-url.mjs'
       - 'scripts/test-disposable-postgres-url.mjs'
       - '.github/workflows/fedizen-owner-migration-test.yml'
@@ -19,6 +30,17 @@ on:
       - 'drizzle/reviewed-not-applied/0003_fedizen_oauth_ownership.sql'
       - 'supabase/migrations/20261129233000_fedizen_grant_atomic_disconnect.sql'
       - 'scripts/test-fedizen-owner-migration.mjs'
+      - 'scripts/test-fedizen-disconnect-postgres.mjs'
+      - 'scripts/test-fedizen-disconnect-generation-postgres.mjs'
+      - 'supabase/migrations/20261201043000_fedizen_disconnect_consent_generation.sql'
+      - 'supabase/migrations/20261201120000_fedizen_owner_batch_grant_witness.sql'
+      - 'scripts/test-fedizen-owner-batch-witness-postgres.mjs'
+      - 'supabase/migrations/20261201091500_fedizen_shared_instance_budget.sql'
+      - 'scripts/test-fedizen-shared-budget-postgres.mjs'
+      - 'src/integrations/supabase/types.ts'
+      - 'src/lib/fedizen-disconnect-order.ts'
+      - 'src/lib/fedizen.server.ts'
+      - 'tests/fedizen-disconnect-order.test.ts'
       - 'scripts/disposable-postgres-url.mjs'
       - 'scripts/test-disposable-postgres-url.mjs'
       - '.github/workflows/fedizen-owner-migration-test.yml'
@@ -60,3 +82,19 @@ jobs:
         env:
           ATLAS_MIGRATION_TEST_DATABASE_URL: postgres://postgres:temporary-ci-only@localhost:5432/atlas_migration_test
         run: bun scripts/test-fedizen-owner-migration.mjs
+      - name: Prove local-first disconnect is visible from a second independent PostgreSQL connection
+        env:
+          ATLAS_MIGRATION_TEST_DATABASE_URL: postgres://postgres:temporary-ci-only@localhost:5432/atlas_migration_test
+        run: bun scripts/test-fedizen-disconnect-postgres.mjs
+      - name: Prove same-bearer reconnection is not deleted by old generation CAS
+        env:
+          ATLAS_MIGRATION_TEST_DATABASE_URL: postgres://postgres:temporary-ci-only@localhost:5432/atlas_migration_test
+        run: bun scripts/test-fedizen-disconnect-generation-postgres.mjs
+      - name: Prove global 54/min limit across two independent PostgreSQL sessions
+        env:
+          ATLAS_MIGRATION_TEST_DATABASE_URL: postgres://postgres:temporary-ci-only@localhost:5432/atlas_migration_test
+        run: bun scripts/test-fedizen-shared-budget-postgres.mjs
+      - name: Prove owner-scoped durable grant publication witness across SQL sessions
+        env:
+          ATLAS_MIGRATION_TEST_DATABASE_URL: postgres://postgres:temporary-ci-only@localhost:5432/atlas_migration_test
+        run: bun scripts/test-fedizen-owner-batch-witness-postgres.mjs

@@ -5,7 +5,7 @@ import { ArrowUpRight, KeyRound, Languages, Trash2, X } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Switch } from '@/components/ui/switch';
-import { getTranslationKeys, removeDeeplKey, saveDeeplKey, type TranslateProblem } from '@/lib/translation.functions';
+import { getInstanceTranslationSupport, getTranslationKeys, removeDeeplKey, saveDeeplKey, type TranslateProblem } from '@/lib/translation.functions';
 import { browserLanguages, languageName, readingKey, TARGET_LANGUAGES } from '@/lib/translation/languages';
 import { readOf, setTranslation, targetOf, useTranslationPrefs, type CloudEngine } from '@/lib/translation/prefs';
 import { canTranslateOnDevice } from '@/lib/translation/on-device';
@@ -26,14 +26,22 @@ export function useTranslationSettings() {
   const prefs = useTranslationPrefs();
   const { user } = useAtlasAuth();
   const qc = useQueryClient();
-  const keysFn = useServerFn(getTranslationKeys), saveFn = useServerFn(saveDeeplKey), removeFn = useServerFn(removeDeeplKey);
+  const keysFn = useServerFn(getTranslationKeys), saveFn = useServerFn(saveDeeplKey), removeFn = useServerFn(removeDeeplKey), instanceSupportFn = useServerFn(getInstanceTranslationSupport);
   const keys = useQuery({ queryKey: ['translation-keys', user?.id], queryFn: () => keysFn(), enabled: !!user, staleTime: 60_000 });
+  const instance = useQuery({
+    queryKey: ['instance-translation-support', user?.id],
+    queryFn: () => instanceSupportFn(),
+    enabled: !!user && prefs.enabled,
+    staleTime: 10 * 60_000,
+    retry: false,
+  });
   const ai = useIntelligence().data;
   const [busy, setBusy] = useState(false);
   const browser = browserLanguages();
   const read = readOf(prefs, browser);
   return {
     prefs, user, busy, keys: keys.data, keysLoading: keys.isLoading,
+    instanceStatus: instance.data?.status ?? 'unknown',
     device: canTranslateOnDevice(),
     aiReady: intelligenceReady(ai), aiName: ai?.active ? PROVIDERS[ai.active.provider].product : null,
     target: targetOf(prefs, browser), browserTarget: targetOf({ ...prefs, target: undefined }, browser), read,
@@ -62,7 +70,7 @@ export function useTranslationSettings() {
   };
 }
 
-export const SERVICE_LABEL: Record<CloudEngine, string> = { none: 'None', deepl: 'DeepL', ai: 'Your AI provider' };
+export const SERVICE_LABEL: Record<CloudEngine, string> = { none: 'None', instance: 'Your connected instance', deepl: 'DeepL', ai: 'Your AI provider' };
 export const usageText = (d: { used?: number; limit?: number }) =>
   d.limit ? `${(d.used ?? 0).toLocaleString()} of ${d.limit.toLocaleString()} characters used this period` : null;
 
@@ -111,11 +119,16 @@ export function TranslationSettings() {
 
       <div>
         <p className="text-sm font-semibold">Translation service</p>
-        <p className="mt-1 text-sm text-muted-foreground">Used when this device can’t translate. Only public and unlisted posts are ever sent; others are translated on the device or not at all.</p>
+        <p className="mt-1 text-sm text-muted-foreground">Used when this device can’t translate. Only public and unlisted posts are eligible. Your instance can forward them to a translator it configures; Atlas never shares your Fedizen login with an author’s remote server.</p>
         <div className="mt-3 space-y-2 text-sm" role="radiogroup" aria-label="Translation service">
-          {(['none', 'deepl', 'ai'] as const).map(c => {
-            const disabled = c === 'deepl' ? !deepl : c === 'ai' ? !t.aiReady : false;
+          {(['none', 'instance', 'deepl', 'ai'] as const).map(c => {
+            const disabled = c === 'instance' ? !t.user || t.instanceStatus === 'disabled' : c === 'deepl' ? !deepl : c === 'ai' ? !t.aiReady : false;
             const note = c === 'none' ? 'Translate on this device only.'
+              : c === 'instance' ? (t.instanceStatus === 'disabled'
+                ? 'Fedizen reports that the translation API is disabled.'
+                : t.instanceStatus === 'available'
+                  ? 'Fedizen advertises translation; tap Translate on a public post. No separate API key.'
+                  : 'When available: the connected instance may use its own translator. Fedizen might not expose this API yet.')
               : c === 'deepl' ? (deepl ? `Your DeepL ${deepl.plan === 'free' ? 'API Free' : 'API Pro'} key ${deepl.hint}${usageText(deepl) ? ` · ${usageText(deepl)}` : ''}` : 'Add your DeepL key below.')
               : t.aiReady ? `${t.aiName}, with your Intelligence key. Slower than DeepL; counts toward your provider’s usage.` : 'Turn on Intelligence with a key to use it.';
             return <label key={c} className="flex items-start gap-2">
@@ -126,8 +139,10 @@ export function TranslationSettings() {
         </div>
       </div>
 
-      <Toggle title="Translate automatically with the service too" id="tr-auto-cloud" checked={prefs.autoCloud} disabled={prefs.cloud === 'none' || !prefs.auto} onChange={v => setTranslation({ autoCloud: v })}
-        detail={`Otherwise automatic translation only happens on this device, and the service only translates when you tap Translate. ${prefs.cloud === 'deepl' ? 'Each post counts toward your DeepL allowance.' : prefs.cloud === 'ai' ? 'Each post counts toward your AI provider’s usage.' : ''}`.trim()} />
+      <Toggle title="Translate automatically with the service too" id="tr-auto-cloud" checked={prefs.autoCloud} disabled={prefs.cloud === 'none' || prefs.cloud === 'instance' || !prefs.auto} onChange={v => setTranslation({ autoCloud: v })}
+        detail={prefs.cloud === 'instance'
+          ? 'Instance translation is manual-only to respect Fedizen’s shared request limit. Your instance may forward public content to its translation provider.'
+          : `Otherwise automatic translation only happens on this device, and the service only translates when you tap Translate. ${prefs.cloud === 'deepl' ? 'Each post counts toward your DeepL allowance.' : prefs.cloud === 'ai' ? 'Each post counts toward your AI provider’s usage.' : ''}`.trim()} />
 
       <div className="rounded-2xl border border-border p-4">
         <div className="flex flex-wrap items-center gap-3">

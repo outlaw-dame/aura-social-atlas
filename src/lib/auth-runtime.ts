@@ -1,27 +1,28 @@
 /**
- * Explicit deployment-level auth UX capability flags.
+ * Atlas authentication is backed by its configured Supabase project.
  *
- * Existing Lovable deployments retain their current identity bridge until
- * a separately accepted migration. Independent Atlas deployments use
- * Supabase Auth directly; third-party providers remain hidden unless
- * deliberately enabled and configured for that particular Supabase project.
- *
- * Never infer a credential or provider from hostname, source branch or .env.
+ * Railway/independent deployments are the only supported app runtime.
+ * A missing build-time flag MUST NOT silently select a retired Lovable
+ * identity bridge. Unknown/old settings disable third-party options,
+ * while email/password + Bonfire OIDC keep using the configured Supabase.
  */
-export type AtlasAuthRuntime = 'lovable' | 'supabase';
-export type AuthUiCapabilities = { runtime: AtlasAuthRuntime; google: boolean; lovable: boolean };
+export type AtlasAuthRuntime = 'supabase';
+export type AuthUiCapabilities = {
+  runtime: AtlasAuthRuntime;
+  google: boolean;
+  lovable: false;
+};
 
 export function authUiCapabilities(
   runtime: string | undefined,
   googleEnabled: string | undefined,
 ): AuthUiCapabilities {
-  // Preserve the existing provider and sessions on legacy deployments.
-  // An invalid setting fails closed for third-party sign-in.
-  if (runtime === undefined || runtime === 'lovable') {
-    return { runtime: 'lovable', google: true, lovable: true };
-  }
-  if (runtime === 'supabase') {
-    return { runtime: 'supabase', google: googleEnabled === 'enabled', lovable: false };
-  }
-  return { runtime: 'supabase', google: false, lovable: false };
+  // No implicit Google grant: only a deliberate provider enablement on the
+  // currently configured Supabase project can display it.
+  const supported = runtime === undefined || runtime === 'supabase';
+  return {
+    runtime: 'supabase',
+    google: supported && googleEnabled === 'enabled',
+    lovable: false,
+  };
 }

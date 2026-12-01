@@ -302,6 +302,7 @@ export type Database = {
         Row: {
           access_token: string
           account_handle: string | null
+          cache_generation: string
           client_id: string | null
           created_at: string
           scope: string
@@ -310,6 +311,7 @@ export type Database = {
         Insert: {
           access_token: string
           account_handle?: string | null
+          cache_generation?: string
           client_id?: string | null
           created_at?: string
           scope: string
@@ -318,6 +320,7 @@ export type Database = {
         Update: {
           access_token?: string
           account_handle?: string | null
+          cache_generation?: string
           client_id?: string | null
           created_at?: string
           scope?: string
@@ -405,8 +408,24 @@ export type Database = {
       [_ in never]: never
     }
     Functions: {
+      atlas_fedizen_grant_matches: {
+        Args: { p_user_id: string; p_grant_sha256: string; p_generation: string }
+        Returns: boolean
+      }
+      atlas_fedizen_budget_claim: {
+        Args: { p_kind: string; p_class: string; p_limit?: number }
+        Returns: { admitted: boolean; wait_ms: number }[]
+      }
+      atlas_fedizen_budget_cooldown: {
+        Args: { p_kind: string; p_wait_ms: number }
+        Returns: undefined
+      }
       atlas_disconnect_fedizen_grant: {
         Args: { p_user_id: string; p_grant_sha256: string }
+        Returns: boolean
+      }
+      atlas_disconnect_fedizen_grant_generation: {
+        Args: { p_user_id: string; p_grant_sha256: string; p_generation: string }
         Returns: boolean
       }
     }

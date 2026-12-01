@@ -39,14 +39,14 @@ export function MobileTranslationSettings() {
 
     <BlockTitle>Translation service</BlockTitle>
     <List strong inset dividers>
-      {(['none', 'deepl', 'ai'] as const).map(c => <ListItem key={c} radio radioIcon="end" name="tr-cloud" title={SERVICE_LABEL[c]} checked={prefs.cloud === c}
-        disabled={off || (c === 'deepl' ? !deepl : c === 'ai' ? !t.aiReady : false)} onChange={() => setTranslation({ cloud: c })}
-        footer={c === 'none' ? 'On this device only.' : c === 'deepl' ? (deepl ? [`Key ${deepl.hint} · ${deepl.plan === 'free' ? 'API Free' : 'API Pro'}`, usageText(deepl)].filter(Boolean).join(' · ') : 'Add your DeepL key below.') : t.aiReady ? `${t.aiName}, with your Intelligence key.` : 'Turn on Intelligence with a key to use it.'} />)}
-      <ListItem title="Translate automatically with the service too" footer="Otherwise the service only translates when you tap Translate." disabled={off || prefs.cloud === 'none' || !prefs.auto}>
-        <Toggle slot="after" checked={prefs.autoCloud} disabled={off || prefs.cloud === 'none' || !prefs.auto} onToggleChange={() => setTranslation({ autoCloud: !prefs.autoCloud })} />
+      {(['none', 'instance', 'deepl', 'ai'] as const).map(c => <ListItem key={c} radio radioIcon="end" name="tr-cloud" title={SERVICE_LABEL[c]} checked={prefs.cloud === c}
+        disabled={off || (c === 'instance' ? !t.user || t.instanceStatus === 'disabled' : c === 'deepl' ? !deepl : c === 'ai' ? !t.aiReady : false)} onChange={() => setTranslation({ cloud: c })}
+        footer={c === 'none' ? 'On this device only.' : c === 'instance' ? (t.instanceStatus === 'disabled' ? 'Fedizen translation API is disabled.' : t.instanceStatus === 'available' ? 'Fedizen advertises post translation. Tap Translate to use it.' : 'Available only if Fedizen exposes an API. No API key needed.') : c === 'deepl' ? (deepl ? [`Key ${deepl.hint} · ${deepl.plan === 'free' ? 'API Free' : 'API Pro'}`, usageText(deepl)].filter(Boolean).join(' · ') : 'Add your DeepL key below.') : t.aiReady ? `${t.aiName}, with your Intelligence key.` : 'Turn on Intelligence with a key to use it.'} />)}
+      <ListItem title="Translate automatically with the service too" footer={prefs.cloud === "instance" ? "Instance translation is manual-only to protect Fedizen’s shared API quota." : "Otherwise the service only translates when you tap Translate."} disabled={off || prefs.cloud === 'none' || prefs.cloud === 'instance' || !prefs.auto}>
+        <Toggle slot="after" checked={prefs.autoCloud} disabled={off || prefs.cloud === 'none' || prefs.cloud === 'instance' || !prefs.auto} onToggleChange={() => setTranslation({ autoCloud: !prefs.autoCloud })} />
       </ListItem>
     </List>
-    <BlockFooter>Used when this device can’t translate. Only public and unlisted posts are ever sent.</BlockFooter>
+    <BlockFooter>Used when this device can’t translate. Only public and unlisted posts are eligible. Your connected instance may use a third-party translator.</BlockFooter>
 
     <BlockTitle>DeepL key</BlockTitle>
     <List strong inset dividers>

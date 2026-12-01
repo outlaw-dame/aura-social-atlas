@@ -8,7 +8,7 @@ import { browserLanguages, readingKey, TARGET_LANGUAGES } from './languages';
  * button for"), and automatic translation. Atlas adds languages always translated automatically, and which cloud
  * service may be used — none until the person picks one.
  */
-export type CloudEngine = 'none' | 'deepl' | 'ai';
+export type CloudEngine = 'none' | 'instance' | 'deepl' | 'ai';
 export type TranslationPrefs = {
   /** Offer translation at all. */ enabled: boolean;
   /** The language to translate into; unset follows the browser. */ target?: string;
@@ -34,7 +34,7 @@ export function parseTranslation(raw: string | null): TranslationPrefs {
       auto: v.auto !== false,
       autoCloud: v.autoCloud === true,
       useDevice: v.useDevice !== false,
-      cloud: v.cloud === 'deepl' || v.cloud === 'ai' ? v.cloud : 'none',
+      cloud: v.cloud === 'instance' || v.cloud === 'deepl' || v.cloud === 'ai' ? v.cloud : 'none',
     };
   } catch { return DEFAULT_TRANSLATION; }
 }

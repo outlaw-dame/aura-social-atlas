@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useInfiniteQuery } from '@tanstack/react-query';
 import { appendOlder } from '@/lib/home-timeline';
 
@@ -13,18 +13,32 @@ export function checkedOlderPage<P, C>(page: Page<P, C>): Page<P, C> {
 /**
  * A feed's older pages, below its first: read from the cursor the first page ended on, one page ahead of the reader
  * (the next page is asked for as soon as the one before it arrives on screen, and again as the reader nears the end),
- * and kept in the query cache, so switching tabs or reopening the feed doesn't read them again. Pages that overlap
- * (posts arrived in between) show each post once.
+ * within one mounted view only. Remounting MUST ask the provider again:
+ * the current first-page digest cannot certify prior older windows (#344).
+ * Pages that overlap (posts arrived in between) show each post once.
  */
 export function useOlderPages<P extends { id: string }, C>(key: readonly unknown[], first: P[], start: C | undefined, read: (cursor: C) => Promise<Page<P, C>>, enabled: boolean) {
+  // A new mounted feed must NEVER hydrate older bodies read on an earlier
+  // visit: no complete owner-scoped provider revision certifies their
+  // visibility after external deletes, audience changes or moderation edits.
+  // useId distinguishes concurrent tree positions and is hydration-safe,
+  // but the SAME tree path may reproduce its ID on a later remount. The
+  // security gate is an observed successful POST-MOUNT provider fetch, NOT
+  // ID novelty. gcTime=0 minimizes idle retention but cannot synchronously
+  // certify a just-remounted reader's previous body.
+  const instance = useId();
   const q = useInfiniteQuery({
-    queryKey: [...key, 'older', start ?? null],
+    queryKey: [...key, 'older', start ?? null, instance],
     queryFn: async ({ pageParam }) => checkedOlderPage(await read(pageParam as C)),
     initialPageParam: start as C,
     getNextPageParam: (last: Page<P, C>) => last.next,
-    enabled: enabled && start != null, staleTime: 5 * 60_000, retry: false,
+    enabled: enabled && start != null, staleTime: 0, gcTime: 0,
+    refetchOnMount: 'always', refetchOnWindowFocus: false, retry: false,
   });
-  const pages = q.data?.pages;
+  // Query cache data predating THIS observer is unverified. A successful
+  // fetch after mount is required before any older page can be rendered;
+  // failed refetches do not resurrect the previous cursor's bodies.
+  const pages = q.isFetchedAfterMount && q.isSuccess ? q.data?.pages : undefined;
   const posts = useMemo(() => (pages ?? []).reduce<P[]>((all, pg) => appendOlder(all, pg.posts), first).slice(first.length), [pages, first]);
   const { hasNextPage, isFetching, fetchNextPage, refetch } = q;
   const failed = q.isError;

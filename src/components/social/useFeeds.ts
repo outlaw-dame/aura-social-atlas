@@ -1,5 +1,5 @@
-import { readKeptFeed, writeKeptFeed, type KeptFeed } from '@/lib/kept-feeds';
-import { useEffect, useMemo, useSyncExternalStore } from 'react';
+import { clearKeptFeeds } from '@/lib/kept-feeds';
+import { useEffect, useSyncExternalStore } from 'react';
 import { useQueries, useQuery, type InfiniteData } from '@tanstack/react-query';
 import { useServerFn } from '@tanstack/react-start';
 import { getCircleFeed, getFedizenHome, getFedizenLocal, getFedizenTagFeed, getFollowedTags, getForYou, type ForYouCursors } from '@/lib/fedizen.functions';
@@ -17,25 +17,16 @@ export function useForYou(enabled: boolean) {
   const { user } = useAtlasAuth();
   const read = useServerFn(getForYou);
   const id = user?.id;
-  // Opens on this device's copy (kept-feeds.ts), read again from Fedizen at once.
-  const kept = useMemo(() => (id && typeof window !== 'undefined' ? readKeptFeed<Awaited<ReturnType<typeof read>>>(id, 'foryou') : null), [id]);
+  useEffect(() => { if (id) clearKeptFeeds(id); }, [id]);
+  // #344: For You has no provider-wide content revision. No disk rehydration.
   const q = useQuery({
     queryKey: ['fedizen-foryou', id],
     queryFn: () => { if (!id) throw new Error('Atlas user is not signed in.'); return read({ data: { expectedAtlasUserId: id } }); },
-    enabled: !!id && enabled, staleTime: 60_000,
-    ...(kept ? { initialData: kept.data, initialDataUpdatedAt: kept.savedAt } : {}),
+    enabled: !!id && enabled, staleTime: 0, gcTime: 0,
+    refetchOnMount: 'always', retry: false,
   });
-  useKeep(id, 'foryou', q.data);
-  return q;
-}
-
-/** Keeps a feed's first page on this device once it came back whole (not a copy read back, not an error). */
-function useKeep(id: string | undefined, feed: KeptFeed, data: { error?: unknown; kept?: true; posts?: unknown[] } | undefined) {
-  useEffect(() => {
-    if (!id || !data || data.error || data.kept || !data.posts?.length) return;
-    const t = setTimeout(() => writeKeptFeed(id, feed, data), 800);
-    return () => clearTimeout(t);
-  }, [id, feed, data]);
+  const safe = q.isFetchedAfterMount && q.isSuccess;
+  return { ...q, data: safe ? q.data : undefined };
 }
 
 /** The hashtags the person follows (lowercase), as a set for marking posts. Empty when signed out or not connected. */
@@ -88,12 +79,16 @@ export function useTagFeed(tag: string | null) {
   const { user } = useAtlasAuth();
   const read = useServerFn(getFedizenTagFeed);
   const id = user?.id;
-  return useQuery({
+  const q = useQuery({
     queryKey: ['fedizen-tag-feed', id, tag],
     queryFn: () => read({ data: { expectedAtlasUserId: id!, tag: tag! } }),
-    // A feed is fresh for a minute; a failure isn't, so reopening the tag (or remounting) asks Fedizen again.
-    enabled: !!id && !!tag, staleTime: q => (q.state.data?.error ? 0 : 60_000),
+    // No provider-wide authorization revision: no successful older query
+    // may be reused as evidence on a new mounted view (#344).
+    enabled: !!id && !!tag, staleTime: 0, gcTime: 0,
+    refetchOnMount: 'always', retry: false,
   });
+  const safe = q.isFetchedAfterMount && q.isSuccess;
+  return { ...q, data: safe ? q.data : undefined };
 }
 
 /** A pinned circle's feed. */
@@ -101,11 +96,14 @@ export function useCircleFeed(circleId: string | null) {
   const { user } = useAtlasAuth();
   const read = useServerFn(getCircleFeed);
   const id = user?.id;
-  return useQuery({
+  const q = useQuery({
     queryKey: ['fedizen-circle-feed', id, circleId],
     queryFn: () => { if (!id || !circleId) throw new Error('Nothing to read.'); return read({ data: { expectedAtlasUserId: id, id: circleId } }); },
-    enabled: !!id && !!circleId, staleTime: 60_000,
+    enabled: !!id && !!circleId, staleTime: 0, gcTime: 0,
+    refetchOnMount: 'always', retry: false,
   });
+  const safe = q.isFetchedAfterMount && q.isSuccess;
+  return { ...q, data: safe ? q.data : undefined };
 }
 
 export const FEED_PROBLEM = {
@@ -188,7 +186,7 @@ export function useForYouOlder(d: { posts: FedizenPost[]; next?: ForYouCursors; 
   const { user } = useAtlasAuth();
   const read = useServerFn(getForYou);
   const id = user?.id;
-  return useOlderPages(['fedizen-foryou', id], d?.posts ?? EMPTY, d?.next, (older: ForYouCursors) => read({ data: { expectedAtlasUserId: id!, older } }), !!id && !!d && !d.error && !(d as { kept?: true }).kept);
+  return useOlderPages(['fedizen-foryou', id], d?.posts ?? EMPTY, d?.next, (older: ForYouCursors) => read({ data: { expectedAtlasUserId: id!, older } }), !!id && !!d && !d.error);
 }
 
 /** A hashtag's feed further down. */
@@ -215,15 +213,16 @@ export function useLocalFeed() {
   const { user } = useAtlasAuth();
   const read = useServerFn(getFedizenLocal);
   const id = user?.id;
-  const kept = useMemo(() => (id && typeof window !== 'undefined' ? readKeptFeed<Awaited<ReturnType<typeof read>>>(id, 'local') : null), [id]);
+  useEffect(() => { if (id) clearKeptFeeds(id); }, [id]);
   const q = useQuery({
     queryKey: ['fedizen-local', id],
     queryFn: () => read({ data: { expectedAtlasUserId: id! } }),
-    enabled: !!id, staleTime: q => (q.state.data?.error ? 0 : 60_000),
-    ...(kept ? { initialData: kept.data, initialDataUpdatedAt: kept.savedAt } : {}),
+    enabled: !!id, staleTime: 0, gcTime: 0,
+    refetchOnMount: 'always', retry: false,
   });
-  useKeep(id, 'local', q.data);
-  const older = useOlderPages(['fedizen-local', id], q.data?.posts ?? EMPTY, q.data?.next, (max: string) => read({ data: { expectedAtlasUserId: id!, max } }), !!id && !!q.data && !q.data.error && !(q.data as { kept?: true }).kept);
-  return { q, older, connected: !!id && !!q.data && !q.data.error };
+  const safe = q.isFetchedAfterMount && q.isSuccess;
+  const data = safe ? q.data : undefined;
+  const older = useOlderPages(['fedizen-local', id], data?.posts ?? EMPTY, data?.next, (max: string) => read({ data: { expectedAtlasUserId: id!, max } }), !!id && !!data && !data.error);
+  return { q: { ...q, data }, older, connected: !!id && !!data && !data.error };
 }
 const EMPTY: FedizenPost[] = [];
