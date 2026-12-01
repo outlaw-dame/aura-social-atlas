@@ -49,12 +49,17 @@ WITH CHECK (
   AND topic IS DISTINCT FROM 'realtime:atlas-server-owner-grant-changes'
 );
 
--- Minimal privileged surface: SECURITY INVOKER, static topic and event,
--- fully qualified function names, empty search path. Only the canonical
--- Fedizen writer's prior database privileges can run this trigger.
+-- Bounded SECURITY DEFINER exception: Supabase's supabase_auth_admin role
+-- deletes auth.users without Realtime schema USAGE. Its FK cascade must NOT
+-- fail because this optional signal trigger executes under that restricted
+-- caller. Running as the explicitly pinned 'postgres' owner allows that
+-- cascade to proceed. The trigger has NO arguments, NO dynamic SQL, an empty
+-- search_path, fixed private topic and only two UUID fields from the
+-- already-owned canonical grant row. Trigger functions cannot be invoked as
+-- ordinary public RPCs; EXECUTE is revoked from all browser-facing roles.
 CREATE FUNCTION public.atlas_live_owner_grant_broadcast()
 RETURNS trigger
-LANGUAGE plpgsql SECURITY INVOKER
+LANGUAGE plpgsql SECURITY DEFINER
 SET search_path = ''
 AS $atlas$
 BEGIN
@@ -82,6 +87,11 @@ BEGIN
   RETURN NULL; -- AFTER row trigger; does not change canonical grant data
 END;
 $atlas$;
+
+-- Do not inherit an arbitrary deployer's owner: the implementation requires
+-- Supabase's trusted postgres role for account-deletion FK cascade safety.
+ALTER FUNCTION public.atlas_live_owner_grant_broadcast()
+  OWNER TO postgres;
 
 REVOKE ALL ON FUNCTION public.atlas_live_owner_grant_broadcast()
   FROM PUBLIC, anon, authenticated;
