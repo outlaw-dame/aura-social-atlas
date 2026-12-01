@@ -14,8 +14,13 @@ export const Route = createFileRoute("/api/live-stream/$hubId")({
         const { userIdFromRequest } = await import("@/lib/intelligence/session.server");
         const userId = await userIdFromRequest(request);
         if (!userId) return new Response("Sign in to Atlas", { status: 401 });
-        const { touchHub, hubPath, readerOpened, releaseOnEnd } = await import("@/lib/live-hub.server");
-        if (!touchHub(userId, params.hubId)) return new Response("Not found", { status: 404, headers: { "cache-control": "no-store" } });
+        const { currentLiveOwnerAuthority, liveMayPublish } = await import("@/lib/live-owner-authority.server");
+        const authority = await currentLiveOwnerAuthority(userId);
+        if (!authority) return new Response("Live authorization unavailable", {
+          status: 503, headers: { "cache-control": "no-store" },
+        });
+        const { touchHub, hubPath, readerOpened, releaseOnEnd, closeHubForOwner } = await import("@/lib/live-hub.server");
+        if (!touchHub(userId, params.hubId, authority)) return new Response("Not found", { status: 404, headers: { "cache-control": "no-store" } });
         // While this read is open the hub knows a tab is reading (it checks Home on the server only then).
         const ownerAbort = new AbortController();
         const done = readerOpened(userId, params.hubId, () => ownerAbort.abort());
@@ -32,10 +37,30 @@ export const Route = createFileRoute("/api/live-stream/$hubId")({
             done();
             return new Response("Not found", { status: 404, headers: { "cache-control": "no-store" } });
           }
+          // An authorization withdrawal might have happened during the
+          // remote stream request. Do not expose private retained chunks.
+          if (!(await liveMayPublish(authority))) {
+            closeHubForOwner(userId);
+            await res.body?.cancel().catch(() => undefined);
+            done();
+            return new Response("Live authorization unavailable", {
+              status: 503, headers: { "cache-control": "no-store" },
+            });
+          }
+          if (ownerAbort.signal.aborted) {
+            await res.body?.cancel().catch(() => undefined);
+            done();
+            return new Response("Not found", { status: 404, headers: { "cache-control": "no-store" } });
+          }
           if (!res.body) { done(); return res; }
-          // Withdrawal aborts an active or buffered response without relying
-          // on the separate Durable Stream's asynchronous close succeeding.
-          const body = releaseOnEnd(res.body, done, ownerAbort.signal);
+          // Every actual HTTP stream chunk is checked against canonical
+          // owner+grant+generation; no remote success is cached.
+          const authorizeChunk = async () => {
+            const allowed = await liveMayPublish(authority);
+            if (!allowed) closeHubForOwner(userId);
+            return allowed;
+          };
+          const body = releaseOnEnd(res.body, done, ownerAbort.signal, authorizeChunk);
           return new Response(body, { status: res.status, headers: res.headers });
         } catch {
           done();

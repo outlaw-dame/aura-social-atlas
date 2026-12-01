@@ -14,8 +14,21 @@ export const Route = createFileRoute("/api/live-stream/session")({
         const { userIdFromRequest } = await import("@/lib/intelligence/session.server");
         const userId = await userIdFromRequest(request);
         if (!userId) return new Response("Sign in to Atlas", { status: 401 });
-        const { readyHubFor } = await import("@/lib/live-hub.server");
-        const hub = await readyHubFor(cfg, userId);
+        const { currentLiveOwnerAuthority, liveMayPublish } = await import("@/lib/live-owner-authority.server");
+        const authority = await currentLiveOwnerAuthority(userId);
+        if (!authority) return new Response("Live authorization unavailable", {
+          status: 503, headers: { "cache-control": "no-store" },
+        });
+        const { readyHubFor, closeHubForOwner } = await import("@/lib/live-hub.server");
+        const hub = await readyHubFor(cfg, userId, 3_000, authority);
+        // A remote SQL withdrawal can commit while this worker awaits
+        // Durable Stream creation: never return its private replay URL.
+        if (hub && !(await liveMayPublish(authority))) {
+          closeHubForOwner(userId);
+          return new Response("Live authorization unavailable", {
+            status: 503, headers: { "cache-control": "no-store" },
+          });
+        }
         // The stream server didn't answer: /api/live this time.
         if (!hub) return new Response("Live hub unavailable", { status: 503, headers: { "cache-control": "no-store" } });
         return Response.json(hub, { headers: { "cache-control": "private, no-store" } });
