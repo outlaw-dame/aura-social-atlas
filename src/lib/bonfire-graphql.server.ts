@@ -169,7 +169,8 @@ export async function requestBonfireGraphQL<T>(request: BonfireGraphQLRequest<T>
       if (!grantCurrent()) throw new BonfireGraphQLError('http', 401);
       if (waitLeft(account) > 0) throw new BonfireGraphQLError('http', 429);
       // Fedizen's GraphQL has its own 60 requests a minute for all of Atlas (fedizen-instance-budget.ts): a query
-      // with no room left is refused here; a write is the reader's own action, counted and always sent.
+      // with no room left is refused here; in shared mode, even a mutation is
+      // denied before dispatch if Atlas's collectively shared provider minute is exhausted.
       if (operation === 'mutation') {
         if (!(await spendFedizenBudget('graphql', fedizenGraphqlBudget))) throw new BonfireGraphQLError('http', 429);
       }
