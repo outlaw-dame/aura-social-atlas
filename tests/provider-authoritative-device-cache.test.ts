@@ -152,10 +152,16 @@ describe('provider-authoritative, provisional device cache', () => {
       ['fedizen-local', uid, 'older', 'cursor'],
       ['bonfire-native-home', uid],
       ['fedizen-saved', uid],
+      ['fedizen-messages', uid],
+      ['fedizen-notification-groups', uid, 'all'],
+      ['fedizen-notification-groups', uid, 'all', 'older', 'cursor'],
+      ['fedizen-follow-requests', uid],
     ];
     for (const key of ownKeys) qc.setQueryData(key, { posts: [{ id: 'withdrawn-body' }] });
     qc.setQueryData(['fedizen-local', other], { posts: [{ id: 'other-body' }] });
     qc.setQueryData(['fedizen-circle-feed', other, 'circle'], { posts: [{ id: 'other-circle' }] });
+    qc.setQueryData(['fedizen-messages', other], { conversations: [{ id: 'other-private' }] });
+    qc.setQueryData(['fedizen-notification-groups', other, 'all'], { pages: [{ groups: [{ id: 'other-group' }] }] });
     qc.setQueryData(['content-filters', uid], { allowed: ['keep-settings'] });
     const result = await evictRefusedOwnerRead(qc, uid, deviceCacheEpoch(uid),
       { posts: [], error: 'authorization-unverified' as const });
@@ -163,6 +169,8 @@ describe('provider-authoritative, provisional device cache', () => {
     for (const key of ownKeys) expect(qc.getQueryData(key)).toBeUndefined();
     expect(qc.getQueryData(['fedizen-local', other])).toEqual({ posts: [{ id: 'other-body' }] });
     expect(qc.getQueryData(['fedizen-circle-feed', other, 'circle'])).toEqual({ posts: [{ id: 'other-circle' }] });
+    expect(qc.getQueryData(['fedizen-messages', other])).toEqual({ conversations: [{ id: 'other-private' }] });
+    expect(qc.getQueryData(['fedizen-notification-groups', other, 'all'])).toEqual({ pages: [{ groups: [{ id: 'other-group' }] }] });
     expect(qc.getQueryData(['content-filters', uid])).toEqual({ allowed: ['keep-settings'] });
     qc.clear();
   });

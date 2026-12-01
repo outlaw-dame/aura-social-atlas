@@ -40,6 +40,9 @@ const FEED_KEYS = new Set([
   'fedizen-home', 'fedizen-foryou', 'fedizen-local', 'fedizen-circle-feed',
   'fedizen-tag-feed', 'bonfire-native-home', 'bonfire-native-details',
   'fedizen-saved', 'fedizen-search-posts',
+  // A denied grant also invalidates private message summaries, notification
+  // bodies, and pending follow requests on every tab for this owner.
+  'fedizen-messages', 'fedizen-notification-groups', 'fedizen-follow-requests',
   // After owner moderation, disconnect or grant rotation, previously
   // authorized conversations and external-origin replies contain body text
   // that must not remain in the same-owner in-memory query cache.
