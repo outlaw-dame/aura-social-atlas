@@ -1,5 +1,10 @@
 # Atlas lockfile package provenance — remove retired Lovable cache
 
+## Subsequent full Lovable package prune (#369)
+
+PR #369 removes unused `@lovable.dev/cloud-auth-js` and `@lovable.dev/vite-tanstack-config` from package.json and their orphaned entries from the Bun-generated lockfile, deletes the inactive OAuth bridge, and pins the default package registry in bunfig.toml. On the one-time regeneration run Bun preserved the exact versions and SHA-512 hashes of all 799 surviving package entries and removed 35 unused entries. The lockfile now uses Bun's canonical empty URL for public-registry packages, which is resolved via explicit `[install] registry = "https://registry.npmjs.org/"`; this supersedes the first-stage #368 policy of explicit public tarball URLs. This cleanup must pass full CI and Railway deployment before being considered active.
+
+
 **2026-12-01, release-engineering change only.** Atlas on Railway uses the upstream Vite/TanStack Start/Nitro plugins from #367, with Bonfire/Fedizen and Atlas Supabase as the only social/identity authorities. Lovable is no longer an active service.
 
 ## Problem and verified initial inventory

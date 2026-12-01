@@ -1,7 +1,7 @@
 # Atlas — Bonfire client with optional federated discovery
 
 
-**Current deployment:** GitHub `main` → Railway Node/Nitro `atlas-web-staging`, with dedicated Atlas Supabase Auth/PostgreSQL and Fedizen/Bonfire as social authority. **Lovable is retired**; the active Railway Vite configuration uses upstream TanStack Start, Nitro, React, Tailwind and Vite plugins. The old packages remain locked only until a separately verified dependency cleanup. See [runtime ownership](docs/ATLAS_RUNTIME_OWNERSHIP.md).
+**Current deployment:** GitHub `main` → Railway Node/Nitro `atlas-web-staging`, with dedicated Atlas Supabase Auth/PostgreSQL and Fedizen/Bonfire as social authority. **Lovable is retired**; the active Railway Vite configuration uses upstream TanStack Start, Nitro, React, Tailwind and Vite plugins. The retired Lovable auth/Vite SDK dependencies and unused OAuth bridge have been pruned using a Bun-generated, public-npm lockfile in PR #369 (effective after its CI, merge, and Railway deployment). See [runtime ownership](docs/ATLAS_RUNTIME_OWNERSHIP.md).
 
 Atlas is a user-facing **Bonfire client**. [Fedizen](https://fedizen.net) is the current Bonfire Community integration/test instance and is intended to evolve into its own Bonfire flavor. **Bonfire owns social identity, permissions, accounts, publication, follow graph, native Home, and moderation policy.** Atlas provides the user experience across web/PWA devices and uses supported Bonfire APIs.
 

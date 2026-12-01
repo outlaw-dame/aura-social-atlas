@@ -1,5 +1,10 @@
 # Removing the legacy Lovable Vite wrapper — isolated upstream parity gate
 
+## Retired SDK lockfile-prune stage (#369)
+
+The subsequent isolated PR #369 removes both unused `@lovable.dev` package declarations and the inactive OAuth bridge. A one-time GitHub Actions Bun 1.4.3 run regenerated the lockfile from public npm, successfully pruned 35 orphaned package entries and proved that all 799 retained entries had unchanged names, versions, and SHA-512 hashes. The temporary write-capable generation workflow was deleted before final review. This stage becomes the active repository state only after #369 merges and Railway successfully deploys it. Keep historical sections below for the audit trail; they do not authorize reintroducing Lovable.
+
+
 ## Subsequent active-build cutover (separate PR #367)
 
 After the #365 candidate built and booted successfully, #367 switches `vite.config.ts` to **re-export** the same upstream plugin configuration. The enhanced parity job now additionally requires a real SSR `/auth` HTTP 200 and Atlas's HTML security headers, not just static files. Existing pinned package versions remain unchanged. The obsolete Lovable packages are *not* yet removed from `package.json`/`bun.lock`; those are reserved for a later frozen-lockfile cleanup PR. This paragraph supersedes the initial "candidate only" status below **once #367 has passed all CI, merged and successfully deployed to Railway**. Do not treat a passing build in GitHub as acceptance of production OAuth, cookies or all server functions.
