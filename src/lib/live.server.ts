@@ -144,11 +144,18 @@ export function openUpstream(
       // only sees x- headers: MastoStreamingWebSocket.resolve_token); never from the URL, where it would be logged.
       const handshake = new AbortController();
       cleanups.push(() => handshake.abort());
-      const res = await fetch(`${STREAM}?stream=user`, {
-        headers: { ...auth, Upgrade: 'websocket', 'Sec-WebSocket-Protocol': t.access_token },
-        signal: AbortSignal.any([handshake.signal, AbortSignal.timeout(WS_OPEN_MS)]),
-        redirect: 'manual',
-      });
+      // Bound only the opening handshake. A permanent AbortSignal.timeout
+      // would disconnect a healthy long-lived WebSocket after eight seconds.
+      const handshakeTimer = setTimeout(() => handshake.abort(), WS_OPEN_MS);
+      let res: Response;
+      try {
+        res = await fetch(`${STREAM}?stream=user`, {
+          headers: { ...auth, Upgrade: 'websocket', 'Sec-WebSocket-Protocol': t.access_token },
+          signal: handshake.signal, redirect: 'manual',
+        });
+      } finally {
+        clearTimeout(handshakeTimer);
+      }
       const ws = (res as Response & { webSocket?: CfSocket | null }).webSocket;
       if (res.status === 101 && ws) {
         if (closed) { try { ws.close(1000, 'owner-changed'); } catch { /* gone */ } return; }
