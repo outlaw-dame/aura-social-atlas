@@ -1,8 +1,8 @@
 import { afterEach, describe, expect, test } from 'bun:test';
 import {
   _resetLiveOwnerGrantSignalForTests, dispatchRemoteGrantRetirement,
-  ensureLiveOwnerGrantSignal, onRemoteGrantRetirement, ownerSignalDeps,
-  parseRemoteGrantRetirement,
+  ensureLiveOwnerGrantSignal, liveOwnerSignalState,
+  onRemoteGrantRetirement, ownerSignalDeps, parseRemoteGrantRetirement,
 } from '../src/lib/live-owner-grant-signal.server';
 import { closeLiveUpstreamsForGeneration, liveDeps, openUpstream } from '../src/lib/live.server';
 import {
@@ -23,6 +23,7 @@ const deleted = (old=OLD, id=A) => ({
 const originals = {
   enabled: ownerSignalDeps.enabled,
   client: ownerSignalDeps.client,
+  joinDeadlineMs: ownerSignalDeps.joinDeadlineMs,
   server: liveDeps.server,
   stream: hubDeps.stream,
   open: hubDeps.open,
@@ -35,6 +36,7 @@ afterEach(() => {
   _resetLiveOwnerGrantSignalForTests();
   ownerSignalDeps.enabled = originals.enabled;
   ownerSignalDeps.client = originals.client;
+  ownerSignalDeps.joinDeadlineMs = originals.joinDeadlineMs;
   liveDeps.server = originals.server;
   hubDeps.stream = originals.stream;
   hubDeps.open = originals.open;
@@ -94,6 +96,84 @@ describe('server-only canonical connection-change notifications', () => {
       await tick();
       expect(removals).toBe(1);
     } finally { off(); }
+  });
+
+  test('a silent private Realtime JOIN cannot hold a worker forever', async () => {
+    ownerSignalDeps.enabled = () => true;
+    ownerSignalDeps.joinDeadlineMs = 10;
+    let joined = 0, removed = 0;
+    let oldStatus: ((s: string) => void) | undefined;
+    let oldEvents: ((x: unknown) => void) | undefined;
+    ownerSignalDeps.client = async () => ({
+      channel: () => ({
+        on(_type: string, _opts: unknown, cb: (x: unknown) => void) {
+          oldEvents = cb; return this;
+        },
+        subscribe(cb: (s: string) => void) {
+          oldStatus = cb; joined++; return this;
+        },
+      }),
+      removeChannel: async () => { removed++; },
+    }) as never;
+    const observed: string[] = [];
+    const stop = onRemoteGrantRetirement(event => observed.push(event.ownerId));
+    try {
+      for (let i = 0; i < 80; i++) ensureLiveOwnerGrantSignal();
+      const until = Date.now() + 1000;
+      while (liveOwnerSignalState().phase !== 'retrying' && Date.now() < until)
+        await new Promise(resolve => setTimeout(resolve, 5));
+      expect(joined).toBe(1);
+      expect(removed).toBe(1);
+      expect(liveOwnerSignalState().phase).toBe('retrying');
+      oldStatus?.('SUBSCRIBED'); // old channel ack AFTER its deadline
+      oldEvents?.(deleted()); // old channel frame must not affect owners
+      expect(liveOwnerSignalState().phase).toBe('retrying');
+      expect(observed).toEqual([]);
+    } finally { stop(); }
+  });
+
+  test('a late Supabase client promise cannot create an obsolete channel', async () => {
+    ownerSignalDeps.enabled = () => true;
+    ownerSignalDeps.joinDeadlineMs = 10;
+    let resolve!: (client: unknown) => void;
+    let created = 0;
+    ownerSignalDeps.client = () => new Promise(r => { resolve = r; }) as never;
+    ensureLiveOwnerGrantSignal();
+    const until = Date.now() + 1000;
+    while (liveOwnerSignalState().phase !== 'retrying' && Date.now() < until)
+      await new Promise(r => setTimeout(r, 5));
+    expect(liveOwnerSignalState().phase).toBe('retrying');
+    resolve({ channel: () => { created++; throw Error('must not join'); } });
+    await new Promise(r => setTimeout(r, 5));
+    expect(created).toBe(0);
+  });
+
+  test('a confirmed join clears the deadline, and a late reset cannot resurrect it', async () => {
+    ownerSignalDeps.enabled = () => true;
+    ownerSignalDeps.joinDeadlineMs = 10;
+    let removed = 0, resolveRemoval!: () => void;
+    let subscribe!: (s: string) => void;
+    const channel = {
+      on() { return this; },
+      subscribe(cb: (s: string) => void) { subscribe = cb; cb('SUBSCRIBED'); return this; },
+    };
+    ownerSignalDeps.client = async () => ({
+      channel: () => channel,
+      removeChannel: () => { removed++; return new Promise<void>(r => { resolveRemoval = r; }); },
+    }) as never;
+    ensureLiveOwnerGrantSignal();
+    await new Promise(r => setTimeout(r, 30));
+    expect(liveOwnerSignalState().phase).toBe('subscribed');
+    expect(liveOwnerSignalState().retryAttempts).toBe(0);
+    expect(removed).toBe(0);
+    subscribe('CHANNEL_ERROR');
+    expect(removed).toBe(0); // cleanup starts on next microtask
+    await new Promise(r => setTimeout(r, 5));
+    expect(removed).toBe(1);
+    _resetLiveOwnerGrantSignalForTests();
+    resolveRemoval();
+    await new Promise(r => setTimeout(r, 5));
+    expect(liveOwnerSignalState().phase).toBe('idle'); // no stale retry
   });
 
   test('a broken observer cannot prevent other owners from receiving retirements', () => {
