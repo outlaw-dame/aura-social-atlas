@@ -2,8 +2,6 @@ import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { friendlyBonfireError, isEmbeddedPreview, readOAuthError, standaloneAuthUrl } from '@/lib/bonfire-auth';
 import { createFileRoute, useNavigate } from '@tanstack/react-router';
 import { supabase } from '@/integrations/supabase/client';
-import { lovable } from '@/integrations/lovable/index';
-import '@lovable.dev/cloud-auth-js/styles.css';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
@@ -44,26 +42,16 @@ function AuthPage() {
   const [busy, setBusy] = useState(false);
   const submitting = useRef(false);
 
-  const socialSignIn = async (provider: 'google' | 'lovable') => {
+  const googleSignIn = async () => {
+    if (!authUi.google) return;
     setError(null);
     setBusy(true);
     try {
-      if (authUi.runtime === 'supabase') {
-        // Independent Atlas deployments must never call Lovable Cloud auth.
-        // The UI exposes Google only when that provider was explicitly enabled
-        // for the selected Supabase project.
-        if (provider !== 'google' || !authUi.google) return;
-        const { error: oauthError } = await supabase.auth.signInWithOAuth({
-          provider: 'google',
-          options: { redirectTo: window.location.origin },
-        });
-        if (oauthError) setError(oauthError.message);
-        return;
-      }
-      const result = await lovable.auth.signInWithOAuth(provider, {
-        redirect_uri: window.location.origin,
+      const { error: oauthError } = await supabase.auth.signInWithOAuth({
+        provider: 'google',
+        options: { redirectTo: window.location.origin },
       });
-      if (result.error) setError(result.error.message);
+      if (oauthError) setError(oauthError.message);
     } catch {
       setError('Could not start sign-in. Please try again.');
     } finally {
@@ -235,20 +223,9 @@ function AuthPage() {
               <span className="h-px flex-1 bg-border" />or<span className="h-px flex-1 bg-border" />
             </div>
             {authUi.google && (
-              <Button type="button" variant="outline" className="w-full rounded-full" disabled={busy} onClick={() => void socialSignIn('google')}>
+              <Button type="button" variant="outline" className="w-full rounded-full" disabled={busy} onClick={() => void googleSignIn()}>
                 Continue with Google
               </Button>
-            )}
-            {authUi.lovable && (
-              <button
-                type="button"
-                className="lovable-auth-button"
-                style={{ width: '100%' }}
-                disabled={busy}
-                onClick={() => void socialSignIn('lovable')}
-              >
-                Continue with Lovable
-              </button>
             )}
             {embeddedHref ? (
               <div className="space-y-2">
