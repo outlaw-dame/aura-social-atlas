@@ -429,7 +429,12 @@ describe('old grant retirement after Fedizen disconnect', () => {
     expect(migration).toContain('pg_catalog.sha256');
     expect(migration).not.toMatch(/^\s*SECURITY DEFINER\b/m);
     expect(server).toContain('if (previousGrant?.access_token) retireAccountGrant(await accountKey(previousGrant.access_token));');
-    expect(server).toContain('if (conn?.access_token) retireAccountGrant(await accountKey(conn.access_token));');
+    // An exactly captured owner row is mandatory. A failed row read must
+    // never be interpreted as authority to revoke an old or renewed bearer.
+    expect(server).toContain("if (readError) throw new Error('Could not read Fedizen connection.')");
+    expect(server).toContain('retireAccountGrant(await accountKey(conn.access_token));');
+    expect(server).toContain("if (observed.cache_generation !== expectedConsentGeneration)");
+    expect(server).toContain("await db.rpc('atlas_disconnect_fedizen_grant_generation',");
     expect(server).toContain('isUsableAccountGrant(account)');
     expect(graphql).toContain('isCurrentGrantEpoch(account, grantEpoch)');
     expect(graphql).toContain('isUsableAccountGrant(account)');
