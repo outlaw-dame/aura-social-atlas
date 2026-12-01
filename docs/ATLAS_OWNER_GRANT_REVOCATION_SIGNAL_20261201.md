@@ -181,9 +181,14 @@ might hold the replica's only subscription without retrying.
   hangs, the subscriber stays unavailable rather than start unbounded
   duplicates; canonical per-event/per-chunk SQL verification still
   governs all private delivery.
+- Failed SDK channels enter an explicit `closing` state. Repeated
+  `ensureLiveOwnerGrantSignal()` calls from other tabs cannot create a
+  replacement subscription before the previous channel's removal settles.
+  Removal rejection releases this state and enters capped backoff; a hung
+  removal leaves notifications unavailable without accumulating channels.
 - A small server-only `liveOwnerSignalState()` reports only
-  `disabled`/`idle`/`connecting`/`subscribed`/`retrying` and the
-  bounded retry counter. It contains **no owner IDs, tokens, grant
+  `disabled`/`idle`/`connecting`/`subscribed`/`closing`/`retrying`
+  and the bounded retry counter. It contains **no owner IDs, tokens, grant
   generations or private content** and is not exposed via an HTTP route.
 - Deterministic tests cover the silent join, late Supabase client promise,
   late event, timeout after idle, a valid subscribed channel surviving
