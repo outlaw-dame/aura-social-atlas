@@ -36,6 +36,19 @@ USING (
   AND topic IS DISTINCT FROM 'realtime:atlas-server-owner-grant-changes'
 );
 
+-- Private Broadcast authorization can allow a client to join with
+-- EITHER SELECT or INSERT permission. Restrict both: a future broad INSERT
+-- policy for another feature must never let a browser join this server-only
+-- channel or forge a retirement event (availability/privacy DoS).
+CREATE POLICY atlas_restrict_owner_grant_broadcast_send
+ON realtime.messages
+AS RESTRICTIVE
+FOR INSERT TO anon, authenticated
+WITH CHECK (
+  topic IS DISTINCT FROM 'atlas-server-owner-grant-changes'
+  AND topic IS DISTINCT FROM 'realtime:atlas-server-owner-grant-changes'
+);
+
 -- Minimal privileged surface: SECURITY INVOKER, static topic and event,
 -- fully qualified function names, empty search path. Only the canonical
 -- Fedizen writer's prior database privileges can run this trigger.
