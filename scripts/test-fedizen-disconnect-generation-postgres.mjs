@@ -5,6 +5,7 @@
  */
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import postgres from 'postgres';
 import { safeDisposablePostgresUrl } from './disposable-postgres-url.mjs';
 
@@ -18,6 +19,13 @@ const B = '00000000-0000-4000-8000-000000000003';
 const digest = token => createHash('sha256').update(token, 'utf8').digest('hex');
 const rpc = 'public.atlas_disconnect_fedizen_grant_generation(uuid,text,uuid)';
 try {
+  // Exercise the EXACT production migration, including idempotent replay.
+  // Never create these DDL objects on a non-disposable database.
+  const migration = readFileSync(new URL(
+    '../supabase/migrations/20261201043000_fedizen_disconnect_consent_generation.sql',
+    import.meta.url), 'utf8');
+  await writer.unsafe(migration);
+  await writer.unsafe(migration);
   const [acl] = await otherSession`SELECT
     has_function_privilege('service_role', ${rpc}, 'EXECUTE') AS service,
     has_function_privilege('anon', ${rpc}, 'EXECUTE') AS anon,
