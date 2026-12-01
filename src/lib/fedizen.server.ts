@@ -523,11 +523,39 @@ export async function disconnect(userId: string, expectedConsentGeneration: stri
   const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
   if (!UUID.test(expectedConsentGeneration))
     throw new Error('Fedizen consent generation is unavailable.');
-  const db = await admin();
-  const { data: observed, error: observedError } = await db.from('fedizen_connections')
-    .select('cache_generation').eq('user_id', userId).maybeSingle();
-  if (observedError) throw new Error('Could not verify Fedizen consent generation.');
-  if (!observed) return { revoked: false };
+  // Failure to establish canonical authority is NOT permission to keep
+  // using an old process-cached bearer. Retire locally, but never attempt a
+  // remote revoke or report that a canonical SQL withdrawal succeeded.
+  // A VERIFIED mismatch to a newer consent is different: do not poison it.
+  const fenceUncertainLocalGrant = async () => {
+    const endUncertainChange = beginConnectionChange(userId);
+    try { await forgetConnection(userId); }
+    finally { ownerGrantKeys.delete(userId); endUncertainChange(); }
+  };
+  let db: Awaited<ReturnType<typeof admin>>;
+  try { db = await admin(); }
+  catch {
+    await fenceUncertainLocalGrant();
+    throw new Error('Could not verify Fedizen consent generation.');
+  }
+  let observed: { cache_generation: string } | null;
+  try {
+    const { data, error } = await db.from('fedizen_connections')
+      .select('cache_generation').eq('user_id', userId).maybeSingle();
+    if (error) throw new Error('Owner grant authority unavailable');
+    if (data && (typeof data.cache_generation !== 'string' || !UUID.test(data.cache_generation)))
+      throw new Error('Owner consent generation invalid');
+    observed = data;
+  } catch {
+    await fenceUncertainLocalGrant();
+    throw new Error('Could not verify Fedizen consent generation.');
+  }
+  if (!observed) {
+    // Canonical row is absent: retire the cached old grant on THIS replica
+    // even though there is nothing left to withdraw in SQL.
+    await fenceUncertainLocalGrant();
+    return { revoked: false };
+  }
   if (observed.cache_generation !== expectedConsentGeneration)
     throw new Error('Fedizen connection changed during disconnect.');
 
