@@ -75,13 +75,15 @@ describe('Fedizen local-first disconnect / P0 #325', () => {
     const localDelete = body.indexOf("await db.rpc('atlas_disconnect_fedizen_grant'");
     const localFence = body.indexOf('await forgetConnection(userId);', localDelete);
     const registry = body.indexOf('await issuingApps(db, clientId)');
-    const remote = body.indexOf('async () => revokeFedizenToken(conn.access_token,');
+    const remote = body.indexOf('return revokeFedizenToken(conn.access_token, apps);');
     expect(issuer).toBeGreaterThan(0);
     expect(issuer).toBeLessThan(coordinator);
     expect(coordinator).toBeLessThan(localDelete);
     expect(localDelete).toBeLessThan(localFence);
     expect(localFence).toBeLessThan(remote);
     expect(localFence).toBeLessThan(registry);
+    expect(body).toContain('await issuingClientId(db, userId).catch(() => null)');
+    expect(body).toContain('await issuingApps(db, clientId).catch(() => [] as OAuthApp[])');
     // There may be no slow OAuth registration scan until after the exact
     // owner row has been atomically removed, even for a legacy registration.
     expect(body).toContain('p_grant_sha256: await grantSha256(conn.access_token)');

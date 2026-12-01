@@ -444,18 +444,26 @@ export async function forgetConnection(userId: string): Promise<void> {
  * it through Boruta, bonfire_open_id lib/web/routes.ex), trying the given registrations in order until one is
  * accepted. Best-effort: true once Fedizen confirms.
  */
+const MAX_REVOKE_APPS = 4;
+const REVOKE_TOTAL_MS = 12_000;
 export async function revokeFedizenToken(
   token: string,
   apps: { client_id: string; client_secret: string }[],
   fetcher: typeof fetch = fetch,
 ): Promise<boolean> {
-  for (const app of apps) {
+  // Legacy grants without a recorded issuing client are tried against at
+  // most four registrations. The entire operation is bounded: a disconnected
+  // Atlas owner must not wait indefinitely for an unreachable provider.
+  const started = Date.now();
+  for (const app of apps.slice(0, MAX_REVOKE_APPS)) {
+    const remainingMs = REVOKE_TOTAL_MS - (Date.now() - started);
+    if (remainingMs <= 0) break;
     try {
       const response = await fetcher(`${FEDIZEN}/oauth/revoke`, {
         method: 'POST',
         headers: { 'content-type': 'application/x-www-form-urlencoded', accept: 'application/json', 'user-agent': FEDIZEN_USER_AGENT },
         body: new URLSearchParams({ token, token_type_hint: 'access_token', client_id: app.client_id, client_secret: app.client_secret }),
-        signal: AbortSignal.timeout(8000),
+        signal: AbortSignal.timeout(Math.max(1, Math.min(8_000, remainingMs))),
         redirect: 'manual',
         cache: 'no-store',
       });
@@ -489,15 +497,13 @@ async function issuingApps(db: Awaited<ReturnType<typeof admin>>, clientId: stri
     const own = parseApps(data);
     if (own.length) return own;
   }
-  const all: OAuthApp[] = [];
-  for (let from = 0; ; from += 100) {
-    const { data, error: pageError } = await db.from('fedizen_oauth_apps').select('client_id, client_secret')
-      .order('created_at', { ascending: false }).range(from, from + 99);
-    if (pageError || !data?.length) break;
-    all.push(...parseApps(data));
-    if (data.length < 100) break;
-  }
-  return all;
+  // Legacy connection without the issuing client_id: one bounded fallback
+  // page. Do not scan all registered apps or make unbounded sequential revoke
+  // attempts. The local grant is already gone even if none is the issuer.
+  const { data, error } = await db.from('fedizen_oauth_apps')
+    .select('client_id, client_secret')
+    .order('created_at', { ascending: false }).range(0, MAX_REVOKE_APPS - 1);
+  return error ? [] : parseApps(data).slice(0, MAX_REVOKE_APPS);
 }
 
 /**
@@ -523,7 +529,7 @@ export async function disconnect(userId: string): Promise<{ revoked: boolean }> 
     // Capture only the old row's issuing client_id while it exists. Look up
     // actual OAuth app secrets AFTER the local CAS commits: slow registry
     // scans must not extend the old grant's visibility on another replica.
-    const clientId = await issuingClientId(db, userId);
+    const clientId = await issuingClientId(db, userId).catch(() => null);
     const { withdrawThenRevoke } = await import('./fedizen-disconnect-order');
     const revoked = await withdrawThenRevoke(async () => {
       // Atomic service-role SQL CAS: no bearer in URL parameters or logs.
@@ -540,7 +546,13 @@ export async function disconnect(userId: string): Promise<{ revoked: boolean }> 
       await forgetConnection(userId);
       retireAccountGrant(await accountKey(conn.access_token));
       return true;
-    }, async () => revokeFedizenToken(conn.access_token, await issuingApps(db, clientId)));
+    }, async () => {
+      // OAuth issuer metadata is best effort, never the durable authority.
+      // If its lookup fails after local CAS, the connection remains deleted
+      // and the result reports upstream revocation as unconfirmed.
+      const apps = await issuingApps(db, clientId).catch(() => [] as OAuthApp[]);
+      return revokeFedizenToken(conn.access_token, apps);
+    });
     return { revoked };
   } finally {
     // Keep the retirement tombstone (separate bounded table), but release
