@@ -83,8 +83,11 @@ export function useThread(statusId: string | null, _seed?: FedizenPost) {
     }
     const data: ThreadData = { post: live.post, ancestors: live.ancestors, descendants: live.descendants };
     setView(v => {
-      if (!v || v.id !== statusId) return { id: statusId, data, arrived: new Map() };
-      const r = reconcile(v.data, data, { deleted, complete: !live.error });
+      if (!v || v.id !== statusId || live.error)
+        // A partial fresh post is NOT permission to carry older replies into
+        // an unavailable/denied conversation. Start from the new payload.
+        return { id: statusId, data, arrived: new Map() };
+      const r = reconcile(v.data, data, { deleted, complete: true });
       if (!r.added.length) return { ...v, data: r.shown };
       const arrived = new Map(v.arrived);
       const at = Date.now();
@@ -133,10 +136,10 @@ export function useThread(statusId: string | null, _seed?: FedizenPost) {
     queryFn: () => originFn({ data: { expectedAtlasUserId: id!, url: (current?.data.post.url ?? focus?.url)! } }),
     // Read once a conversation opens and every 5 minutes while it's on screen (not while the tab is hidden, not on
     // every focus): each read checks the reply authors with Fedizen, and that load counts toward its rate limit.
-    enabled: !!id && !!origin && origin.host !== 'fedizen.net' && !!current, staleTime: 5 * 60_000, retry: false, refetchOnWindowFocus: false,
+    enabled: !!id && !!origin && origin.host !== 'fedizen.net' && !!current && !q.data?.error, staleTime: 5 * 60_000, retry: false, refetchOnWindowFocus: false,
     refetchInterval: 5 * 60_000, refetchIntervalInBackground: false,
   });
-  const originExtra = useMemo(() => (origin && current && fromOrigin.data?.replies.length
+  const originExtra = useMemo(() => (origin && current && !q.data?.error && fromOrigin.data?.replies.length
     ? repliesFedizenLacks(origin, current.data.post, [current.data.post, ...current.data.ancestors, ...current.data.descendants], fromOrigin.data.replies)
     : NO_POSTS), [origin?.host, origin?.id, current?.data, fromOrigin.data]); // eslint-disable-line react-hooks/exhaustive-deps
   const thread = useMemo(() => (focus ? buildThread(focus, current?.data.ancestors ?? [], [...(current?.data.descendants ?? []), ...originExtra], { sort, isMe }) : null), [focus, current?.data, originExtra, sort, isMe]);
