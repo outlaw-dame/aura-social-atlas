@@ -1,0 +1,70 @@
+import { describe, expect, test } from 'bun:test';
+import {
+  cacheAgeValid, cacheableFeedSnapshot, clearDeviceFeedCache, deviceCacheEpoch,
+  DEVICE_FEED_MAX_AGE_MS, DEVICE_FEED_FRESH_MS, DEVICE_POST_LIMIT,
+  readDeviceFeed, readIndexedPost, writeDeviceFeed,
+} from '../src/lib/device-feed-cache';
+
+describe('indexed device feed admission', () => {
+  const now = 1_800_000_000_000;
+  test('finite, nonfuture server timestamps; freshness and retention are separate', () => {
+    expect(DEVICE_FEED_FRESH_MS).toBe(60_000);
+    expect(DEVICE_POST_LIMIT).toBeLessThanOrEqual(200);
+    expect(cacheAgeValid(now - DEVICE_FEED_FRESH_MS, now, DEVICE_FEED_FRESH_MS)).toBe(true);
+    expect(cacheAgeValid(now - DEVICE_FEED_FRESH_MS - 1, now, DEVICE_FEED_FRESH_MS)).toBe(false);
+    expect(cacheAgeValid(now - DEVICE_FEED_MAX_AGE_MS, now, DEVICE_FEED_MAX_AGE_MS)).toBe(true);
+    expect(cacheAgeValid(now - DEVICE_FEED_MAX_AGE_MS - 1, now, DEVICE_FEED_MAX_AGE_MS)).toBe(false);
+    for (const bad of [0, NaN, Infinity, now + 1]) {
+      expect(cacheAgeValid(bad, now, DEVICE_FEED_MAX_AGE_MS)).toBe(false);
+    }
+  });
+
+  test('no error, partial recommendations or restored copy is saved as authoritative', () => {
+    const good = { posts: [{ id: 'p', paragraphs: ['hello'] }], missing: [] };
+    expect(cacheableFeedSnapshot('foryou', good)).toBe(true);
+    expect(cacheableFeedSnapshot('foryou', { ...good, missing: ['groups'] })).toBe(false);
+    expect(cacheableFeedSnapshot('foryou', { ...good, error: 'rate-limited' })).toBe(false);
+    expect(cacheableFeedSnapshot('foryou', { ...good, kept: true })).toBe(false);
+    expect(cacheableFeedSnapshot('foryou', { ...good, posts: [] })).toBe(false);
+    expect(cacheableFeedSnapshot('local', { posts: good.posts })).toBe(true);
+    expect(cacheableFeedSnapshot('local', { posts: [{ id: 'x', paragraphs: 'untrusted data' }] })).toBe(false);
+    expect(cacheableFeedSnapshot('local', { posts: [{ id: 42, paragraphs: ['content'] }] })).toBe(false);
+    expect(cacheableFeedSnapshot('local', { posts: [{ id: 'x', paragraphs: [null] }] })).toBe(false);
+  });
+
+  test('oversized, cyclic and non-feed payloads do not enter storage', () => {
+    expect(cacheableFeedSnapshot('local', { posts: [{ id: 'x', paragraphs: ['x'.repeat(410_000)] }] })).toBe(false);
+    const cyclic: { posts: unknown[]; self?: unknown } = { posts: ['x'] };
+    cyclic.self = cyclic;
+    expect(cacheableFeedSnapshot('foryou', cyclic)).toBe(false);
+    expect(cacheableFeedSnapshot('local', { posts: 'not-a-list' })).toBe(false);
+  });
+
+  test('no usable owner identity can read or write a snapshot', async () => {
+    const page = { posts: [{ id: 'p', paragraphs: ['test'] }] };
+    expect(await readDeviceFeed('uid', 'local', '')).toBeNull();
+    expect(await readIndexedPost('uid', 'p', '')).toBeNull();
+    expect(await writeDeviceFeed('uid', 'local', '', page)).toBe(false);
+    expect(await writeDeviceFeed('', 'local', '@reader@fedizen.net', page)).toBe(false);
+    expect(await writeDeviceFeed('uid', 'local', '@reader@fedizen.net', page, Date.now() + 10_000)).toBe(false);
+  });
+
+  test('a delayed write scheduled before disconnect is fenced even if it starts later', async () => {
+    const uid = 'stale-delayed-writer';
+    const before = deviceCacheEpoch(uid);
+    await clearDeviceFeedCache(uid);
+    expect(deviceCacheEpoch(uid)).toBe(before + 1);
+    const snapshot = { posts: [{ id: 'p', paragraphs: ['old content'] }] };
+    expect(await writeDeviceFeed(uid, 'local', '@reader@fedizen.net', snapshot, Date.now(), before)).toBe(false);
+  });
+
+  test('storage-disabled browser returns a miss without blocking sign-out', async () => {
+    // In Bun the IndexedDB browser API is absent. Other test environments may supply
+    // a real/fake database; do not mutate a shared global or another file's fixture.
+    if (typeof indexedDB !== 'undefined') return;
+    expect(await readDeviceFeed('uid', 'foryou', '@reader@fedizen.net')).toBeNull();
+    expect(await readIndexedPost('uid', 'p', '@reader@fedizen.net')).toBeNull();
+    expect(await writeDeviceFeed('uid', 'local', '@reader@fedizen.net', { posts: [{ id: 'p', paragraphs: ['x'] }] })).toBe(false);
+    await expect(clearDeviceFeedCache('uid')).resolves.toBeUndefined();
+  });
+});

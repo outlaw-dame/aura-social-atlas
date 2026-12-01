@@ -1,8 +1,9 @@
-import { readKeptFeed, writeKeptFeed, type KeptFeed } from '@/lib/kept-feeds';
-import { useEffect, useMemo, useSyncExternalStore } from 'react';
-import { useQueries, useQuery, type InfiniteData } from '@tanstack/react-query';
+import { discardKeptFeed, type KeptFeed } from '@/lib/kept-feeds';
+import { DEVICE_FEED_FRESH_MS, deviceCacheEpoch, readDeviceFeed, writeDeviceFeed } from '@/lib/device-feed-cache';
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { useQueries, useQuery, useQueryClient, type InfiniteData } from '@tanstack/react-query';
 import { useServerFn } from '@tanstack/react-start';
-import { getCircleFeed, getFedizenHome, getFedizenLocal, getFedizenTagFeed, getFollowedTags, getForYou, type ForYouCursors } from '@/lib/fedizen.functions';
+import { getCircleFeed, getFedizenLocal, getFedizenStatus, getFedizenTagFeed, getFollowedTags, getForYou, type FedizenHome, type ForYouCursors } from '@/lib/fedizen.functions';
 import { useOlderPages } from './useOlderPages';
 import type { NativeBonfireSnapshot } from '@/lib/bonfire-private.functions';
 import { mergeNativeBonfirePages, selectBonfireHome } from '@/lib/bonfire-native-presentation';
@@ -12,30 +13,80 @@ import { followedTagsIn } from '@/lib/hashtags';
 import { BASE_FEEDS, circleFeed, hasNew, markFeedSeen, newestOf, useFeedsSeen, usePinnedCircles, type FeedKind, type ForYouReason } from '@/lib/feed-types';
 import { useAtlasAuth } from './AuthState';
 
+/**
+ * IndexedDB hydration finishes BEFORE this query can contact Fedizen.
+ * Preserve the original server read time when seeding TanStack Query: a cache
+ * that is already old must still revalidate. The in-memory answer wins if newer.
+ * This only reads exact owner keys; a switch/unmount cannot hydrate the next user.
+ */
+function useDeviceFeedReady(id: string | undefined, feed: KeptFeed):
+  { ready: boolean; ownerHandle: string | null } {
+  const qc = useQueryClient();
+  const statusFn = useServerFn(getFedizenStatus);
+  const statusRef = useRef(statusFn);
+  statusRef.current = statusFn;
+  const [done, setDone] = useState<{ id: string; ownerHandle: string | null } | null>(null);
+  useEffect(() => {
+    if (!id) return;
+    let active = true;
+    const key = [feed === 'foryou' ? 'fedizen-foryou' : 'fedizen-local', id];
+    // Existing localStorage blobs are unbound to the Fedizen identity and must
+    // NOT be hydrated after a reconnect. Drop them on the first indexed read.
+    discardKeptFeed(id, feed);
+    void qc.fetchQuery({
+      queryKey: ['fedizen-cache-identity', id],
+      queryFn: () => statusRef.current(),
+      staleTime: 10_000,
+    }).then(async identity => {
+      const handle = identity.connected && identity.handle ? identity.handle : null;
+      const snapshot = handle
+        ? await readDeviceFeed<{ posts: unknown[]; error?: unknown }>(id, feed, handle) : null;
+      if (!active) return;
+      if (snapshot) {
+        const current = qc.getQueryState(key);
+        if (!current?.dataUpdatedAt || current.dataUpdatedAt < snapshot.savedAt) {
+          qc.setQueryData(key, snapshot.data, { updatedAt: snapshot.savedAt });
+        }
+      }
+      setDone({ id, ownerHandle: handle });
+    }).catch(() => { if (active) setDone({ id, ownerHandle: null }); });
+    return () => { active = false; };
+  }, [id, feed, qc]);
+  return { ready: !!id && done?.id === id, ownerHandle: done && done.id === id ? done.ownerHandle : null };
+}
+
 /** For You, read through the person's Fedizen connection. */
 export function useForYou(enabled: boolean) {
   const { user } = useAtlasAuth();
   const read = useServerFn(getForYou);
   const id = user?.id;
-  // Opens on this device's copy (kept-feeds.ts), read again from Fedizen at once.
-  const kept = useMemo(() => (id && typeof window !== 'undefined' ? readKeptFeed<Awaited<ReturnType<typeof read>>>(id, 'foryou') : null), [id]);
+  const device = useDeviceFeedReady(id, 'foryou');
   const q = useQuery({
     queryKey: ['fedizen-foryou', id],
     queryFn: () => { if (!id) throw new Error('Atlas user is not signed in.'); return read({ data: { expectedAtlasUserId: id } }); },
-    enabled: !!id && enabled, staleTime: 60_000,
-    ...(kept ? { initialData: kept.data, initialDataUpdatedAt: kept.savedAt } : {}),
+    enabled: !!id && enabled && device.ready,
+    staleTime: q => (q.state.data?.error ? 0 : DEVICE_FEED_FRESH_MS),
+    // A restored first page cannot fetch its older cursor while marked kept. Revalidate at expiry
+    // even if the reader stays on this tab without focusing/remounting it.
+    refetchInterval: q => (q.state.data as { kept?: boolean } | undefined)?.kept
+      ? Math.max(1_000, q.state.dataUpdatedAt + DEVICE_FEED_FRESH_MS - Date.now()) : false,
   });
-  useKeep(id, 'foryou', q.data);
+  useKeep(id, 'foryou', device.ownerHandle, q.data, q.dataUpdatedAt);
   return q;
 }
 
 /** Keeps a feed's first page on this device once it came back whole (not a copy read back, not an error). */
-function useKeep(id: string | undefined, feed: KeptFeed, data: { error?: unknown; kept?: true; posts?: unknown[] } | undefined) {
+function useKeep(id: string | undefined, feed: KeptFeed, ownerHandle: string | null,
+  data: { error?: unknown; kept?: true; posts?: unknown[] } | undefined, updatedAt: number) {
   useEffect(() => {
-    if (!id || !data || data.error || data.kept || !data.posts?.length) return;
-    const t = setTimeout(() => writeKeptFeed(id, feed, data), 800);
+    if (!id || !ownerHandle || !data || data.error || data.kept || !data.posts?.length || !updatedAt) return;
+    const complete = { ...data, posts: data.posts };
+    const generation = deviceCacheEpoch(id);
+    const t = setTimeout(() => {
+      void writeDeviceFeed(id, feed, ownerHandle, complete, updatedAt, generation);
+    }, 800);
     return () => clearTimeout(t);
-  }, [id, feed, data]);
+  }, [id, feed, ownerHandle, data, updatedAt]);
 }
 
 /** The hashtags the person follows (lowercase), as a set for marking posts. Empty when signed out or not connected. */
@@ -123,8 +174,8 @@ export type FeedTab = { id: FeedKind; label: string; hint?: string; circle?: boo
 
 /**
  * The Feeds tabs — Following, For You, Articles, Local, then pinned circles — each with a dot when it has posts newer
- * than the person last saw there (as Particle marks its topics). Every feed is read through the same queries its view
- * uses, so the dots cost no extra requests once a view has loaded, and the open feed counts as seen as it updates.
+ * than the person last saw there (as Particle marks its topics). Inactive tabs subscribe to existing cached
+ * query results without initiating a remote fetch. The selected feed still loads normally.
  */
 /**
  * `active` is null until the view has restored the feed it was on, so the default tab isn't counted as seen.
@@ -134,25 +185,23 @@ export type FeedTab = { id: FeedKind; label: string; hint?: string; circle?: boo
 export function useFeedTabs(active: FeedKind | null, { nativeFollowing = false }: { nativeFollowing?: boolean } = {}): FeedTab[] {
   const { user } = useAtlasAuth();
   const uid = user?.id;
-  const home = useServerFn(getFedizenHome), circle = useServerFn(getCircleFeed);
+  const circle = useServerFn(getCircleFeed);
   const pinned = usePinnedCircles(uid);
   const seen = useFeedsSeen(uid);
-  const following = useQuery({
-    queryKey: ['fedizen-home', uid],
-    queryFn: () => { if (!uid) throw new Error('Atlas user is not signed in.'); return home({ data: { expectedAtlasUserId: uid } }); },
-    enabled: !!uid, staleTime: 60_000,
-  });
+  // This controller only observes each feed's existing query; the selected view owns network reads.
+  // In particular, do not independently refetch Home with a 60s staleTime: its view has its own live checks.
+  const following = useQuery<FedizenHome>({ queryKey: ['fedizen-home', uid], enabled: false });
   const native = useQuery<InfiniteData<NativeBonfireSnapshot>>({ queryKey: ['bonfire-native-home', uid], enabled: false });
   const followingPosts = following.data
     ? (nativeFollowing ? selectBonfireHome(following.data, mergeNativeBonfirePages(following.data, native.data?.pages)).posts : following.data.posts)
     : undefined;
-  const forYou = useForYou(!!uid);
-  const articles = useQuery({ queryKey: ['bonfire-articles'], queryFn: () => getRecentArticles(), staleTime: 5 * 60_000 });
+  const forYou = useQuery<{ posts: FedizenPost[] }>({ queryKey: ['fedizen-foryou', uid], enabled: false });
+  const articles = useQuery({ queryKey: ['bonfire-articles'], queryFn: () => getRecentArticles(), enabled: false, staleTime: 5 * 60_000 });
   // The Articles tab shows its own paged query (useArticles): once it has loaded, the dot follows what that tab shows,
   // so a newer preview never marks unseen articles as seen. This only observes the query the view starts.
   const articlesFeed = useQuery<InfiniteData<RecentArticlesResult>>({ queryKey: ['bonfire-articles', 'feed'], enabled: false });
   const shownArticles = articlesFeed.data?.pages[0] && !articlesFeed.data.pages[0].error ? articlesFeed.data.pages[0].articles : articles.data?.articles;
-  const local = useQuery({ queryKey: ['fedizen-public'], queryFn: () => getFedizenPublic(), staleTime: 60_000 });
+  const local = useQuery({ queryKey: ['fedizen-public'], queryFn: () => getFedizenPublic(), enabled: false, staleTime: 60_000 });
   // Connected, Local shows Fedizen's local timeline read through the person's account (useLocalFeed): its dot follows
   // that. This only observes the query the view starts.
   const localMine = useQuery<{ posts: FedizenPost[]; error?: unknown }>({ queryKey: ['fedizen-local', uid], enabled: false });
@@ -160,7 +209,7 @@ export function useFeedTabs(active: FeedKind | null, { nativeFollowing = false }
   const circles = useQueries({ queries: pinned.map(c => ({
     queryKey: ['fedizen-circle-feed', uid, c.id],
     queryFn: () => { if (!uid) throw new Error('Nothing to read.'); return circle({ data: { expectedAtlasUserId: uid, id: c.id } }); },
-    enabled: !!uid, staleTime: 60_000,
+    enabled: false, staleTime: 60_000,
   })) });
   const newest: Record<string, string | undefined> = {
     following: newestOf(followingPosts), foryou: newestOf(forYou.data?.posts),
@@ -215,14 +264,15 @@ export function useLocalFeed() {
   const { user } = useAtlasAuth();
   const read = useServerFn(getFedizenLocal);
   const id = user?.id;
-  const kept = useMemo(() => (id && typeof window !== 'undefined' ? readKeptFeed<Awaited<ReturnType<typeof read>>>(id, 'local') : null), [id]);
+  const device = useDeviceFeedReady(id, 'local');
   const q = useQuery({
     queryKey: ['fedizen-local', id],
     queryFn: () => read({ data: { expectedAtlasUserId: id! } }),
-    enabled: !!id, staleTime: q => (q.state.data?.error ? 0 : 60_000),
-    ...(kept ? { initialData: kept.data, initialDataUpdatedAt: kept.savedAt } : {}),
+    enabled: !!id && device.ready, staleTime: q => (q.state.data?.error ? 0 : DEVICE_FEED_FRESH_MS),
+    refetchInterval: q => (q.state.data as { kept?: boolean } | undefined)?.kept
+      ? Math.max(1_000, q.state.dataUpdatedAt + DEVICE_FEED_FRESH_MS - Date.now()) : false,
   });
-  useKeep(id, 'local', q.data);
+  useKeep(id, 'local', device.ownerHandle, q.data, q.dataUpdatedAt);
   const older = useOlderPages(['fedizen-local', id], q.data?.posts ?? EMPTY, q.data?.next, (max: string) => read({ data: { expectedAtlasUserId: id!, max } }), !!id && !!q.data && !q.data.error && !(q.data as { kept?: true }).kept);
   return { q, older, connected: !!id && !!q.data && !q.data.error };
 }
