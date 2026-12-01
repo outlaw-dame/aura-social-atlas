@@ -1,4 +1,5 @@
 import { describe, expect, test } from 'bun:test';
+import { QueryClient } from '@tanstack/react-query';
 import { mergeNativeBonfirePages, nativeDetailsQueryKey, nextNativeHomeCursor, reconcileNativeContinuationStatus, selectBonfireHome, shouldRequestNativeBonfireHome } from '../src/lib/bonfire-native-presentation';
 import type { FedizenHome } from '../src/lib/fedizen.functions';
 import type { NativeBonfireSnapshot } from '../src/lib/bonfire-private.functions';
@@ -293,6 +294,24 @@ describe('Revoked server-side native visibility invalidates cached presentation'
 });
 
 describe('Native Home details cannot reuse a previous same-owner hydration (#344)', () => {
+  test('successive provider results change cache generation even with identical timestamps', () => {
+    const client = new QueryClient();
+    const key = ['fedizen-home', 'same-owner'];
+    try {
+      client.setQueryData(key, { posts: ['old'] }, { updatedAt: 1_000 });
+      const initial = client.getQueryState(key)!;
+      const firstKey = nativeDetailsQueryKey('same-owner', initial.dataUpdateCount, 1, ['post']);
+      // A second write in the same millisecond must not reuse old REST
+      // enrichment; dataUpdatedAt alone cannot distinguish these two reads.
+      client.setQueryData(key, { posts: ['new'] }, { updatedAt: 1_000 });
+      const later = client.getQueryState(key)!;
+      expect(later.dataUpdatedAt).toBe(initial.dataUpdatedAt);
+      expect(later.dataUpdateCount).toBe(initial.dataUpdateCount + 1);
+      expect(nativeDetailsQueryKey('same-owner', later.dataUpdateCount, 1, ['post']))
+        .not.toEqual(firstKey);
+    } finally { client.clear(); }
+  });
+
   test('a different REST or native provider read changes the hydration cache key', () => {
     const old = nativeDetailsQueryKey('same-owner', 100, 200, ['status-1']);
     const newHome = nativeDetailsQueryKey('same-owner', 101, 200, ['status-1']);
