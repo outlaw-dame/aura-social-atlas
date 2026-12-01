@@ -78,7 +78,11 @@ describe('micro-caching Fedizen reads', () => {
     // The call still coalesces by exact owner/path/strictness; the awaited
     // result is now fenced against writes that completed in the meantime.
     expect(server).toMatch(/const answer = await microcached(?:<[^>]+>)?\(account,/);
-    expect(server).toContain("reuseFor(path), () =>");
+    // Fresh proof must bypass retained 30s status and 3s GET answers
+    // while still coalescing simultaneous work under the same owner.
+    expect(server).toContain("opts.freshProvider ? 0 : reuseFor(path), () =>");
+    expect(server).toContain("if (isStatus && !opts.freshProvider)");
+    expect(server).toContain("provider-fresh ");
     expect(server).toContain("isCurrentReadEpoch(account, callerEpoch)");
     expect(server).toContain("isCurrentReadEpoch(account, dispatchEpoch)");
     expect(readFileSync('src/lib/fedizen-rate-limit.ts', 'utf8')).toMatch(/forgetMicrocache\(account\);/);

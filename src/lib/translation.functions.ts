@@ -111,3 +111,34 @@ export const translateWithAi = createServerFn({ method: 'POST' }).middleware([re
       return { error: await problemOf(e) };
     }
   });
+/**
+ * Resolve missing visibility only for a manually requested translation.
+ * A fixed Fedizen Status is freshly re-read, its explicit public/unlisted
+ * audience checked, and its COMPLETE translation payload compared by digest.
+ * We never trust client-supplied visibility, URLs or a status content snippet;
+ * private bodies and OAuth tokens are neither returned nor logged.
+ */
+export const verifyPublicTranslationPost = createServerFn({ method: 'POST' })
+  .middleware([requireSupabaseAuth])
+  .inputValidator(d => z.object({
+    expectedAtlasUserId: Uid,
+    statusId: z.string().regex(/^[A-Za-z0-9_-]{1,64}$/),
+    digest: z.string().regex(/^[a-f0-9]{64}$/),
+  }).strict().parse(d))
+  .handler(async ({ data, context }): Promise<{ status: 'verified' | 'not-public' | 'unverified' | 'changed' | 'unavailable' | 'not-connected' }> => {
+    sameSession(data.expectedAtlasUserId, context.userId);
+    try {
+      const { tokenFor, fedizenGet } = await import('./fedizen.server');
+      const grant = await tokenFor(context.userId);
+      if (!grant?.access_token) return { status: 'not-connected' };
+      const response = await fedizenGet(grant.access_token, `/api/v1/statuses/${data.statusId}`,
+        { freshProvider: true });
+      if (response.status !== 200) return { status: 'unavailable' };
+      const { fromStatuses } = await import('./fedizen-feed');
+      const { proveCurrentPublicTranslation } = await import('./translation/public-proof');
+      const post = fromStatuses(response.data as never)[0];
+      return { status: await proveCurrentPublicTranslation(post, data.statusId, data.digest) };
+    } catch {
+      return { status: 'unavailable' };
+    }
+  });
