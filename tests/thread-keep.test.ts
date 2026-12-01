@@ -44,8 +44,14 @@ describe('the last conversation each account read whole', () => {
     await forgetConversation('token-a', '01P');
     expect(await keptConversation('token-a', '01P')).toBeNull();
     const server = (await import('node:fs')).readFileSync('src/lib/fedizen.functions.ts', 'utf8');
-    expect(server).toMatch(/one\?\.status === 404\) \{\n\s+\/\/[^\n]*\n\s+await keep\.forgetConversation\(c\.token, data\.statusId\);/);
-    expect(server).toContain('const pin = await keep.pinConversation(c.token);');
+    const thread = server.slice(server.indexOf('export const getFedizenThread ='),
+      server.indexOf('/** People asking to follow you', server.indexOf('export const getFedizenThread =')));
+    // #344: the old 15-minute last-good conversation is retained here only as
+    // legacy tested code; no live handler may serve it after a provider fault.
+    expect(thread).not.toContain('keptConversation(');
+    expect(thread).not.toContain('keepConversation(');
+    expect(thread).not.toContain('pinConversation(');
+    expect(thread).toContain("if (one?.status === 404) return { ...empty, error: 'not-found' as const };");
   });
 
   test('is kept 15 minutes, no longer', async () => {
