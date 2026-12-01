@@ -13,6 +13,8 @@ on:
       - 'scripts/test-fedizen-disconnect-generation-postgres.mjs'
       - 'supabase/migrations/20261201043000_fedizen_disconnect_consent_generation.sql'
       - 'supabase/migrations/20261201120000_fedizen_owner_batch_grant_witness.sql'
+      - 'supabase/migrations/20261201233000_atlas_live_owner_grant_signals.sql'
+      - 'scripts/test-atlas-live-owner-signal-postgres.mjs'
       - 'scripts/test-fedizen-owner-batch-witness-postgres.mjs'
       - 'supabase/migrations/20261201091500_fedizen_shared_instance_budget.sql'
       - 'scripts/test-fedizen-shared-budget-postgres.mjs'
@@ -34,6 +36,8 @@ on:
       - 'scripts/test-fedizen-disconnect-generation-postgres.mjs'
       - 'supabase/migrations/20261201043000_fedizen_disconnect_consent_generation.sql'
       - 'supabase/migrations/20261201120000_fedizen_owner_batch_grant_witness.sql'
+      - 'supabase/migrations/20261201233000_atlas_live_owner_grant_signals.sql'
+      - 'scripts/test-atlas-live-owner-signal-postgres.mjs'
       - 'scripts/test-fedizen-owner-batch-witness-postgres.mjs'
       - 'supabase/migrations/20261201091500_fedizen_shared_instance_budget.sql'
       - 'scripts/test-fedizen-shared-budget-postgres.mjs'
@@ -98,3 +102,7 @@ jobs:
         env:
           ATLAS_MIGRATION_TEST_DATABASE_URL: postgres://postgres:temporary-ci-only@localhost:5432/atlas_migration_test
         run: bun scripts/test-fedizen-owner-batch-witness-postgres.mjs
+      - name: Prove token-free committed owner signal on two isolated PostgreSQL sessions
+        env:
+          ATLAS_MIGRATION_TEST_DATABASE_URL: postgres://postgres:temporary-ci-only@localhost:5432/atlas_migration_test
+        run: bun scripts/test-atlas-live-owner-signal-postgres.mjs

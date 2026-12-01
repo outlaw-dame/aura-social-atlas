@@ -31,6 +31,7 @@ import { openUpstream, type Outgoing } from './live.server';
 import { onLocalOwnerConnectionChange } from './owner-connection-change.server';
 import { liveMayPublish, type LiveOwnerAuthority } from './live-owner-authority.server';
 import { ownerWitnessEnabled } from './fedizen-owner-batch-witness.server';
+import { ensureLiveOwnerGrantSignal, onRemoteGrantRetirement } from './live-owner-grant-signal.server';
 import { fromStatuses, type FedizenPost } from './fedizen-feed';
 import type { DurableConfig } from './assistant/durable.server';
 
@@ -386,6 +387,7 @@ export function hubFor(
   cfg: DurableConfig, userId: string, authority?: LiveOwnerAuthority,
 ): { id: string; streamUrl: string; posts: boolean | null } {
   config = cfg;
+  if (ownerWitnessEnabled()) ensureLiveOwnerGrantSignal();
   if (ownerWitnessEnabled() && (!authority?.generation || !authority?.fingerprint))
     throw new Error('Canonical live owner grant required');
   let h = hubs.get(userId);
@@ -456,7 +458,17 @@ export function closeHubForOwner(userId: string): boolean {
   close(h);
   return true;
 }
+/** A delayed remote revoke may retire OLD consent, never a newly issued hub. */
+export function closeHubForGeneration(userId: string, oldGeneration: string): boolean {
+  const h = hubs.get(userId);
+  if (!h || h.closed || h.authority?.generation !== oldGeneration) return false;
+  close(h); // aborts this replica's active readers before stream I/O
+  return true;
+}
 onLocalOwnerConnectionChange(closeHubForOwner);
+onRemoteGrantRetirement(({ ownerId, previousGeneration }) => {
+  closeHubForGeneration(ownerId, previousGeneration);
+});
 
 /** Whether `id` is this person's open hub; marks it read. */
 export function touchHub(userId: string, id: string, authority?: LiveOwnerAuthority): boolean {
