@@ -85,6 +85,69 @@ function richUrls(blocks: RichBlock[]): string[] {
   walk(blocks);
   return result;
 }
+/** Preserve the tokens that the client turns into navigation, special
+ * rendering or immutable author-supplied code. Translator providers may
+ * rewrite words, but they must not invent hashtags, redirect mentions,
+ * replace shortcode emoji, alter timestamps, or change source code.
+ *
+ * Compare multisets, not just sets: a translator removing one of two
+ * references must not pass because the other reference survived.
+ */
+function protectedTextTokens(post: FedizenPost): string[] {
+  const rendered = [
+    ...post.paragraphs,
+    post.cw ?? '',
+    post.longform?.title ?? '',
+    post.longform?.lede ?? '',
+    ...(post.pollState?.options.map(o => o.title) ?? post.poll ?? []),
+  ].join('\n').replace(POST_HTTP_URL_RE, ' ');
+  const tokens: string[] = [];
+  const patterns: { kind: string; re: RegExp; fold: boolean }[] = [
+    { kind: 'tag', re: /#[\p{L}\p{N}_]+/gu, fold: true },
+    { kind: 'mention', re: /@[\w.~+-]+(?:@[\w.-]+)?/g, fold: true },
+    { kind: 'emoji', re: /:[A-Za-z0-9_+-]{1,64}:/g, fold: false },
+  ];
+  for (const { kind, re, fold } of patterns)
+    for (const m of rendered.matchAll(re))
+      tokens.push(kind + ':' + (fold ? m[0].toLowerCase() : m[0]));
+  return tokens;
+}
+function protectedRichTokens(blocks: RichBlock[]): string[] {
+  const tokens: string[] = [];
+  const visitInline = (items: RichInline[]) => {
+    for (const item of items) {
+      if (item.t === 'code') tokens.push('inline-code:' + item.v);
+      if (item.t === 'emoji') tokens.push('emoji-node:' + item.name);
+      if (item.t === 'time') tokens.push('time:' + item.iso);
+      if (item.t === 'fn') tokens.push('mfm:' + item.name + ':' + JSON.stringify(item.args));
+      if ('c' in item) visitInline(item.c);
+    }
+  };
+  const visitBlocks = (items: RichBlock[]) => {
+    for (const item of items) {
+      if (item.t === 'p') visitInline(item.c);
+      else if (item.t === 'pre' || item.t === 'math')
+        tokens.push(item.t + ':' + item.v);
+      else if (item.t === 'quote' || item.t === 'center') visitBlocks(item.c);
+      else if (item.t === 'list') for (const row of item.items) visitBlocks(row);
+    }
+  };
+  visitBlocks(blocks);
+  return tokens;
+}
+function preservedProtectedTokens(original: FedizenPost, translated: InstanceTranslationPatch): boolean {
+  const rendered: FedizenPost = { ...original, ...translated, rich: translated.rich };
+  const a = [
+    ...protectedTextTokens(original),
+    ...protectedRichTokens(original.rich ?? []),
+  ].sort();
+  const b = [
+    ...protectedTextTokens(rendered),
+    ...protectedRichTokens(translated.rich ?? []),
+  ].sort();
+  return a.length === b.length && a.every((value, i) => value === b[i]);
+}
+
 function onlyOriginalLinks(original: FedizenPost, translated: InstanceTranslationPatch): boolean {
   const originalUrls = new Set([
     ...original.paragraphs.flatMap(textUrls),
@@ -143,7 +206,7 @@ export function instanceTranslationPatch(
     if (original.poll?.length === translatedPoll.options.length)
       patch.poll = translatedPoll.options.map(o => o.title);
   }
-  if (!onlyOriginalLinks(original, patch)) return null;
+  if (!onlyOriginalLinks(original, patch) || !preservedProtectedTokens(original, patch)) return null;
   return {
     patch,
     ...(t.detected_source_language && /^[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8}){0,2}$/.test(t.detected_source_language)

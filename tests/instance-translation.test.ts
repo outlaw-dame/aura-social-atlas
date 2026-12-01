@@ -171,6 +171,39 @@ describe('instance translation presentation', () => {
     })).toBeNull();
   });
 
+  test('preserves original hashtag, mention and custom emoji identities exactly', () => {
+    const social = post({
+      rich: undefined, paragraphs: ['Bonjour #bonjour @alice :cat:'],
+    });
+    const good = { ...response, content: '<p>Hello #bonjour @alice :cat:</p>' };
+    expect(instanceTranslationPatch(social, good)).not.toBeNull();
+    for (const wrong of ['Hello #hello @alice :cat:',
+      'Hello #bonjour @mallory :cat:',
+      'Hello #bonjour @alice :dog:',
+      'Hello #bonjour :cat:',
+      'Hello #bonjour @alice :cat: #new']) {
+      expect(instanceTranslationPatch(social, { ...response, content: '<p>' + wrong + '</p>' }))
+        .toBeNull();
+    }
+  });
+
+  test('never rewrites or drops protected code and time nodes', () => {
+    const original = post({
+      rich: [{ t: 'p', c: [
+        { t: 'text', v: 'Voici ' },
+        { t: 'code', v: 'console.log(42)' },
+        { t: 'time', iso: '2026-11-30T20:00:00Z' },
+      ] }],
+      paragraphs: ['Voici console.log(42)'],
+    });
+    expect(instanceTranslationPatch(original,
+      { ...response, content: '<p>Hello <code>console.log(43)</code></p>' }))
+      .toBeNull();
+    expect(instanceTranslationPatch(original,
+      { ...response, content: '<p>Hello console.log(42)</p>' }))
+      .toBeNull();
+  });
+
   test('no response can invent media captions or reassign poll options', () => {
     const mismatch = instanceTranslationPatch(post(), {
       ...response, poll: { id: 'other', options: [{ title: 'Changed' }] },
