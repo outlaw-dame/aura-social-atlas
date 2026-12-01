@@ -121,7 +121,7 @@ describe('Fedizen local-first disconnect / P0 #325', () => {
     // Stale-old-tab requests must not tombstone a NEW grant locally merely
     // because the downstream versioned SQL CAS would reject it.
     const preflight = body.indexOf(".select('cache_generation').eq('user_id', userId).maybeSingle()");
-    const localBegin = body.indexOf("beginConnectionChange(userId)");
+    const localBegin = body.indexOf("const endChange = beginConnectionChange(userId);");
     const staleRefusal = body.indexOf("if (observed.cache_generation !== expectedConsentGeneration)");
     expect(preflight).toBeGreaterThan(0);
     expect(staleRefusal).toBeGreaterThan(preflight);
