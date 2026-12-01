@@ -196,8 +196,9 @@ export function reconcileCachedHome(
 /** Query keys bind a REST-hydrated native card to BOTH currently loaded
  * provider responses. Prior status bodies must never be silently reused
  * when Home or native pages are re-read for the same Atlas owner (#344).
- * These timestamps are LOCAL cache generations, NOT Fedizen authorization
- * revisions and do not certify content while a page remains mounted.
+ * These per-query data update COUNTERS are local refresh generations, NOT
+ * Fedizen authorization revisions; they do not certify content while a page
+ * remains mounted.
  * Keep refs separate (joining with commas admits ambiguous combinations).
  */
 export function nativeDetailsQueryKey(
