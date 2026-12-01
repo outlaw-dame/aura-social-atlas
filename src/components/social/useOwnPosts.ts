@@ -186,7 +186,7 @@ export function useSearchPosts(q: string) {
     queryFn: async () => {
       const owner = user!.id;
       const epoch = deviceCacheEpoch(owner);
-      return evictRefusedOwnerRead(qc, owner, epoch, 'fedizen-search-posts:' + term,
+      return evictRefusedOwnerRead(qc, owner, epoch, 'fedizen-search-posts:' + term + ':plain',
         await search({ data: { expectedAtlasUserId: owner, q: term } }));
     },
     enabled: on, staleTime: 60_000,
@@ -202,7 +202,7 @@ export function useSearchPosts(q: string) {
     queryFn: async () => {
       const owner = user!.id;
       const epoch = deviceCacheEpoch(owner);
-      return evictRefusedOwnerRead(qc, owner, epoch, 'fedizen-search-posts:' + term,
+      return evictRefusedOwnerRead(qc, owner, epoch, 'fedizen-search-posts:' + term + ':expanded:' + JSON.stringify(related),
         await search({ data: { expectedAtlasUserId: owner, q: term, related } }));
     },
     enabled: on && related.length > 0, staleTime: 60_000,

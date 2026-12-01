@@ -279,6 +279,47 @@ describe('Phase 14 private owner read families', () => {
     qc.clear();
   });
 
+  test('successful Home bodies are tracked before a new private-source revocation', async () => {
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const source = read('src/components/social/useFedizen.ts');
+    expect(source).toContain("evictRefusedOwnerRead(qc, id, issuedEpoch, 'fedizen-home', answer)");
+    expect(source).toContain("evictRefusedOwnerRead(qc, id, epoch, 'bonfire-native-home', response)");
+    expect(source).toContain("evictRefusedOwnerRead(qc, id, epoch, 'bonfire-native-home:older', page)");
+    expect(source).toContain('Native continuation owner generation superseded');
+    expect(source).toContain("'bonfire-native-details',");
+    const before = deviceCacheEpoch(A);
+    await evictRefusedOwnerRead(qc, A, before, 'fedizen-notification-groups:all',
+      { groups: [], error: 'needs-permission' });
+    const epoch = deviceCacheEpoch(A);
+    const home = { connected: true, posts: [{ id: 'private-home' }], notices: [] };
+    await evictRefusedOwnerRead(qc, A, epoch, 'fedizen-home', home);
+    qc.setQueryData(['fedizen-home', A], home);
+    await evictRefusedOwnerRead(qc, A, epoch, 'fedizen-follow-requests',
+      { people: [], error: 'expired' });
+    expect(deviceCacheEpoch(A)).toBe(epoch + 1);
+    expect(qc.getQueryData(['fedizen-home', A])).toBeUndefined();
+    qc.clear();
+  });
+
+  test('plain and expanded search sources cannot incorrectly recover each other', async () => {
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const source = read('src/components/social/useOwnPosts.ts');
+    const search = source.slice(source.indexOf('export function useSearchPosts'),
+      source.indexOf('export const sameAcct'));
+    expect(search).toContain("'fedizen-search-posts:' + term + ':plain'");
+    expect(search).toContain("'fedizen-search-posts:' + term + ':expanded:' + JSON.stringify(related)");
+    const plain = 'fedizen-search-posts:hello:plain';
+    const expanded = 'fedizen-search-posts:hello:expanded:["hello elsewhere"]';
+    await evictRefusedOwnerRead(qc, A, deviceCacheEpoch(A), expanded,
+      { posts: [], error: 'needs-permission' });
+    const epoch = deviceCacheEpoch(A);
+    await evictRefusedOwnerRead(qc, A, epoch, plain, { posts: [{ id: 'visible' }] });
+    await evictRefusedOwnerRead(qc, A, epoch, expanded,
+      { posts: [], error: 'needs-permission' });
+    expect(deviceCacheEpoch(A)).toBe(epoch); // duplicate expanded refusal never cycles
+    qc.clear();
+  });
+
   test('unrelated success cannot release a persistently denied Activity source', async () => {
     const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     const first = deviceCacheEpoch(A);

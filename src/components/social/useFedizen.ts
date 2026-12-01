@@ -45,7 +45,16 @@ export function useFedizen() {
     queryKey: key,
     queryFn: async () => {
       if (!id) throw new Error('Atlas user is not signed in.');
+      const issuedEpoch = deviceCacheEpoch(id);
       const answer = await home({ data: { expectedAtlasUserId: id } });
+      // Home is a private Query producer independent of the newer REST
+      // batch readers. Report successful provider-authorized bodies to the
+      // SAME owner/source latch before allowing Query to publish them.
+      if (answer.connected && !answer.error && (answer.posts.length || answer.notices.length)) {
+        await evictRefusedOwnerRead(qc, id, issuedEpoch, 'fedizen-home', answer);
+      } else if (deviceCacheEpoch(id) !== issuedEpoch) {
+        throw new Error('Home owner generation superseded');
+      }
       // A failed upstream read is NOT authorization for an older device or
       // process snapshot: return the current error with an empty feed.
       fullHomeRead.current = answer;
@@ -124,6 +133,10 @@ export function useFedizen() {
       if (pageParam === null) {
         const epoch = deviceCacheEpoch(id);
         const response = await nativeHome({ data: { expectedAtlasUserId: id } });
+        if (deviceCacheEpoch(id) !== epoch)
+          throw new Error('Native Home owner generation superseded');
+        if (response.status === 'available' && (response.posts.length || response.notices.length))
+          await evictRefusedOwnerRead(qc, id, epoch, 'bonfire-native-home', response);
         if (response.status === 'authorization-unverified' && deviceCacheEpoch(id) === epoch) {
           // A DB witness failure is not a transient GraphQL outage. Stop
           // presenting prior private pages BEFORE Query publishes the result.
@@ -134,9 +147,16 @@ export function useFedizen() {
         }
         return response;
       }
+      const epoch = deviceCacheEpoch(id);
       const page = await nativeContinuation({
         data: { expectedAtlasUserId: id, after: pageParam },
       });
+      // A late previous-epoch native denial must not reset newly authorized
+      // Home, and a late successful page must never publish an old body.
+      if (deviceCacheEpoch(id) !== epoch)
+        throw new Error('Native continuation owner generation superseded');
+      if (page.status === 'available' && page.posts.length)
+        await evictRefusedOwnerRead(qc, id, epoch, 'bonfire-native-home:older', page);
       // A definitive server-side denial/revocation supersedes a cached
       // nativeReadEnabled flag. Fail closed immediately, even when the REST
       // status was fetched shortly before the operator disabled native reads.
@@ -183,8 +203,14 @@ export function useFedizen() {
     queryKey: ['bonfire-native-details', id, detailScope, toRead.join(',')] as const,
     queryFn: async () => {
       if (!id) throw new Error('Atlas user is not signed in.');
+      const epoch = deviceCacheEpoch(id);
       const r = await nativeDetails({ data: { expectedAtlasUserId: id, statusIds: toRead } });
+      if (deviceCacheEpoch(id) !== epoch)
+        throw new Error('Native detail owner generation superseded');
       if (activeDetailScope.current !== detailScope) return { scope: detailScope, posts: {} };
+      if (r.status === 'available' && Object.keys(r.posts).length)
+        await evictRefusedOwnerRead(qc, id, epoch, 'bonfire-native-details',
+          { posts: Object.values(r.posts) });
       if (r.status === 'disconnected' || r.status === 'authorization-unverified') {
         // Either a confirmed lost grant or unknown durable owner witness
         // invalidates previously stored private details and Home cards.
