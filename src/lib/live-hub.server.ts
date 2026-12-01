@@ -265,7 +265,10 @@ export function releaseOnEnd(
     if (!finish()) return;
     // Do not wait for the backing Durable Stream to acknowledge close.
     void upstream.cancel().catch(() => undefined);
-    try { downstream?.close(); } catch { /* already delivered or cancelled */ }
+    // close() would let already-enqueued private chunks drain. error()
+    // discards that queue, so authorization withdrawal cannot replay it.
+    try { downstream?.error(new Error('Atlas live owner authorization withdrawn')); }
+    catch { /* already cancelled */ }
   };
   return new ReadableStream<Uint8Array>({
     start(c) {

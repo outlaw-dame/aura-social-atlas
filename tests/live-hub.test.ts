@@ -313,14 +313,17 @@ describe("Fedizen's side sends no posts: the hub checks Home itself", () => {
     let cancelled = 0;
     const bytes = new Uint8Array([7]);
     const upstream = new ReadableStream<Uint8Array>({
-      start(c) { c.enqueue(bytes); },
+      start(c) {
+        c.enqueue(bytes);
+        c.enqueue(new Uint8Array([8])); // must NOT drain after withdrawal
+      },
       cancel() { cancelled++; },
     });
     const reader = releaseOnEnd(upstream, done, aborted.signal).getReader();
     expect((await reader.read()).value).toEqual(bytes);
     expect(closeHubForOwner('u1')).toBe(true);
     expect(aborted.signal.aborted).toBe(true);
-    expect((await reader.read()).done).toBe(true);
+    await expect(reader.read()).rejects.toThrow('Atlas live owner authorization withdrawn');
     expect(cancelled).toBe(1);
     expect(touchHub('u2', other.id)).toBe(true);
     expect(upstreams[0].closed).toBe(true);
