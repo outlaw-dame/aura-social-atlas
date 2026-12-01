@@ -13,7 +13,8 @@ import {
 import type { FediPoll, FedizenPost } from '@/lib/fedizen-feed';
 import { recordSignal } from '@/lib/moderation-signals';
 import { revokeOriginReplies } from './originRepliesCache';
-import { revokeOwnerDeviceFeeds } from '@/lib/device-cache-policy';
+import { revokeOwnerDeviceFeeds, evictRefusedOwnerRead } from '@/lib/device-cache-policy';
+import { deviceCacheEpoch } from '@/lib/device-feed-cache';
 
 /** Every feed that can show a post: after an edit or delete they all read Fedizen again. */
 const FEEDS = ['fedizen-home', 'bonfire-native-home', 'fedizen-saved', 'fedizen-foryou', 'fedizen-tag-feed', 'fedizen-circle-feed', 'fedizen-search-posts'];
@@ -132,7 +133,11 @@ export function useFollowRequests() {
   const read = useServerFn(getFollowRequests), answer = useServerFn(answerFollowRequest);
   const q = useQuery({
     queryKey: ['fedizen-follow-requests', user?.id],
-    queryFn: () => read({ data: { expectedAtlasUserId: user!.id } }),
+    queryFn: async () => {
+      const uid = user!.id;
+      const epoch = deviceCacheEpoch(uid);
+      return evictRefusedOwnerRead(qc, uid, epoch, await read({ data: { expectedAtlasUserId: uid } }));
+    },
     enabled: !!user, staleTime: 30_000,
   });
   const [error, setError] = useState<string | null>(null);

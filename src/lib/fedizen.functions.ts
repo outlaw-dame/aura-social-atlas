@@ -239,10 +239,13 @@ export const getGroupedNotifications = createServerFn({ method: 'GET' }).middlew
     const { FILTER_TYPES } = await import('./fedizen-feed');
     const cursor = data.max ? encodeURIComponent(data.max) : null;
     if (cursor && !PAGE_CURSOR.test(cursor)) return { groups: [], error: 'unavailable' };
-    const t = await tokenFor(context.userId);
+    let t: Awaited<ReturnType<typeof tokenFor>>;
+    try { t = await tokenFor(context.userId); }
+    catch { return { groups: [], error: 'authorization-unverified' }; }
     if (!t) return { groups: [], error: 'not-connected' };
+    return witnessedPrivateRead(context.userId, t.access_token, async () => {
     const types = (FILTER_TYPES[data.filter] ?? []).map(x => `&types%5B%5D=${x}`).join('');
-    const r = await fedizenGet(t.access_token, `/api/v2/notifications?limit=40${types}${cursor ? `&max_id=${cursor}` : ''}`).catch(() => null);
+    const r = await fedizenGet(t.access_token, `/api/v2/notifications?limit=40${types}${cursor ? `&max_id=${cursor}` : ''}`, { freshProvider: true }).catch(() => null);
     if (!r || r.status !== 200) return { groups: [], error: r ? problem(r.status) : 'unavailable' };
     const page = r.data[0] as Parameters<typeof fromGroupedNotifications>[0];
     // Whose post a reply answers tells "replied to you" from a reply elsewhere: only looked up when a page has replies.
@@ -253,6 +256,7 @@ export const getGroupedNotifications = createServerFn({ method: 'GET' }).middlew
     const faces = await actorAvatars(groups.flatMap(g => g.people.flatMap(p => (!p.avatar && p.actor ? [p.actor] : []))), 1000);
     const withFaces = faces.size ? groups.map(g => ({ ...g, people: g.people.map(p => (!p.avatar && p.actor && faces.get(p.actor) ? { ...p, avatar: faces.get(p.actor) } : p)) })) : groups;
     return { groups: withFaces, ...(r.next ? { next: r.next } : {}) };
+    }, error => ({ groups: [], error }));
   });
 
 /** The reader's own Fedizen account id, from their handle (kept per handle for this server instance's life). */
@@ -447,6 +451,26 @@ async function connection(userId: string, write = false): Promise<{ error: 'not-
   if (!t) return { error: 'not-connected' as const };
   if (write && !hasScope(t.scope, 'write')) return { error: 'needs-permission' as const };
   return { token: t.access_token };
+}
+
+/**
+ * Existing Phase 12 owner-grant boundary for another PRIVATE REST family.
+ * Never publish a partial owner-specific response on failed pre/postflight.
+ * Stale content epochs are distinct from revoked grants: an overlapping
+ * like/bookmark write is retryable, not a reason to permanently disconnect.
+ */
+async function witnessedPrivateRead<T>(
+  ownerId: string, token: string, read: () => Promise<T>,
+  blank: (error: Problem) => T,
+): Promise<T> {
+  const { authorizedOwnerReadBatch, bodylessProviderDenial } =
+    await import('./durable-owner-grant.server');
+  const batch = await authorizedOwnerReadBatch(ownerId, token, read, {
+    denialOf: bodylessProviderDenial,
+  });
+  return batch.authorized ? batch.value : blank(
+    batch.providerDenial ?? (batch.superseded ? 'unavailable' : 'authorization-unverified'),
+  );
 }
 
 /** Your Fedizen bookmarks, newest first. Each post keeps the audience its author gave it. */
