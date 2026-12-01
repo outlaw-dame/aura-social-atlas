@@ -118,6 +118,15 @@ describe('Fedizen local-first disconnect / P0 #325', () => {
     expect(body).toContain("if (!conn) return { revoked: false };");
     expect(body).toContain("const clientId = conn.client_id === null ? null :");
     expect(body).toContain("if (!UUID.test(expectedConsentGeneration) || generation !== expectedConsentGeneration)");
+    // Stale-old-tab requests must not tombstone a NEW grant locally merely
+    // because the downstream versioned SQL CAS would reject it.
+    const preflight = body.indexOf(".select('cache_generation').eq('user_id', userId).maybeSingle()");
+    const localBegin = body.indexOf("beginConnectionChange(userId)");
+    const staleRefusal = body.indexOf("if (observed.cache_generation !== expectedConsentGeneration)");
+    expect(preflight).toBeGreaterThan(0);
+    expect(staleRefusal).toBeGreaterThan(preflight);
+    expect(localBegin).toBeGreaterThan(staleRefusal);
+    expect(localBegin).toBeLessThan(localDelete);
     const fn = readFileSync('src/lib/fedizen.functions.ts', 'utf8');
     expect(fn).toContain('expectedConsentGeneration: z.string().uuid()');
     expect(fn).toContain('disconnect(context.userId, data.expectedConsentGeneration)');
