@@ -14,9 +14,12 @@ const B = '22222222-2222-4222-8222-222222222222';
 const OLD = '33333333-3333-4333-8333-333333333333';
 const NEW = '44444444-4444-4444-8444-444444444444';
 const BG = '55555555-5555-4555-8555-555555555555';
-const replaced = (old=OLD, id=A) => ({ eventType: 'UPDATE', old: { owner_id: id, consent_generation: old },
-  new: { owner_id: id, consent_generation: NEW } });
-const deleted = (old=OLD, id=A) => ({ eventType: 'DELETE', old: { owner_id: id, consent_generation: old } });
+const replaced = (old=OLD, id=A) => ({
+  event: 'retire', payload: { owner_id: id, previous_generation: old },
+});
+const deleted = (old=OLD, id=A) => ({
+  event: 'retire', payload: { owner_id: id, previous_generation: old },
+});
 const originals = {
   enabled: ownerSignalDeps.enabled,
   client: ownerSignalDeps.client,
@@ -47,12 +50,13 @@ describe('server-only canonical connection-change notifications', () => {
     expect(parseRemoteGrantRetirement(replaced())).toEqual({ownerId:A,previousGeneration:OLD});
     expect(parseRemoteGrantRetirement(deleted())).toEqual({ownerId:A,previousGeneration:OLD});
     for (const bad of [
-      undefined, null, [], {}, {eventType:'INSERT',new:{owner_id:A,consent_generation:NEW}},
-      {eventType:'UPDATE',old:{owner_id:'not-uuid',consent_generation:OLD}},
-      {eventType:'UPDATE',old:{owner_id:A,consent_generation:'old-token'}},
-      {eventType:'UPDATE',old:{owner_id:A}},
-      {eventType:'UPDATE',old:{owner_id:'00000000-0000-0000-0000-000000000000',consent_generation:OLD}},
-      {eventType:'SELECT',old:{owner_id:A,consent_generation:OLD}},
+      undefined, null, [], {}, {eventType:'DELETE',old:{owner_id:A,consent_generation:OLD}},
+      {event:'INSERT',payload:{owner_id:A,previous_generation:OLD}},
+      {event:'retire',payload:{owner_id:'not-uuid',previous_generation:OLD}},
+      {event:'retire',payload:{owner_id:A,previous_generation:'old-token'}},
+      {event:'retire',payload:{owner_id:A}},
+      {event:'retire',payload:{owner_id:'00000000-0000-0000-0000-000000000000',previous_generation:OLD}},
+      {event:'other',payload:{owner_id:A,previous_generation:OLD}},
     ]) expect(parseRemoteGrantRetirement(bad)).toBeNull();
   });
 
@@ -61,8 +65,9 @@ describe('server-only canonical connection-change notifications', () => {
     let status: ((v:string)=>void) | undefined;
     let removals = 0;
     const channel = {
-      on(_type: string, opts: {table: string}, fn:(payload:unknown)=>void) {
-        expect(opts.table).toBe('atlas_live_owner_grant_signals');
+      on(type: string, opts: {event: string}, fn:(payload:unknown)=>void) {
+        expect(type).toBe('broadcast');
+        expect(opts.event).toBe('retire');
         changes=fn; return this;
       },
       subscribe(cb:(v:string)=>void) { joins++; status=cb; cb('SUBSCRIBED'); return this; },
@@ -100,7 +105,7 @@ describe('server-only canonical connection-change notifications', () => {
     console.warn=()=>{warnings++;};
     try {
       expect(dispatchRemoteGrantRetirement(deleted())).toBe(true);
-      expect(dispatchRemoteGrantRetirement({eventType:'INSERT',new:{owner_id:A}})).toBe(false);
+      expect(dispatchRemoteGrantRetirement({event:'different',payload:{owner_id:A}})).toBe(false);
       expect(called).toEqual([A]);
       expect(warnings).toBe(1);
     } finally { bad();good();console.warn=old; }
