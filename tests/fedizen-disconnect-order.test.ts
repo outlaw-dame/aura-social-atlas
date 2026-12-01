@@ -70,16 +70,20 @@ describe('Fedizen local-first disconnect / P0 #325', () => {
     const server = readFileSync('src/lib/fedizen.server.ts', 'utf8');
     const body = server.slice(server.indexOf('export async function disconnect('),
       server.indexOf('/** Server-side schema projection', server.indexOf('export async function disconnect(')));
-    const apps = body.indexOf('await issuingApps(db, userId)');
+    const issuer = body.indexOf('await issuingClientId(db, userId)');
     const coordinator = body.indexOf('withdrawThenRevoke(async () =>');
     const localDelete = body.indexOf("await db.rpc('atlas_disconnect_fedizen_grant'");
     const localFence = body.indexOf('await forgetConnection(userId);', localDelete);
-    const remote = body.indexOf('() => revokeFedizenToken(conn.access_token, apps)');
-    expect(apps).toBeGreaterThan(0);
-    expect(apps).toBeLessThan(coordinator);
+    const registry = body.indexOf('await issuingApps(db, clientId)');
+    const remote = body.indexOf('async () => revokeFedizenToken(conn.access_token,');
+    expect(issuer).toBeGreaterThan(0);
+    expect(issuer).toBeLessThan(coordinator);
     expect(coordinator).toBeLessThan(localDelete);
     expect(localDelete).toBeLessThan(localFence);
     expect(localFence).toBeLessThan(remote);
+    expect(localFence).toBeLessThan(registry);
+    // There may be no slow OAuth registration scan until after the exact
+    // owner row has been atomically removed, even for a legacy registration.
     expect(body).toContain('p_grant_sha256: await grantSha256(conn.access_token)');
     expect(body).toContain('if (data !== true) return false;');
     expect(body).not.toContain('await revokeFedizenToken(conn.access_token, await issuingApps(db, userId))');

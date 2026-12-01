@@ -473,9 +473,17 @@ const parseApps = (rows: unknown[] | null) => (rows ?? []).map(parseFedizenOAuth
  * The registration that issued a user's grant (recorded since migration 0005). A connection from before then, or a
  * database without the column, gets every registration, newest first — none left out, so no grant stays live.
  */
-async function issuingApps(db: Awaited<ReturnType<typeof admin>>, userId: string): Promise<OAuthApp[]> {
-  const { data: rec, error } = await db.from('fedizen_connections').select('client_id').eq('user_id', userId).maybeSingle();
-  const clientId = !error && typeof (rec as { client_id?: unknown } | null)?.client_id === 'string' ? (rec as { client_id: string }).client_id : null;
+async function issuingClientId(db: Awaited<ReturnType<typeof admin>>, userId: string): Promise<string | null> {
+  // Capture one indexed piece of metadata, not its secret. Lookup of OAuth
+  // registration credentials happens AFTER the canonical CAS, so a slow
+  // registry cannot keep another replica's old owner row available.
+  const { data: rec, error } = await db.from('fedizen_connections')
+    .select('client_id').eq('user_id', userId).maybeSingle();
+  return !error && typeof (rec as { client_id?: unknown } | null)?.client_id === 'string'
+    ? (rec as { client_id: string }).client_id : null;
+}
+
+async function issuingApps(db: Awaited<ReturnType<typeof admin>>, clientId: string | null): Promise<OAuthApp[]> {
   if (clientId) {
     const { data } = await db.from('fedizen_oauth_apps').select('client_id, client_secret').eq('client_id', clientId).limit(1);
     const own = parseApps(data);
@@ -512,10 +520,10 @@ export async function disconnect(userId: string): Promise<{ revoked: boolean }> 
     const conn = await connectionFor(db, userId);
     if (conn?.access_token) retireAccountGrant(await accountKey(conn.access_token));
     if (!conn?.access_token) return { revoked: false };
-    // Resolve the issuing OAuth registration WHILE the row exists; only the
-    // registration metadata is retained. Never revoke a newly replaced grant
-    // if our compare-and-delete fails.
-    const apps = await issuingApps(db, userId);
+    // Capture only the old row's issuing client_id while it exists. Look up
+    // actual OAuth app secrets AFTER the local CAS commits: slow registry
+    // scans must not extend the old grant's visibility on another replica.
+    const clientId = await issuingClientId(db, userId);
     const { withdrawThenRevoke } = await import('./fedizen-disconnect-order');
     const revoked = await withdrawThenRevoke(async () => {
       // Atomic service-role SQL CAS: no bearer in URL parameters or logs.
@@ -532,7 +540,7 @@ export async function disconnect(userId: string): Promise<{ revoked: boolean }> 
       await forgetConnection(userId);
       retireAccountGrant(await accountKey(conn.access_token));
       return true;
-    }, () => revokeFedizenToken(conn.access_token, apps));
+    }, async () => revokeFedizenToken(conn.access_token, await issuingApps(db, clientId)));
     return { revoked };
   } finally {
     // Keep the retirement tombstone (separate bounded table), but release

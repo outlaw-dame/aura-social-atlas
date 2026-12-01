@@ -8,7 +8,7 @@ The existing `disconnect(userId)` locally retired the process-known token, then 
 
 ## Fix and durable invariant
 
-The connection change still begins with local token/moderation fencing and a server-only `connectionFor` read. To preserve the issuing OAuth registration, metadata is retrieved while the old owner row exists. The handler then calls `withdrawThenRevoke`:
+The connection change still begins with local token/moderation fencing and a server-only `connectionFor` read. To preserve the issuing OAuth registration, only its `client_id` is read from the old owner row. **The potentially slower lookup of OAuth-app secrets and any legacy fallback registration scan is delayed until after the successful atomic deletion.** The handler then calls `withdrawThenRevoke`:
 
 1. **Withdraw** with one service-role `atlas_disconnect_fedizen_grant(p_user_id, p_grant_sha256)` RPC, matching the exact old bearer hash atomically. Missing migration, SQL failure or false CAS means the remote revoke callback **never starts**. A concurrent replacement cannot be deleted by the old token's SHA. No raw bearer travels in a URL, log or client response.
 2. **Fence the local process immediately after the successful CAS** via `forgetConnection(userId)` and `retireAccountGrant(key)`; the owner row has already been removed from PostgreSQL.
@@ -23,7 +23,7 @@ The coordinator is a pure, minimal two-callback helper so tests can freeze the r
 - **#325 remains OPEN:** another replica might hold the old OAuth bearer in its 15-second token cache or a private batch until a durable, enabled grant witness rejects it; the unmerged Phase 10–14 SQL pre/postflight is OFF and itself cannot close the final delivery race. The local-first CAS removes the long *remote revoke delay* from the canonical DB row, not all stale-body/stream risks.
 - **#344 remains OPEN:** current provider does not expose an accepted durable, owner-scoped revision for already cached older posts after edits, deletes, audience or moderation changes. Grant deletion is not a content revision.
 - Remote bearer revocation's best-effort status remains separate from Atlas's local deletion. A previously issued bearer might still be valid directly at Fedizen if its issuer is unreachable; OAuth owner should be able to revoke it at Fedizen.
-- The issuing OAuth registration lookup happens before the atomic CAS, while the old row exists. The improvement closes the potentially much longer network wait, but cannot certify cross-replica linearizability during this metadata lookup. Further work must include a fully fenced distributed owner-grant admission contract.
+- One indexed `client_id` metadata lookup happens before the atomic CAS, while the old row exists. Credential lookup and any legacy registration scanning happen **after** CAS. This removes the potentially long credential lookup and remote issuer wait from the canonical grant visibility window, but cannot certify cross-replica linearizability during the two remaining DB reads. Further work must include a fully fenced distributed owner-grant admission contract.
 - An OAuth provider unexpectedly reissuing the exact same bearer during concurrent reconnection, provider 401/403 behavior and two-real-Railway-replica failure tests remain mandatory acceptance scenarios. No assertion of completed production certification without them.
 
 ## Acceptance and risk controls
