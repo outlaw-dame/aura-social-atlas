@@ -78,7 +78,8 @@ export function useEditPost(statusId: string | null) {
       const epoch = deviceCacheEpoch(owner);
       const response = await read({ data: { expectedAtlasUserId: owner, statusId: statusId! } });
       await evictRefusedOwnerRead(qc, owner, epoch, 'fedizen-post-source:' + statusId,
-        { error: response.ok ? undefined : response.error });
+        { error: response.ok ? undefined : response.error,
+          ...(response.ok ? { text: response.text } : {}) });
       return response;
     },
     enabled: !!user && !!statusId, staleTime: 0, gcTime: 0,

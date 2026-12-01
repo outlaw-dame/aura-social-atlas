@@ -228,6 +228,57 @@ describe('Phase 14 private owner read families', () => {
     qc.clear();
   });
 
+  test('partial For You body repopulation still triggers next distinct source revocation', async () => {
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const key = ['fedizen-foryou', A];
+    await evictRefusedOwnerRead(qc, A, deviceCacheEpoch(A),
+      'fedizen-notification-groups:all', { groups: [], error: 'needs-permission' });
+    const firstEpoch = deviceCacheEpoch(A);
+    // Fedizen Home succeeded but Groups timed out; its returned Home posts
+    // are nevertheless private content cached by the For You consumer.
+    const partial = { posts: [{ id: 'personal-post' }], missing: ['groups'] };
+    await evictRefusedOwnerRead(qc, A, firstEpoch, 'fedizen-foryou', partial);
+    qc.setQueryData(key, partial);
+    await evictRefusedOwnerRead(qc, A, firstEpoch, 'fedizen-follow-requests',
+      { people: [], error: 'expired' });
+    expect(deviceCacheEpoch(A)).toBe(firstEpoch + 1);
+    expect(qc.getQueryData(key)).toBeUndefined();
+    qc.clear();
+  });
+
+  test('external epoch clear discards previous-generation refusal source markers', async () => {
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    await evictRefusedOwnerRead(qc, A, deviceCacheEpoch(A),
+      'fedizen-notification-groups:all', { groups: [], error: 'expired' });
+    await clearDeviceFeedCache(A); // another tab disconnect/reconnect
+    await evictRefusedOwnerRead(qc, A, deviceCacheEpoch(A),
+      'fedizen-messages', { conversations: [], error: 'not-connected' });
+    const newEpoch = deviceCacheEpoch(A);
+    const key = ['fedizen-saved', A];
+    await evictRefusedOwnerRead(qc, A, newEpoch, 'fedizen-saved',
+      { posts: [{ id: 'new-connection-private' }] });
+    qc.setQueryData(key, { posts: [{ id: 'new-connection-private' }] });
+    // The old Activity marker must NOT prevent this new-epoch denial purge.
+    await evictRefusedOwnerRead(qc, A, newEpoch,
+      'fedizen-notification-groups:all', { groups: [], error: 'expired' });
+    expect(deviceCacheEpoch(A)).toBe(newEpoch + 1);
+    expect(qc.getQueryData(key)).toBeUndefined();
+    qc.clear();
+  });
+
+  test('previously denied source that republished partial bodies must purge on renewed denial', async () => {
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    await evictRefusedOwnerRead(qc, A, deviceCacheEpoch(A), 'fedizen-foryou',
+      { posts: [], missing: [], error: 'expired' });
+    const epoch = deviceCacheEpoch(A);
+    await evictRefusedOwnerRead(qc, A, epoch, 'fedizen-foryou',
+      { posts: [{ id: 'partial-private' }], missing: ['groups'] });
+    await evictRefusedOwnerRead(qc, A, epoch, 'fedizen-foryou',
+      { posts: [], missing: [], error: 'expired' });
+    expect(deviceCacheEpoch(A)).toBe(epoch + 1);
+    qc.clear();
+  });
+
   test('unrelated success cannot release a persistently denied Activity source', async () => {
     const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     const first = deviceCacheEpoch(A);

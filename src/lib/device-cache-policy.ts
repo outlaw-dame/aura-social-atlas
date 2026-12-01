@@ -102,8 +102,12 @@ export const ownerFeedAuthorizationRefused = (error: unknown): boolean =>
  */
 // Source-specific refusal latch: successful unrelated reads do not rehabilitate
 // a denied Activity or feed. Bounded to avoid hostile tag/search key growth.
-type RefusalLatch = { epoch: number; deniedSources: Set<string>; repopulated: boolean };
-const MAX_DENIED_SOURCES = 64;
+type RefusalLatch = {
+  epoch: number;
+  deniedSources: Set<string>;
+  repopulatedSources: Set<string>;
+};
+const MAX_SOURCES = 64;
 const SATURATED = '*';
 const refusedOwnerEpochs = new WeakMap<QueryClient, Map<string, RefusalLatch>>();
 function refusalLatches(qc: QueryClient): Map<string, RefusalLatch> {
@@ -111,68 +115,83 @@ function refusalLatches(qc: QueryClient): Map<string, RefusalLatch> {
   if (!map) { map = new Map(); refusedOwnerEpochs.set(qc, map); }
   return map;
 }
-function rememberRefusal(latch: RefusalLatch, sourceKey: string): void {
-  if (latch.deniedSources.has(SATURATED)) return;
-  if (latch.deniedSources.size >= MAX_DENIED_SOURCES) {
-    latch.deniedSources.clear();
-    latch.deniedSources.add(SATURATED);
+function rememberSource(set: Set<string>, sourceKey: string): void {
+  if (set.has(SATURATED)) return;
+  if (set.size >= MAX_SOURCES) {
+    set.clear();
+    set.add(SATURATED);
     return;
   }
-  latch.deniedSources.add(sourceKey);
+  set.add(sourceKey);
 }
-/** Missing For You sources signal a partial provider read, not recovery.
- * Never unlock denied-source caches on a partial answer. */
+/** An incomplete For You result is NOT recovery; its returned bodies can
+ * still repopulate caches and must be evicted on a subsequent new refusal. */
 function completeOwnerRecovery(result: { error?: unknown; missing?: unknown }): boolean {
   if (result.error) return false;
   if ('connected' in result && result.connected === false) return false;
   if (result.missing === undefined) return true;
   return Array.isArray(result.missing) && result.missing.length === 0;
 }
+function containsPrivateBody(result: unknown): boolean {
+  if (!result || typeof result !== 'object' || Array.isArray(result)) return false;
+  const record = result as Record<string, unknown>;
+  return ['posts', 'people', 'groups', 'conversations', 'notices', 'circles',
+    'audiences', 'tags', 'items'].some(k => Array.isArray(record[k]) && record[k].length > 0) ||
+    (typeof record.text === 'string' && record.text.length > 0);
+}
 export async function evictRefusedOwnerRead<T extends { error?: unknown }>(
   qc: QueryClient, uid: string, readEpoch: number, sourceKey: string, result: T,
 ): Promise<T> {
-  // Never return an old-generation private body to TanStack Query, even if
-  // that delayed response must not evict a newly connected owner's cache.
-  // Query cancellation ordinarily handles this, but an uncooperative fetcher
-  // or suspended tab may finish late; the final boundary must be independent.
+  // An earlier OAuth/device generation must never insert a previous owner's
+  // private body into Query after reconnect, regardless of Query cancellation.
   if (!uid || !sourceKey || readEpoch !== deviceCacheEpoch(uid))
     throw new Error('Private owner read generation superseded');
   const latches = refusalLatches(qc);
   const active = latches.get(uid);
   const complete = completeOwnerRecovery(result);
+  const bodyReturned = containsPrivateBody(result);
   if (!ownerFeedAuthorizationRefused(result.error)) {
     if (active?.epoch === readEpoch && active.deniedSources.has(SATURATED)) {
-      // Once distinct denials exceed the bounded source map, no successful
-      // private body is allowed back until an explicit new cache/grant epoch.
-      if (complete) throw new Error('Owner denial source capacity exceeded');
+      // Bounded denial saturation: refuse any personal body or purported
+      // recovery until a new independently fenced grant/cache epoch.
+      if (complete || bodyReturned) throw new Error('Owner denial source capacity exceeded');
       return result;
     }
-    if (complete && active?.epoch === readEpoch) {
-      // Only the same source can clear its denial. A different successful
-      // source can repopulate owner content, which a NEW denial must purge.
-      active.deniedSources.delete(sourceKey);
-      active.repopulated = true;
-      if (!active.deniedSources.size) latches.delete(uid);
+    if (active?.epoch === readEpoch) {
+      if (bodyReturned || complete) rememberSource(active.repopulatedSources, sourceKey);
+      // A partial For You 200 with missing source(s) must RETAIN its denial
+      // marker even though other posts were displayed and cached.
+      if (complete) {
+        active.deniedSources.delete(sourceKey);
+        if (!active.deniedSources.size) latches.delete(uid);
+      }
     }
     return result;
   }
   if (active?.epoch === readEpoch) {
-    if (active.deniedSources.has(sourceKey) || active.deniedSources.has(SATURATED))
-      return result; // duplicate refusal; no refetch cycle
-    if (!active.repopulated) {
-      rememberRefusal(active, sourceKey);
-      return result; // no new private cache content since last purge
+    if (active.deniedSources.has(SATURATED)) return result;
+    const repeated = active.deniedSources.has(sourceKey);
+    // Repeated 403 on a persistently denied source cannot recursively purge
+    // because a DIFFERENT source successfully refreshed the owner's caches.
+    const sameSourceRepopulated = active.repopulatedSources.has(sourceKey) ||
+      active.repopulatedSources.has(SATURATED);
+    if (repeated && !sameSourceRepopulated) return result;
+    if (!repeated && !active.repopulatedSources.size) {
+      rememberSource(active.deniedSources, sourceKey);
+      return result; // no private repopulation since last purge
     }
   }
-  // A NEW refusal after another source successfully repopulated private
-  // data is fresh negative evidence. Evict ALL owner representations once.
+  // A NEW source denial after content repopulation, or a previously denied
+  // source that itself repopulated partial bodies, revokes those bodies.
   const purging = revokeOwnerDeviceFeeds(qc, uid);
   const latch: RefusalLatch = {
     epoch: deviceCacheEpoch(uid),
-    deniedSources: new Set(active?.deniedSources ?? []),
-    repopulated: false,
+    // Only copy markers from THIS epoch. External tab disconnect/reconnect
+    // must not transplant stale old-generation denials into a new session.
+    deniedSources: active?.epoch === readEpoch ? new Set(active.deniedSources) : new Set(),
+    repopulatedSources: new Set(),
   };
-  rememberRefusal(latch, sourceKey);
+  rememberSource(latch.deniedSources, sourceKey);
   latches.set(uid, latch);
   while (latches.size > 1_000) latches.delete(latches.keys().next().value!);
   await purging;
