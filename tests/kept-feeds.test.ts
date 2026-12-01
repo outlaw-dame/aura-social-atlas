@@ -47,7 +47,7 @@ describe('For You and Local kept on this device', () => {
     const src = readFileSync('src/components/social/useFeeds.ts', 'utf8');
     // New older pages need a live first page, never a disk-restored one.
     expect(src).toContain('!!id && !!d && !d.error);');
-    expect(src).toContain('!!id && !!q.data && !q.data.error);');
+    expect(src).toContain('!!id && !!data && !data.error);');
     expect(src).not.toContain('initialData: kept.data');
     expect(src).not.toContain('readKeptFeed<');
   });
