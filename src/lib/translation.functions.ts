@@ -213,7 +213,8 @@ export const translateWithInstance = createServerFn({ method: 'POST' })
       if (translated.status !== 200) return {
         error: translated.status === 429 ? 'rate-limited'
           : [404, 405, 501].includes(translated.status) ? 'unsupported-instance'
-          : translated.status === 401 || translated.status === 403 ? 'not-public'
+          : translated.status === 401 ? 'not-connected'
+          : translated.status === 403 ? 'unsupported-instance'
           : 'unavailable',
       };
       const { instanceTranslationPatch } = await import('./translation/instance');

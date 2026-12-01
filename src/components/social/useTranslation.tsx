@@ -336,8 +336,13 @@ export function usePostTranslation(post: FedizenPost): PostTranslation {
   const t = useTranslatable(item);
   const shown = useMemo(() => {
     if (!t.done) return post;
-    if (t.done.engine === 'instance' && t.done.instancePatch)
-      return { ...post, ...t.done.instancePatch };
+    if (t.done.engine === 'instance' && t.done.instancePatch) {
+      // A plain instance translation has no rich field. Do not retain the
+      // original language's formatting tree, which otherwise overrides the
+      // new translated paragraphs when a server serializer omits undefined.
+      const { rich: _originalRich, ...base } = post;
+      return { ...base, ...t.done.instancePatch };
+    }
     try { return translationJob(post, t.done.mode).build(t.done.texts); } catch { return post; }
   }, [t.done, post]);
   return { ref: t.ref, shown, shownLang: t.done ? t.target : post.language, line: t.line };

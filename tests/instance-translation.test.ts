@@ -151,6 +151,7 @@ describe('bounded connected-instance transport', () => {
     expect(ui).toContain('instanceStatus: !!item.verifyStatusId && manual');
     expect(ui).toContain("prefs.cloud !== 'instance' && cloudReady");
     expect(ui).toContain('translationPayloadDigest(job.texts)');
+    expect(ui).toContain('const { rich: _originalRich, ...base } = post;');
     const desktop = readFileSync('src/components/social/TranslationSettings.tsx', 'utf8');
     const mobile = readFileSync('src/components/f7/TranslationSettings.tsx', 'utf8');
     expect(desktop).toContain("'instance', 'deepl'");
