@@ -11,7 +11,7 @@ import { mergeNativeBonfirePages, nativeCardsToRead, nextNativeHomeCursor, recon
 import { isEmbeddedPreview } from '@/lib/bonfire-auth';
 import { broadcastDeviceCacheClear } from '@/lib/device-cache-signals';
 import { useDeviceFeedReady } from './useDeviceFeedCache';
-import { revokeOwnerDeviceFeeds } from '@/lib/device-cache-policy';
+import { revokeOwnerDeviceFeeds, evictRefusedOwnerRead } from '@/lib/device-cache-policy';
 
 /** Personal, server-authorized Fedizen feed; cached only under the Atlas user ID. */
 export function useFedizen() {

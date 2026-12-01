@@ -591,7 +591,8 @@ export const getFedizenAudiences = createServerFn({ method: 'GET' }).middleware(
     assertFedizenSessionIntent(data.expectedAtlasUserId, context.userId);
     const c = await connection(context.userId).catch(() => ({ error: 'authorization-unverified' as const }));
     if ('error' in c) return { audiences: [], error: c.error };
-    return witnessedPrivateRead(context.userId, c.token, async () => {
+    return witnessedPrivateRead(context.userId, c.token,
+      async (): Promise<{ audiences: import('./fedizen-circles').FedizenAudience[]; error?: Problem }> => {
     try {
       const { readMyAudiences } = await import('./fedizen-circles.server');
       return { audiences: await readMyAudiences(c.token) };
