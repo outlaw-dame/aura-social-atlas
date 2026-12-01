@@ -11,9 +11,10 @@ describe('Fedizen owner connection transitions close active local streams', () =
     const body = source.slice(from, to);
     expect(body).toContain('connections.delete(userId)');
     expect(body).toContain('retireAccountGrant(await accountKey(previous.resolved.access_token))');
-    expect(body).toContain('closeHubForOwner(userId)');
-    expect(body).toContain('closeLiveUpstreamsForOwner(userId)');
-    expect(body.indexOf('closeHubForOwner(userId)')).toBeLessThan(body.indexOf('closeLiveUpstreamsForOwner(userId)'));
+    expect(body).toContain('localOwnerConnectionChanged(userId)');
+    expect(source.slice(source.indexOf('export function beginConnectionChange'), source.indexOf('export async function tokenFor')))
+      .toContain('localOwnerConnectionChanged(userId)');
+    expect(source).toContain("import { localOwnerConnectionChanged } from './owner-connection-change.server'");
     // Two direct connection-change entry points still await the same shared fence.
     expect(source.slice(source.indexOf('export async function finishConnect'), from))
       .toContain('await forgetConnection(userId)');

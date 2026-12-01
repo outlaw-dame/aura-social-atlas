@@ -28,6 +28,7 @@
  */
 import { DurableStream } from '@durable-streams/client';
 import { openUpstream, type Outgoing } from './live.server';
+import { onLocalOwnerConnectionChange } from './owner-connection-change.server';
 import { fromStatuses, type FedizenPost } from './fedizen-feed';
 import type { DurableConfig } from './assistant/durable.server';
 
@@ -367,6 +368,7 @@ export function closeHubForOwner(userId: string): boolean {
   close(h);
   return true;
 }
+onLocalOwnerConnectionChange(closeHubForOwner);
 
 /** Whether `id` is this person's open hub; marks it read. */
 export function touchHub(userId: string, id: string): boolean {

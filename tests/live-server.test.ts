@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, test } from 'bun:test';
 
 const { liveStream, liveDeps, openUpstream, closeLiveUpstreamsForOwner } = await import('../src/lib/live.server');
+const { localOwnerConnectionChanged } = await import('../src/lib/owner-connection-change.server');
 // No module mocks (they'd leak into other test files): the stream's own seam.
 liveDeps.server = async () => ({
   tokenFor: async (uid: string) => (uid === 'u1' ? { access_token: 'secret-token' } : null),
@@ -50,7 +51,7 @@ describe('owner-scoped live socket withdrawal', () => {
       await new Promise(r => setTimeout(r, 20));
       expect(a).toEqual(['ready']);
       expect(b).toEqual(['ready']);
-      expect(closeLiveUpstreamsForOwner('owner-A')).toBe(1);
+      localOwnerConnectionChanged('owner-A');
       expect(closeLiveUpstreamsForOwner('owner-A')).toBe(0);
       expect(aDone).toBe(1);
       expect(bDone).toBe(0);

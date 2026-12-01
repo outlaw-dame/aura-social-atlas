@@ -14,6 +14,7 @@
  * Durable Stream so tabs resume without missing events).
  */
 import { FEDIZEN, fromStatuses } from './fedizen-feed';
+import { onLocalOwnerConnectionChange } from './owner-connection-change.server';
 import { fromBonfireSse, fromMastoFrame, readSse, toSse, type LiveEvent } from './live-events';
 
 const MAX_MS = 25 * 60_000, HEARTBEAT_MS = 25_000;
@@ -58,6 +59,7 @@ export function closeLiveUpstreamsForOwner(ownerId: string): number {
   for (const close of closing) close();
   return closing.length;
 }
+onLocalOwnerConnectionChange(closeLiveUpstreamsForOwner);
 
 
 /**

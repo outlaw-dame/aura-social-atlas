@@ -14,9 +14,11 @@ terminate already established WebSockets or SSE subscriptions.
 `openUpstream` now registers only a per-owner closure (never the bearer).
 `closeLiveUpstreamsForOwner` closes **this worker's** direct fallback and
 hub upstreams. `closeHubForOwner` invalidates the current owner hub ID, stops
-its timers, and closes its owned stream. `forgetConnection`, awaited during
-connection replacement and matching disconnect, invokes both after local token
-retirement. The registry removes closures on every normal/failure termination.
+its timers, and closes its owned stream. Both live transport modules register with a tiny synchronous, server-only
+owner-change notification bus. `beginConnectionChange` and `forgetConnection`
+notify the already-loaded transport subscribers without importing them, so a
+failed optional live-module load cannot block canonical PostgreSQL withdrawal.
+The active registry removes closures on normal and failed termination.
 A different owner remains live; late WebSocket events after local withdrawal
 are suppressed by the existing `closed` guard.
 

@@ -9,6 +9,7 @@ import { FEDIZEN_USER_AGENT, transportDetail, type FedizenTransportFailure } fro
 import { FEDIZEN, FEDIZEN_API_SCOPE } from './fedizen-feed';
 import { accountKey, accountReadEpoch, accountGrantEpoch, isCurrentReadEpoch, isCurrentGrantEpoch, isUsableAccountGrant, retireAccountGrant, validateAccountGrant, activateAccountGrantAfterConnect, grantSha256, cachedStatus, forgetAccountReads, holdForLimit, keepStatus, noteRateLimited, waitLeft } from './fedizen-rate-limit';
 import { forgetModeration } from './moderation-cache.server';
+import { localOwnerConnectionChanged } from './owner-connection-change.server';
 import { z } from 'zod';
 
 const b64url = (buf: ArrayBuffer | Uint8Array) => btoa(String.fromCharCode(...new Uint8Array(buf))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
@@ -382,6 +383,8 @@ export function beginConnectionChange(userId: string, reserveNewOwner = false): 
   if (knownKey) retireAccountGrant(knownKey);
   connections.delete(userId);
   forgetModeration(userId);
+  // Stop live frames synchronously before any awaited owner-grant mutation.
+  localOwnerConnectionChanged(userId);
   return () => {
     if (ownerGrantKeys.get(userId) === '') ownerGrantKeys.delete(userId);
     connections.delete(userId);
@@ -443,21 +446,15 @@ export async function forgetConnection(userId: string): Promise<void> {
   // snapshots. An unresolved prior tokenFor now resolves NULL after eviction
   // and cannot start any new GET with its old access token.
   forgetModeration(userId);
+  // The optional live transports subscribe without an awaited import: a
+  // failed stream module cannot interrupt canonical PostgreSQL withdrawal.
+  localOwnerConnectionChanged(userId);
   // Await invalidation only for a resolved prior grant; never wait on a
   // Supabase lookup that could stall indefinitely. The caller must await
   // this hash and epoch fence before completing reconnect/disconnect.
   if (previous?.resolved?.access_token) {
     retireAccountGrant(await accountKey(previous.resolved.access_token));
   }
-  // A previous WebSocket/SSE subscription has already authenticated, so
-  // deleting the connection cache does not stop its future private frames.
-  // Close both the shared hub and direct fallback streams on THIS process.
-  // Do not import these modules at startup or couple OAuth to live transport.
-  const [{ closeHubForOwner }, { closeLiveUpstreamsForOwner }] = await Promise.all([
-    import('./live-hub.server'), import('./live.server'),
-  ]);
-  closeHubForOwner(userId);
-  closeLiveUpstreamsForOwner(userId);
 }
 
 /**
