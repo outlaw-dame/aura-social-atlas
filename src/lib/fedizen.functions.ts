@@ -545,8 +545,11 @@ export const getFedizenCircles = createServerFn({ method: 'GET' }).middleware([r
   .handler(async ({ data, context }): Promise<{ circles: FedizenCircle[]; canWrite: boolean; describable: boolean; error?: Problem }> => {
     assertFedizenSessionIntent(data.expectedAtlasUserId, context.userId);
     const { tokenFor, fedizenGet } = await import('./fedizen.server');
-    const t = await tokenFor(context.userId);
+    let t: Awaited<ReturnType<typeof tokenFor>>;
+    try { t = await tokenFor(context.userId); }
+    catch { return { circles: [], canWrite: false, describable: false, error: 'authorization-unverified' }; }
     if (!t) return { circles: [], canWrite: false, describable: false, error: 'not-connected' };
+    return witnessedPrivateRead(context.userId, t.access_token, async () => {
     const canWrite = hasScope(t.scope, 'write');
     try {
       const { readMyCircles } = await import('./fedizen-circles.server');
@@ -554,6 +557,7 @@ export const getFedizenCircles = createServerFn({ method: 'GET' }).middleware([r
     } catch { /* GraphQL couldn't answer: names from REST */ }
     const r = await fedizenGet(t.access_token, '/api/v1/lists');
     return r.status === 200 ? { circles: fromLists(r.data as never), canWrite, describable: false } : { circles: [], canWrite, describable: false, error: problem(r.status) };
+    }, error => ({ circles: [], canWrite: false, describable: false, error }));
   });
 
 /**
@@ -585,14 +589,16 @@ export const getFedizenAudiences = createServerFn({ method: 'GET' }).middleware(
   .inputValidator(d => me.parse(d))
   .handler(async ({ data, context }): Promise<{ audiences: import('./fedizen-circles').FedizenAudience[]; error?: Problem }> => {
     assertFedizenSessionIntent(data.expectedAtlasUserId, context.userId);
-    const c = await connection(context.userId);
+    const c = await connection(context.userId).catch(() => ({ error: 'authorization-unverified' as const }));
     if ('error' in c) return { audiences: [], error: c.error };
+    return witnessedPrivateRead(context.userId, c.token, async () => {
     try {
       const { readMyAudiences } = await import('./fedizen-circles.server');
       return { audiences: await readMyAudiences(c.token) };
     } catch {
-      return { audiences: [], error: 'unavailable' };
+      return { audiences: [], error: 'unavailable' as const };
     }
+    }, error => ({ audiences: [], error }));
   });
 
 /**
@@ -605,8 +611,9 @@ export const getFedizenCircleMembers = createServerFn({ method: 'GET' }).middlew
   .inputValidator(d => me.extend({ id: ulid }).parse(d))
   .handler(async ({ data, context }): Promise<{ people: FedizenPerson[]; followsYou: string[] | null; error?: Problem }> => {
     assertFedizenSessionIntent(data.expectedAtlasUserId, context.userId);
-    const c = await connection(context.userId);
+    const c = await connection(context.userId).catch(() => ({ error: 'authorization-unverified' as const }));
     if ('error' in c) return { people: [], followsYou: null, error: c.error };
+    return witnessedPrivateRead(context.userId, c.token, async () => {
     const { fedizenGet } = await import('./fedizen.server');
     const r = await fedizenGet(c.token, `/api/v1/lists/${data.id}/accounts?limit=80`);
     if (r.status !== 200) return { people: [], followsYou: null, error: problem(r.status) };
@@ -615,8 +622,13 @@ export const getFedizenCircleMembers = createServerFn({ method: 'GET' }).middlew
     const ids = people.map(p => p.id).filter(id => /^[A-Za-z0-9_-]{1,64}$/.test(id));
     const chunks = Array.from({ length: Math.ceil(ids.length / 40) }, (_, i) => ids.slice(i * 40, i * 40 + 40));
     const answers = await Promise.all(chunks.map(chunk => fedizenGet(c.token, `/api/v1/accounts/relationships?${chunk.map(id => `id%5B%5D=${id}`).join('&')}`).catch(() => null)));
+    // A denied relationship lookup supersedes any concurrent successful
+    // list response. Missing permissions are not a valid partial audience.
+    const denied = answers.map(a => a?.status).find(status => status === 401 || status === 403);
+    if (denied) return { people: [], followsYou: null, error: problem(denied) };
     const followsYou = answers.every(a => a?.status === 200) ? answers.flatMap((a, i) => followersAmong(a!.data, chunks[i])) : null;
     return { people, followsYou };
+    }, error => ({ people: [], followsYou: null, error }));
   });
 
 /** Create, rename or delete a circle. */
@@ -670,11 +682,15 @@ export const getFedizenBlocks = createServerFn({ method: 'GET' }).middleware([re
   .handler(async ({ data, context }): Promise<{ people: FedizenPerson[]; canWrite: boolean; error?: Problem }> => {
     assertFedizenSessionIntent(data.expectedAtlasUserId, context.userId);
     const { tokenFor, fedizenGet } = await import('./fedizen.server');
-    const t = await tokenFor(context.userId);
+    let t: Awaited<ReturnType<typeof tokenFor>>;
+    try { t = await tokenFor(context.userId); }
+    catch { return { people: [], canWrite: false, error: 'authorization-unverified' }; }
     if (!t) return { people: [], canWrite: false, error: 'not-connected' };
+    return witnessedPrivateRead(context.userId, t.access_token, async () => {
     const r = await fedizenGet(t.access_token, '/api/v1/blocks?limit=80');
     const canWrite = hasScope(t.scope, 'write');
     return r.status === 200 ? { people: fromAccounts(r.data as never), canWrite } : { people: [], canWrite, error: problem(r.status) };
+    }, error => ({ people: [], canWrite: false, error }));
   });
 
 /** Block someone by handle (looked up on Fedizen), or unblock them by account id. */
@@ -1419,8 +1435,9 @@ export const getFollowRequests = createServerFn({ method: 'GET' }).middleware([r
   .inputValidator(d => me.parse(d))
   .handler(async ({ data, context }): Promise<{ people: (FedizenPerson & { acct?: string; actor?: string })[]; total?: number; error?: Problem; detail?: { status: number; failure?: FedizenReadFailure; issues?: FedizenReadIssue[] } }> => {
     assertFedizenSessionIntent(data.expectedAtlasUserId, context.userId);
-    const c = await connection(context.userId);
+    const c = await connection(context.userId).catch(() => ({ error: 'authorization-unverified' as const }));
     if ('error' in c) return { people: [], error: c.error };
+    return witnessedPrivateRead(context.userId, c.token, async () => {
     const { fedizenGet } = await import('./fedizen.server');
     const { fullAcct } = await import('./fedizen-feed');
     const { isPublicHttpsUrl } = await import('./article-author');
@@ -1433,6 +1450,7 @@ export const getFollowRequests = createServerFn({ method: 'GET' }).middleware([r
       const acct = fullAcct(raw[i]?.acct), actor = [raw[i]?.uri, raw[i]?.url].find(u => isPublicHttpsUrl(u ?? undefined)) ?? undefined;
       return { ...p, ...(acct ? { acct } : {}), ...(actor ? { actor } : {}) };
     }) };
+    }, error => ({ people: [], error }));
   });
 
 /** Accepts or declines someone's request to follow you. */
@@ -1516,8 +1534,9 @@ export const getMutedAccounts = createServerFn({ method: 'GET' }).middleware([re
   .inputValidator(d => me.parse(d))
   .handler(async ({ data, context }): Promise<{ people: FedizenPerson[]; error?: Problem }> => {
     assertFedizenSessionIntent(data.expectedAtlasUserId, context.userId);
-    const c = await connection(context.userId);
+    const c = await connection(context.userId).catch(() => ({ error: 'authorization-unverified' as const }));
     if ('error' in c) return { people: [], error: c.error };
+    return witnessedPrivateRead(context.userId, c.token, async () => {
     const { fedizenGet } = await import('./fedizen.server');
     // Bonfire lists everyone it silences as muted, and a block silences too (BoundariesApiGraphQL.list_muted_users), so
     // people you block are left out here: they're in Blocked people. Instances are never in either list.
@@ -1526,8 +1545,13 @@ export const getMutedAccounts = createServerFn({ method: 'GET' }).middleware([re
       fedizenGet(c.token, '/api/v1/blocks?limit=80').catch(() => null),
     ]);
     if (r?.status !== 200) return { people: [], error: r ? problem(r.status) : 'unavailable' };
-    const skip = new Set(blocked?.status === 200 ? fromAccounts(blocked.data as never).map(p => p.id) : []);
+    if (blocked?.status === 401 || blocked?.status === 403)
+      return { people: [], error: problem(blocked.status) };
+    if (blocked?.status !== 200)
+      return { people: [], error: 'unavailable' as const };
+    const skip = new Set(fromAccounts(blocked.data as never).map(p => p.id));
     return { people: fromAccounts(r.data as never).filter(p => !skip.has(p.id)) };
+    }, error => ({ people: [], error }));
   });
 
 /** Reports an account, and optionally some of its posts, to Fedizen's moderators (Mastodon's report categories). */
