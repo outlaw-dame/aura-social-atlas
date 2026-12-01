@@ -47,6 +47,9 @@ describe('P0 #344: private conversations require current provider authorization'
     expect(hook).toContain("staleTime: 0, gcTime: 0, refetchOnMount: 'always', retry: false");
     expect(hook).toContain('q.isFetchedAfterMount && q.isSuccess');
     expect(hook).toContain('setView(null);');
+    expect(hook).toContain('if (!v || v.id !== statusId || live.error)');
+    expect(hook).toContain('!q.data?.error && fromOrigin.data?.replies.length');
+    expect(hook).toContain("enabled: !!id && !!origin && origin.host !== 'fedizen.net' && !!current && !q.data?.error");
     expect(hook).toContain('const focus = current?.data.post;');
     expect(hook).not.toContain('findCachedPost(');
     expect(hook).not.toContain('seed?.statusId === statusId');
