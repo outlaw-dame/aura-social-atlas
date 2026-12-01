@@ -22,6 +22,10 @@ const REQUEST_TIMEOUT_MS = 8_000;
 /** Deliberately static, bounded routes: never send arbitrary/user URLs. */
 export const ROUTES = Object.freeze([
   { id: 'instance-v2', path: '/api/v2/instance', exposure: 'public', shape: 'instance' },
+  // Mastodon calls this public discovery; a 200 is not evidence that
+  // authenticated POST /statuses/:id/translate is supported by Bonfire.
+  { id: 'translation-languages', path: '/api/v1/instance/translation_languages',
+    exposure: 'public', shape: 'translation-languages' },
   { id: 'instance-v1', path: '/api/v1/instance', exposure: 'public', shape: 'instance' },
   { id: 'custom-emojis', path: '/api/v1/custom_emojis', exposure: 'public', shape: 'emoji-list' },
   { id: 'public-timeline', path: '/api/v1/timelines/public?limit=1', exposure: 'public', shape: 'status-list' },
@@ -34,6 +38,22 @@ function object(value) {
   return !!value && typeof value === 'object' && !Array.isArray(value);
 }
 export function recognizeShape(kind, payload) {
+  if (kind === 'translation-languages') {
+    if (!object(payload)) return 'mismatch';
+    const entries = Object.entries(payload);
+    // A returned empty object is not proof that translation can run.
+    if (!entries.length) return 'empty-unconfirmed';
+    if (entries.length > 512) return 'mismatch';
+    const code = /^(?:[a-z]{2,3}|und)(?:-[A-Za-z0-9]{2,8}){0,2}$/;
+    let pairs = 0;
+    for (const [source, targets] of entries) {
+      if (!code.test(source) || !Array.isArray(targets) || targets.length > 512 ||
+          targets.some(t => typeof t !== 'string' || !code.test(t))) return 'mismatch';
+      pairs += targets.length;
+      if (pairs > 10_000) return 'mismatch';
+    }
+    return pairs > 0 ? 'observed' : 'empty-unconfirmed';
+  }
   if (kind === 'instance') {
     return object(payload) && [payload.domain, payload.uri, payload.title].some(v => typeof v === 'string' && v.length > 0)
       ? 'observed' : 'mismatch';
@@ -121,8 +141,16 @@ export async function probeRoute(route, fetcher = fetch) {
   try {
     const parsed = await readBoundedJson(response);
     const shape = recognizeShape(route.shape, parsed);
+    // Log only a fixed capability value; never echo instance text, domains,
+    // languages, account details or response body.
+    const capability = route.id === 'instance-v2'
+      ? { translation: parsed?.configuration?.translation?.enabled === true
+        ? 'advertised-enabled'
+        : parsed?.configuration?.translation?.enabled === false
+          ? 'advertised-disabled' : 'not-advertised' }
+      : {};
     return { route: route.id, exposure: route.exposure, httpStatus: status,
-      outcome: classifyRoute(route, status, true, shape) };
+      outcome: classifyRoute(route, status, true, shape), ...capability };
   } catch {
     return { route: route.id, exposure: route.exposure, httpStatus: status,
       outcome: classifyRoute(route, status, false) };
@@ -161,6 +189,38 @@ async function selfTest() {
   assert.equal(classifyRoute(home, 200), 'unexpected-anonymous-success');
   assert.equal(recognizeShape('instance', { domain: 'fedizen.net' }), 'observed');
   assert.equal(recognizeShape('instance', { error: 'not-found' }), 'mismatch');
+  assert.equal(recognizeShape('translation-languages', { en: ['de', 'es'], und: ['en-GB'] }), 'observed');
+  assert.equal(recognizeShape('translation-languages', {}), 'empty-unconfirmed');
+  assert.equal(recognizeShape('translation-languages', { en: [] }), 'empty-unconfirmed');
+  assert.equal(recognizeShape('translation-languages', { en: ['not a language'] }), 'mismatch');
+  assert.equal(recognizeShape('translation-languages', { en: 'fr' }), 'mismatch');
+  assert.equal(recognizeShape('translation-languages', { en: ['de'], __proto__: 'not-used' }), 'observed');
+  // Shape and capability checks are public, anonymous and non-content logging.
+  const tr = ROUTES.find(r => r.id === 'translation-languages');
+  assert.ok(tr);
+  const capabilityFetch = async (url, init) => {
+    assert.equal(url, ORIGIN + '/api/v2/instance');
+    assert.equal(init.credentials, 'omit');
+    assert.equal(new Headers(init.headers).has('authorization'), false);
+    return new Response(JSON.stringify({
+      domain: 'fedizen.net',
+      configuration: { translation: { enabled: true } },
+      operatorSecret: 'must-not-appear-in-logs',
+    }), { status: 200, headers: { 'content-type': 'application/json' } });
+  };
+  const capability = await probeRoute(ROUTES[0], capabilityFetch);
+  assert.equal(capability.translation, 'advertised-enabled');
+  assert.equal(JSON.stringify(capability).includes('must-not-appear-in-logs'), false);
+  const languageProbe = await probeRoute(tr, async (_url, init) => {
+    assert.equal(init.method, 'GET');
+    assert.equal(init.redirect, 'error');
+    assert.equal(init.credentials, 'omit');
+    return new Response(JSON.stringify({ en: ['de'] }), {
+      status: 200, headers: { 'content-type': 'application/json' },
+    });
+  });
+  assert.equal(languageProbe.outcome, 'response-observed');
+  assert.equal(JSON.stringify(languageProbe).includes('en'), false);
   assert.equal(recognizeShape('status-list', []), 'empty-unconfirmed');
   assert.equal(recognizeShape('status-list', [{ id: 'a' }]), 'observed');
   assert.equal(recognizeShape('status-list', [{ content: 'private-data' }]), 'mismatch');
