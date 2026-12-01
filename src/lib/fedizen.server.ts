@@ -292,7 +292,18 @@ export async function finishConnect(userId: string, code: string, state: string)
     await forgetConnection(userId);
     const previousGrant = await connectionFor(db, userId);
     if (previousGrant?.access_token) retireAccountGrant(await accountKey(previousGrant.access_token));
-    const row = { user_id: userId, access_token: grant.access_token, scope: grant.scope, account_handle: handle };
+    // A new *user-consented* OAuth callback must advance the durable grant
+    // generation even when the issuer returns the IDENTICAL bearer, handle
+    // and scopes. Do not rely solely on trigger installation order: the
+    // earlier Phase 10 device-cache migration rotates only on changed token,
+    // scope or handle, while the later v2 CAS migration rotates on every
+    // update. An explicit generation makes either trigger ordering safe.
+    // The value is a non-secret version, never a bearer or client identity.
+    const row = {
+      user_id: userId, access_token: grant.access_token,
+      scope: grant.scope, account_handle: handle,
+      cache_generation: crypto.randomUUID(),
+    };
     // Remember the issuing app so Disconnect can revoke with it (migration 0005); without the column, save as before.
     let { error: saveError } = await db.from('fedizen_connections').upsert({ ...row, client_id: app.client_id });
     if (saveError?.code === '42703') ({ error: saveError } = await db.from('fedizen_connections').upsert(row));
@@ -315,7 +326,7 @@ export async function connectionFor(
   userId: string,
 ) {
   const { data, error } = await db.from('fedizen_connections')
-    .select('access_token, account_handle, scope').eq('user_id', userId).maybeSingle();
+    .select('access_token, account_handle, scope, cache_generation').eq('user_id', userId).maybeSingle();
   if (error) throw new Error('Could not read Fedizen connection.');
   return data;
 }
@@ -324,8 +335,10 @@ export async function connectionFor(
  * The person's Fedizen connection, kept for CONNECTION_MS: every server function needs it, and a page asks for
  * several at once (Home, For You, notifications, circles…), each of which used to read it from Supabase again. Only
  * in this server's memory, never shared between people, and forgotten at once when the person connects or
- * disconnects here (forgetConnection), so a disconnect takes effect on the next request. (With more than one replica,
- * another replica could keep using a just-disconnected token for up to CONNECTION_MS; Fedizen has revoked it by then.)
+ * disconnects here (forgetConnection). On other replicas, a cached token can remain
+ * for up to CONNECTION_MS even after PostgreSQL deletion; remote OAuth
+ * revocation and the separate durable-grant witness must be treated as
+ * independent controls. Never claim this cache is cross-replica safe (#325).
  */
 const CONNECTION_MS = 15_000;
 type ConnectionValue = Awaited<ReturnType<typeof connectionFor>>;
@@ -442,18 +455,26 @@ export async function forgetConnection(userId: string): Promise<void> {
  * it through Boruta, bonfire_open_id lib/web/routes.ex), trying the given registrations in order until one is
  * accepted. Best-effort: true once Fedizen confirms.
  */
+const MAX_REVOKE_APPS = 4;
+const REVOKE_TOTAL_MS = 12_000;
 export async function revokeFedizenToken(
   token: string,
   apps: { client_id: string; client_secret: string }[],
   fetcher: typeof fetch = fetch,
 ): Promise<boolean> {
-  for (const app of apps) {
+  // Legacy grants without a recorded issuing client are tried against at
+  // most four registrations. The entire operation is bounded: a disconnected
+  // Atlas owner must not wait indefinitely for an unreachable provider.
+  const started = Date.now();
+  for (const app of apps.slice(0, MAX_REVOKE_APPS)) {
+    const remainingMs = REVOKE_TOTAL_MS - (Date.now() - started);
+    if (remainingMs <= 0) break;
     try {
       const response = await fetcher(`${FEDIZEN}/oauth/revoke`, {
         method: 'POST',
         headers: { 'content-type': 'application/x-www-form-urlencoded', accept: 'application/json', 'user-agent': FEDIZEN_USER_AGENT },
         body: new URLSearchParams({ token, token_type_hint: 'access_token', client_id: app.client_id, client_secret: app.client_secret }),
-        signal: AbortSignal.timeout(8000),
+        signal: AbortSignal.timeout(Math.max(1, Math.min(8_000, remainingMs))),
         redirect: 'manual',
         cache: 'no-store',
       });
@@ -468,60 +489,156 @@ type OAuthApp = { client_id: string; client_secret: string };
 const parseApps = (rows: unknown[] | null) => (rows ?? []).map(parseFedizenOAuthApp).filter((a): a is OAuthApp => !!a);
 
 /**
- * The registration that issued a user's grant (recorded since migration 0005). A connection from before then, or a
- * database without the column, gets every registration, newest first — none left out, so no grant stays live.
+ * The registered OAuth client is recorded on new grants since migration 0005.
+ * Older grants without that field may require a bounded issuer fallback.
+ * Crucially, app-secret lookup now happens only AFTER the Atlas owner grant
+ * has been atomically withdrawn. If the fallback misses the original issuer,
+ * Atlas remains disconnected; revoke status reports false rather than
+ * pretending that remote tokens were withdrawn.
  */
-async function issuingApps(db: Awaited<ReturnType<typeof admin>>, userId: string): Promise<OAuthApp[]> {
-  const { data: rec, error } = await db.from('fedizen_connections').select('client_id').eq('user_id', userId).maybeSingle();
-  const clientId = !error && typeof (rec as { client_id?: unknown } | null)?.client_id === 'string' ? (rec as { client_id: string }).client_id : null;
-  if (clientId) {
-    const { data } = await db.from('fedizen_oauth_apps').select('client_id, client_secret').eq('client_id', clientId).limit(1);
-    const own = parseApps(data);
-    if (own.length) return own;
+async function issuingApps(db: Awaited<ReturnType<typeof admin>>, clientId: string | null | undefined): Promise<OAuthApp[]> {
+  // Undefined signals UNKNOWN metadata (read failure/malformed row). Never
+  // turn uncertainty into a legacy fallback and try another OAuth client.
+  if (clientId === undefined) return [];
+  if (clientId !== null) {
+    const { data, error } = await db.from('fedizen_oauth_apps')
+      .select('client_id, client_secret').eq('client_id', clientId).limit(1);
+    // A known issuer that no longer has credentials is unrevocable from
+    // Atlas, not a license to try credentials for unrelated applications.
+    return error ? [] : parseApps(data);
   }
-  const all: OAuthApp[] = [];
-  for (let from = 0; ; from += 100) {
-    const { data, error: pageError } = await db.from('fedizen_oauth_apps').select('client_id, client_secret')
-      .order('created_at', { ascending: false }).range(from, from + 99);
-    if (pageError || !data?.length) break;
-    all.push(...parseApps(data));
-    if (data.length < 100) break;
-  }
-  return all;
+  // Verified legacy connection with a literal null client_id: one bounded fallback
+  // page. Do not scan all registered apps or make unbounded sequential revoke
+  // attempts. The local grant is already gone even if none is the issuer.
+  const { data, error } = await db.from('fedizen_oauth_apps')
+    .select('client_id, client_secret')
+    .order('created_at', { ascending: false }).range(0, MAX_REVOKE_APPS - 1);
+  return error ? [] : parseApps(data).slice(0, MAX_REVOKE_APPS);
 }
 
 /**
- * Disconnects Fedizen: revokes the grant at Fedizen, so the token stops working there too, then deletes Atlas's copy.
- * The local copy goes even if Fedizen can't be reached; the person can still revoke Atlas in Fedizen's settings.
+ * Disconnects Fedizen: withdraw Atlas's exact grant from PostgreSQL BEFORE
+ * waiting for the external OAuth issuer. On another app replica a revoked
+ * token can remain cached for 15 seconds; a slow or failed /oauth/revoke
+ * must not extend the lifetime of the canonical connection row as well.
+ * A provider revocation failure cannot restore the locally deleted grant.
+ * The remaining cross-process cached-token delivery race is tracked in #325.
  */
-export async function disconnect(userId: string): Promise<{ revoked: boolean }> {
-  // Fence known owner grants synchronously, BEFORE a potentially slow
-  // Supabase read or Fedizen's best-effort /oauth/revoke. Never let a second
-  // owner mutation run concurrently in this process.
+export async function disconnect(userId: string, expectedConsentGeneration: string): Promise<{ revoked: boolean }> {
+  // Reject an obviously stale browser request BEFORE retiring any live
+  // process-local grant. Otherwise a delayed old tab's Disconnect can
+  // permanently tombstone a newly reconnected same-bearer grant here even
+  // though the versioned SQL CAS would correctly refuse its deletion.
+  // This is a non-authorizing preflight; the later atomic CAS remains the
+  // actual withdrawal boundary for concurrent cross-replica changes.
+  const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+  if (!UUID.test(expectedConsentGeneration))
+    throw new Error('Fedizen consent generation is unavailable.');
+  // Failure to establish canonical authority is NOT permission to keep
+  // using an old process-cached bearer. Retire locally, but never attempt a
+  // remote revoke or report that a canonical SQL withdrawal succeeded.
+  // A VERIFIED mismatch to a newer consent is different: do not poison it.
+  const fenceUncertainLocalGrant = async () => {
+    const endUncertainChange = beginConnectionChange(userId);
+    try { await forgetConnection(userId); }
+    finally { ownerGrantKeys.delete(userId); endUncertainChange(); }
+  };
+  let db: Awaited<ReturnType<typeof admin>>;
+  try { db = await admin(); }
+  catch {
+    await fenceUncertainLocalGrant();
+    throw new Error('Could not verify Fedizen consent generation.');
+  }
+  let observed: { cache_generation: string } | null;
+  try {
+    const { data, error } = await db.from('fedizen_connections')
+      .select('cache_generation').eq('user_id', userId).maybeSingle();
+    if (error) throw new Error('Owner grant authority unavailable');
+    if (data && (typeof data.cache_generation !== 'string' || !UUID.test(data.cache_generation)))
+      throw new Error('Owner consent generation invalid');
+    observed = data;
+  } catch {
+    await fenceUncertainLocalGrant();
+    throw new Error('Could not verify Fedizen consent generation.');
+  }
+  if (!observed) {
+    // Canonical row is absent: retire the cached old grant on THIS replica
+    // even though there is nothing left to withdraw in SQL.
+    await fenceUncertainLocalGrant();
+    return { revoked: false };
+  }
+  if (observed.cache_generation !== expectedConsentGeneration)
+    throw new Error('Fedizen connection changed during disconnect.');
+
+  // A genuine matching disconnect now fences this process immediately;
+  // the final generation-bound SQL CAS protects against intervening changes.
   const endChange = beginConnectionChange(userId);
   try {
     await forgetConnection(userId);
-    const db = await admin();
-    // A DB failure cannot be mistaken for a confirmed disconnect.
-    const conn = await connectionFor(db, userId);
-    if (conn?.access_token) retireAccountGrant(await accountKey(conn.access_token));
-    let revoked = false;
-    if (conn?.access_token) revoked = await revokeFedizenToken(conn.access_token, await issuingApps(db, userId));
-    // One atomic SQL operation compares the existing row to a SHA-256
-    // fingerprint and deletes only the exact old grant. Never place a raw
-    // OAuth bearer in a PostgREST URL filter, logs or a client-visible field.
-    // Missing migration/error must fail closed, not fall back to an unsafe
-    // unconditional owner delete.
-    if (conn?.access_token) {
-      const { data, error } = await db.rpc('atlas_disconnect_fedizen_grant', {
+    // Take bearer, issuing-client metadata and durable consent generation
+    // from ONE owner-row read. Two separate reads can accidentally pair an
+    // old bearer with a newly reconnected owner (including SAME bearer).
+    // Missing/malformed schema must fail closed, never fall back to v1 CAS.
+    const { data: conn, error: readError } = await db.from('fedizen_connections')
+      .select('access_token, client_id, cache_generation')
+      .eq('user_id', userId).maybeSingle();
+    if (readError) throw new Error('Could not read Fedizen connection.');
+    if (!conn) return { revoked: false };
+    const generation = conn.cache_generation;
+    if (typeof conn.access_token !== 'string' || !conn.access_token ||
+        typeof generation !== 'string' || !UUID.test(generation)) {
+      throw new Error('Fedizen consent generation is unavailable.');
+    }
+    // Bound to the consent generation that the owner actually observed in
+    // their current Home. A delayed browser disconnect arriving AFTER a
+    // separate tab/replica completed reconnection must NOT delete that new
+    // consent merely because it reads the newer row on arrival.
+    if (!UUID.test(expectedConsentGeneration) || generation !== expectedConsentGeneration)
+      throw new Error('Fedizen connection changed during disconnect.');
+    retireAccountGrant(await accountKey(conn.access_token));
+    // A literal null is verified legacy issuer metadata; unknown/malformed
+    // issuer metadata skips remote revoke AFTER successful local withdrawal.
+    const clientId = conn.client_id === null ? null :
+      typeof conn.client_id === 'string' && conn.client_id.length > 0
+        ? conn.client_id : undefined;
+    const { withdrawThenRevoke } = await import('./fedizen-disconnect-order');
+    const revoked = await withdrawThenRevoke(async () => {
+      // Atomic service-role SQL CAS: no bearer in URL parameters or logs.
+      // Missing migration, DB failure or concurrent owner replacement
+      // prevents external token revocation as well as false success.
+      const { data, error } = await db.rpc('atlas_disconnect_fedizen_grant_generation', {
         p_user_id: userId,
         p_grant_sha256: await grantSha256(conn.access_token),
+        p_generation: generation,
       });
       if (error) throw new Error('Could not disconnect Fedizen account.');
-      if (data !== true) throw new Error('Fedizen connection changed during disconnect.');
-    }
-    await forgetConnection(userId);
-    if (conn?.access_token) retireAccountGrant(await accountKey(conn.access_token));
+      if (data !== true) return false;
+      // Fence THIS process immediately at successful withdrawal. The DB row
+      // is already gone for other replicas, even if Fedizen then hangs.
+      await forgetConnection(userId);
+      retireAccountGrant(await accountKey(conn.access_token));
+      return true;
+    }, async () => {
+      // OAuth issuer metadata is best effort, never the durable authority.
+      // If its lookup fails after local CAS, the connection remains deleted
+      // and the result reports upstream revocation as unconfirmed.
+      const apps = await issuingApps(db, clientId).catch(() => [] as OAuthApp[]);
+      if (!apps.length) return false;
+      // A new consent can commit after old-grant withdrawal while the
+      // issuer metadata lookup waits. Never revoke a token if a replacement
+      // is now present, even if Fedizen unexpectedly reissued the same
+      // bearer. A transient DB failure is uncertain, NOT permission to revoke.
+      // This point-in-time check narrows the race but is not a distributed
+      // transactional lease (#325).
+      const { mayRevokeAfterWithdrawal } = await import('./fedizen-disconnect-order');
+      const mayRevoke = await mayRevokeAfterWithdrawal(async () => {
+        const { data, error } = await db.from('fedizen_connections')
+          .select('user_id').eq('user_id', userId).limit(1).maybeSingle();
+        if (error) throw new Error('Owner-grant status unavailable');
+        return data !== null;
+      });
+      return mayRevoke ? revokeFedizenToken(conn.access_token, apps) : false;
+    });
     return { revoked };
   } finally {
     // Keep the retirement tombstone (separate bounded table), but release
