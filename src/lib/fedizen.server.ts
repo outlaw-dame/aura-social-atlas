@@ -514,13 +514,28 @@ async function issuingApps(db: Awaited<ReturnType<typeof admin>>, clientId: stri
  * The remaining cross-process cached-token delivery race is tracked in #325.
  */
 export async function disconnect(userId: string, expectedConsentGeneration: string): Promise<{ revoked: boolean }> {
-  // Fence known owner grants synchronously, BEFORE a potentially slow
-  // Supabase read or Fedizen's best-effort /oauth/revoke. Never let a second
-  // owner mutation run concurrently in this process.
+  // Reject an obviously stale browser request BEFORE retiring any live
+  // process-local grant. Otherwise a delayed old tab's Disconnect can
+  // permanently tombstone a newly reconnected same-bearer grant here even
+  // though the versioned SQL CAS would correctly refuse its deletion.
+  // This is a non-authorizing preflight; the later atomic CAS remains the
+  // actual withdrawal boundary for concurrent cross-replica changes.
+  const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+  if (!UUID.test(expectedConsentGeneration))
+    throw new Error('Fedizen consent generation is unavailable.');
+  const db = await admin();
+  const { data: observed, error: observedError } = await db.from('fedizen_connections')
+    .select('cache_generation').eq('user_id', userId).maybeSingle();
+  if (observedError) throw new Error('Could not verify Fedizen consent generation.');
+  if (!observed) return { revoked: false };
+  if (observed.cache_generation !== expectedConsentGeneration)
+    throw new Error('Fedizen connection changed during disconnect.');
+
+  // A genuine matching disconnect now fences this process immediately;
+  // the final generation-bound SQL CAS protects against intervening changes.
   const endChange = beginConnectionChange(userId);
   try {
     await forgetConnection(userId);
-    const db = await admin();
     // Take bearer, issuing-client metadata and durable consent generation
     // from ONE owner-row read. Two separate reads can accidentally pair an
     // old bearer with a newly reconnected owner (including SAME bearer).
@@ -531,7 +546,6 @@ export async function disconnect(userId: string, expectedConsentGeneration: stri
     if (readError) throw new Error('Could not read Fedizen connection.');
     if (!conn) return { revoked: false };
     const generation = conn.cache_generation;
-    const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
     if (typeof conn.access_token !== 'string' || !conn.access_token ||
         typeof generation !== 'string' || !UUID.test(generation)) {
       throw new Error('Fedizen consent generation is unavailable.');
