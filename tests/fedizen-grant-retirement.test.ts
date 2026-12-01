@@ -418,7 +418,8 @@ describe('old grant retirement after Fedizen disconnect', () => {
     expect(server).toContain('if (!validateAccountGrant(key) || !rememberOwnerGrant(userId, key)) return null;');
     expect(server).toContain('activateAccountGrantAfterConnect(nextKey);');
     expect(server).toContain('const endChange = beginConnectionChange(userId);');
-    expect(server).toContain("await db.rpc('atlas_disconnect_fedizen_grant',");
+    expect(server).toContain("await db.rpc('atlas_disconnect_fedizen_grant_generation',");
+    expect(server).toContain('p_generation: generation,');
     expect(server).toContain('p_grant_sha256: await grantSha256(conn.access_token)');
     expect(server).not.toContain(".eq('access_token', conn.access_token)");
     const migration = readFileSync('supabase/migrations/20261129233000_fedizen_grant_atomic_disconnect.sql', 'utf8');
