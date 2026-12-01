@@ -86,9 +86,10 @@ try {
   await writer.unsafe(ddl);
   assert.equal((await eventRows(replica)).length,0,'INSERT is NOT a revocation');
   const [trg] = await replica.unsafe(
-    "SELECT prosecdef FROM pg_proc WHERE oid='public.atlas_live_owner_grant_broadcast()'::regprocedure"
+    "SELECT prosecdef,pg_get_userbyid(proowner) AS owner_name FROM pg_proc WHERE oid='public.atlas_live_owner_grant_broadcast()'::regprocedure"
   );
-  assert.equal(trg.prosecdef,false,'trigger must be SECURITY INVOKER');
+  assert.equal(trg.prosecdef,true,'auth.users FK cascade needs narrow SECURITY DEFINER');
+  assert.equal(trg.owner_name,'postgres','trigger must have explicit trusted postgres owner');
   const [rls] = await replica.unsafe(
     "SELECT relrowsecurity FROM pg_class WHERE oid='realtime.messages'::regclass"
   );
@@ -214,9 +215,33 @@ try {
     await replica.unsafe('RESET ROLE');
   }
 
+  // Supabase's account-deletion role does NOT have realtime schema USAGE.
+  // A SECURITY INVOKER trigger would block DELETE auth.users when its
+  // FK cascades to the owner's Fedizen grant. The fixed, postgres-owned
+  // SECURITY DEFINER trigger must preserve account deletion and issue a
+  // best-effort private retirement instead.
+  await writer.unsafe('CREATE ROLE supabase_auth_admin NOLOGIN');
+  await writer.unsafe('GRANT USAGE ON SCHEMA auth TO supabase_auth_admin');
+  await writer.unsafe('GRANT SELECT, DELETE ON auth.users TO supabase_auth_admin');
+  const [priv] = await writer.unsafe(
+    "SELECT has_schema_privilege('supabase_auth_admin','realtime','USAGE') AS can_use_realtime"
+  );
+  assert.equal(priv.can_use_realtime,false,'fixture must mimic restricted Supabase auth admin');
+  const [bBeforeDeletion] = await connection(replica,B);
+  await replica.unsafe('SET ROLE supabase_auth_admin');
+  try {
+    await replica.unsafe('DELETE FROM auth.users WHERE id=$1::uuid',[B]);
+  } finally {
+    await replica.unsafe('RESET ROLE');
+  }
+  assert.equal((await connection(writer,B)).length,0,'auth.users deletion must cascade to grant');
+  const afterAuthDelete = await eventRows(writer);
+  assert.equal(afterAuthDelete.length,5,'account deletion emits one committed private hint');
+  assertEvent(afterAuthDelete[4],B,bBeforeDeletion.cache_generation);
+
   // The SQL test's message log is only a Realtime stub. It cannot certify
   // actual Supabase WebSocket subscription delivery or authorization.
-  console.log('PASS: private Broadcast trigger, 2 SQL sessions, rollback, swallowed lost hint, token-free payload and owner isolation');
+  console.log('PASS: private Broadcast, 2 SQL sessions, rollback/lost hint, RLS impersonation resistance and restricted auth-admin FK cascade');
 } finally {
   await Promise.allSettled([writer.end({timeout:3}),replica.end({timeout:3})]);
 }
