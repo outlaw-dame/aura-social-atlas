@@ -75,9 +75,15 @@ REVOKE ALL ON FUNCTION public.atlas_live_owner_grant_broadcast()
 GRANT EXECUTE ON FUNCTION public.atlas_live_owner_grant_broadcast()
   TO service_role;
 
--- The Broadcast insert is part of the SAME database transaction as
--- rotation/withdrawal; an error rolls back the grant change, not just the
--- signal. Delivery over Realtime still occurs asynchronously after commit.
+-- When realtime.send successfully inserts, its message participates in the
+-- SAME database transaction as the grant change and cannot commit earlier.
+-- Actual Supabase realtime.send CATCHES insert errors and issues
+-- WarnSendingBroadcastMessage rather than aborting the grant transaction
+-- (e.g. when today's managed Realtime partition has not been created).
+-- Therefore a committed grant change can lack its Broadcast hint. This is
+-- intentional best-effort acceleration: mandatory canonical SQL witnesses
+-- remain authoritative even if the hint is missing/delayed/dropped.
+-- Supabase also appends a generated 'id' to the message payload.
 -- Never broadcast on INSERT: no previously issued consent is being retired.
 CREATE TRIGGER atlas_live_owner_grant_broadcast_change
 AFTER UPDATE OF access_token, cache_generation OR DELETE
