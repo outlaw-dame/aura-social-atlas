@@ -14,6 +14,7 @@ import { BASE_FEEDS, circleFeed, hasNew, markFeedSeen, newestOf, useFeedsSeen, u
 import { useAtlasAuth } from './AuthState';
 import { useDeviceFeedReady } from './useDeviceFeedCache';
 import { localPageDigest } from '@/lib/server-authoritative-local-sync';
+import { evictRefusedOwnerRead } from '@/lib/device-cache-policy';
 
 /** For You, read through the person's Fedizen connection. */
 export function useForYou(enabled: boolean) {
@@ -143,6 +144,7 @@ export const FEED_PROBLEM = {
   'needs-permission': 'Reconnect Fedizen so Atlas can read this feed.',
   expired: 'Fedizen ended Atlas’s access. Connect again to keep reading.',
   unavailable: 'Fedizen couldn’t send this feed right now.',
+  'authorization-unverified': 'Atlas couldn’t verify your current Fedizen access. Earlier cached posts have been hidden. Retry shortly.',
   'not-found': 'This circle no longer exists on Fedizen.',
   'rate-limited': 'Fedizen asked Atlas to slow down for a moment. This feed will try again shortly.',
 } as const;
@@ -231,8 +233,14 @@ export function useTagFeedOlder(tag: string | null, d: { posts: FedizenPost[]; n
 export function useCircleFeedOlder(circleId: string | null, d: { posts: FedizenPost[]; next?: string; error?: unknown } | undefined) {
   const { user } = useAtlasAuth();
   const read = useServerFn(getCircleFeed);
+  const qc = useQueryClient();
   const id = user?.id;
-  return useOlderPages(['fedizen-circle-feed', id, circleId], d?.posts ?? EMPTY, d?.next, (max: string) => read({ data: { expectedAtlasUserId: id!, id: circleId!, max } }), !!id && !!circleId && !!d && !d.error);
+  return useOlderPages(['fedizen-circle-feed', id, circleId], d?.posts ?? EMPTY, d?.next, async (max: string) => {
+    const owner = id!;
+    const epoch = deviceCacheEpoch(owner);
+    const page = await read({ data: { expectedAtlasUserId: owner, id: circleId!, max } });
+    return evictRefusedOwnerRead(qc, owner, epoch, page);
+  }, !!id && !!circleId && !!d && !d.error);
 }
 
 /**
@@ -302,7 +310,12 @@ export function useLocalFeed() {
   const visible = device.ready &&
     (!!device.ownerHandle || (!!q.data && q.data === lastServerResult.current));
   const safe = visible ? q : { ...q, data: undefined, isLoading: !!id && !q.isError };
-  const older = useOlderPages(['fedizen-local', id], safe.data?.posts ?? EMPTY, safe.data?.next, (max: string) => read({ data: { expectedAtlasUserId: id!, max } }), !!id && !!safe.data && !safe.data.error && !(safe.data as { kept?: true }).kept);
+  const older = useOlderPages(['fedizen-local', id], safe.data?.posts ?? EMPTY, safe.data?.next, async (max: string) => {
+    const owner = id!;
+    const epoch = deviceCacheEpoch(owner);
+    const page = await read({ data: { expectedAtlasUserId: owner, max } });
+    return evictRefusedOwnerRead(qc, owner, epoch, page);
+  }, !!id && !!safe.data && !safe.data.error && !(safe.data as { kept?: true }).kept);
   return { q: safe, older, connected: !!id && !!safe.data && !safe.data.error };
 }
 const EMPTY: FedizenPost[] = [];

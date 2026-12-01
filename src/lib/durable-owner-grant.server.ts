@@ -14,7 +14,7 @@
  * between the final SQL witness and response delivery. Issue #325 remains
  * open pending fully fenced transport and multi-replica tests.
  */
-import { grantSha256, isUsableAccountGrant } from './fedizen-rate-limit';
+import { accountKey, accountReadEpoch, grantSha256, isCurrentReadEpoch, isUsableAccountGrant } from './fedizen-rate-limit';
 
 export type FreshOwnerGrant = {
   connected: boolean;
@@ -101,4 +101,63 @@ export async function mayPublishAfterDurableGrantCheck(
   if (!localCurrent()) return false;
   if (!(await check(witness))) return false;
   return localCurrent();
+}
+
+/**
+ * One authority witness per OWNER/BATCH, not one per status or outbound
+ * request. No value leaves the caller if another Atlas worker has withdrawn
+ * the grant during a provider read or local social state changes while SQL
+ * is being checked. `read` may throw; the caller retains its existing
+ * network error policy and no exception contents are logged here.
+ *
+ * When disabled this adds no DB requests but STILL fences known local
+ * read epochs; retained network failures do not authorize old body data.
+ */
+export type OwnerReadBatchResult<T> =
+  | { authorized: true; value: T }
+  | { authorized: false; providerDenial?: 'expired' | 'needs-permission' };
+
+export async function authorizedOwnerReadBatch<T>(
+  ownerId: string, bearer: string, read: () => Promise<T>,
+  authority: {
+    capture?: typeof captureOwnerGrantWitness;
+    confirm?: typeof isCurrentOwnerGrantWitness;
+    /** Only returns a fixed, bodyless provider 401/403 denial. Content
+     *  is NEVER returned from an unverified grant, regardless of callback. */
+    denialOf?: (value: T) => 'expired' | 'needs-permission' | null;
+  } = {},
+): Promise<OwnerReadBatchResult<T>> {
+  const key = await accountKey(bearer);
+  const epoch = accountReadEpoch(key);
+  const locallyCurrent = () => isUsableAccountGrant(key) && isCurrentReadEpoch(key, epoch);
+  const witness = await (authority.capture ?? captureOwnerGrantWitness)(ownerId, bearer);
+  if (!witness || !locallyCurrent()) return { authorized: false };
+  const value = await read();
+  // A genuine provider 401/403 is independently authoritative as a
+  // NEGATIVE answer. Even if a concurrent revoke or SQL timeout prevents
+  // postflight, preserve its bodyless reason so the browser will clear
+  // the old Home/query/IndexedDB representations. Never publish value.
+  const providerDenial = authority.denialOf?.(value);
+  if (providerDenial === 'expired' || providerDenial === 'needs-permission')
+    return { authorized: false, providerDenial };
+  if (!(await mayPublishAfterDurableGrantCheck(locallyCurrent, witness,
+    authority.confirm))) return { authorized: false };
+  return { authorized: true, value };
+}
+
+/**
+ * Negative provider authorizations have no private content. Classify only
+ * fixed 401/403 reasons, never pass the original result through a failed
+ * SQL postflight. A successful 200, 429, timeout, or client-derived error
+ * cannot be upgraded into a definitive denial.
+ */
+export function bodylessProviderDenial(value: unknown): 'expired' | 'needs-permission' | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  const record = value as Record<string, unknown>;
+  if (record.error !== 'expired' && record.error !== 'needs-permission') return null;
+  for (const property of ['posts', 'notices', 'conversations', 'groups']) {
+    const items = record[property];
+    if (Array.isArray(items) && items.length > 0) return null;
+  }
+  return record.error;
 }

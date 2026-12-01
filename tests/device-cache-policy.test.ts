@@ -13,7 +13,10 @@ describe('moderation and post-mutation disk cache invalidation', () => {
     expect(isOwnerDeviceFeedQuery(['fedizen-local', ownerA, 'older'], ownerA)).toBe(true);
     expect(isOwnerDeviceFeedQuery(['fedizen-foryou', ownerB], ownerA)).toBe(false);
     expect(isOwnerDeviceFeedQuery(['fedizen-circle-feed', ownerA, 'abc'], ownerA)).toBe(true);
-    expect(isOwnerDeviceFeedQuery(['fedizen-messages', ownerA], ownerA)).toBe(false);
+    expect(isOwnerDeviceFeedQuery(['fedizen-messages', ownerA], ownerA)).toBe(true);
+    expect(isOwnerDeviceFeedQuery(['fedizen-notification-groups', ownerA, 'all'], ownerA)).toBe(true);
+    expect(isOwnerDeviceFeedQuery(['fedizen-follow-requests', ownerA], ownerA)).toBe(true);
+    expect(isOwnerDeviceFeedQuery(['fedizen-messages', ownerB], ownerA)).toBe(false);
     expect(isOwnerDeviceFeedQuery(['fedizen-status', ownerA], ownerA)).toBe(false);
     expect(isOwnerDeviceFeedQuery(['fedizen-home', ownerA + '-other'], ownerA)).toBe(false);
     expect(isOwnerDeviceFeedQuery(['fedizen-home'], ownerA)).toBe(false);
@@ -35,7 +38,10 @@ describe('moderation and post-mutation disk cache invalidation', () => {
       { replies: [{ paragraphs: ['old origin reply'] }] });
     qc.setQueryData(['fedizen-thread', ownerB, 'status', 'reader', 1],
       { post: { paragraphs: ['another owner'] } });
-    qc.setQueryData(['fedizen-messages', ownerA], { conversations: [{ id: 'keep' }] });
+    qc.setQueryData(['fedizen-messages', ownerA], { conversations: [{ id: 'old-private' }] });
+    qc.setQueryData(['fedizen-notification-groups', ownerA, 'all'], { pages: [{ groups: [{ id: 'old-private' }] }] });
+    qc.setQueryData(['fedizen-follow-requests', ownerA], { people: [{ id: 'old-private' }] });
+    qc.setQueryData(['fedizen-messages', ownerB], { conversations: [{ id: 'other-owner' }] });
     qc.setQueryData(['fedizen-home', ownerB], { posts: [{ id: 'other-owner' }] });
     qc.setQueryData(['content-filters', ownerA], { filters: [] });
     await revokeOwnerDeviceFeeds(qc, ownerA);
@@ -48,7 +54,10 @@ describe('moderation and post-mutation disk cache invalidation', () => {
       .toBeUndefined();
     expect(qc.getQueryData(['fedizen-thread', ownerB, 'status', 'reader', 1]))
       .toEqual({ post: { paragraphs: ['another owner'] } });
-    expect(qc.getQueryData(['fedizen-messages', ownerA])).toBeDefined();
+    expect(qc.getQueryData(['fedizen-messages', ownerA])).toBeUndefined();
+    expect(qc.getQueryData(['fedizen-notification-groups', ownerA, 'all'])).toBeUndefined();
+    expect(qc.getQueryData(['fedizen-follow-requests', ownerA])).toBeUndefined();
+    expect(qc.getQueryData(['fedizen-messages', ownerB])).toEqual({ conversations: [{ id: 'other-owner' }] });
     expect(qc.getQueryData(['fedizen-home', ownerB])).toEqual({ posts: [{ id: 'other-owner' }] });
     expect(qc.getQueryData(['content-filters', ownerA])).toBeDefined();
     qc.clear();

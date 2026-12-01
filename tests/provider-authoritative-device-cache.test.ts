@@ -1,7 +1,8 @@
 import { describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { QueryClient } from '@tanstack/react-query';
-import { discardUnverifiedFirstPage } from '../src/lib/device-cache-policy';
+import { discardUnverifiedFirstPage, evictRefusedOwnerRead, ownerFeedAuthorizationRefused } from '../src/lib/device-cache-policy';
+import { clearDeviceFeedCache, deviceCacheEpoch } from '../src/lib/device-feed-cache';
 import { localPageDigest, mayReuseFreshLocal } from '../src/lib/server-authoritative-local-sync';
 
 const uid = '123e4567-e89b-42d3-a456-426614174000';
@@ -86,11 +87,11 @@ describe('provider-authoritative, provisional device cache', () => {
     expect(feeds).toContain('isLoading: !!id && !q.isError');
   });
 
-  test('Local conditional authorization must really reach the provider, not reuse a process microcache hit', () => {
+  test('Local pages must always use a provider-fresh read before a conditional cache decision', () => {
     const server = text('src/lib/fedizen.functions.ts');
     const local = server.slice(server.indexOf('export const getFedizenLocal = '),
       server.indexOf('export const getCircleFeed = '));
-    expect(local).toContain("timelinePage(c.token, '/api/v1/timelines/local?limit=20', data.max, mayCheck)");
+    expect(local).toContain("timelinePage(c.token, '/api/v1/timelines/local?limit=20', data.max, true)");
     expect(server).toContain('freshProvider ? { freshProvider: true } : {}');
     const fetch = text('src/lib/fedizen.server.ts');
     expect(fetch).toContain("const requiresProviderRead = isStatus || !!opts.freshProvider");
@@ -142,4 +143,80 @@ describe('provider-authoritative, provisional device cache', () => {
     expect(hook).toContain('reconcileNativeContinuationStatus(previous, r.status)');
     expect(hook).not.toContain('setReadDetails({})');
   });
+  test('Circle/Local pagination grant refusal evicts the correct owner, including older cached bodies', async () => {
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const ownKeys = [
+      ['fedizen-circle-feed', uid, 'circle'],
+      ['fedizen-circle-feed', uid, 'circle', 'older', 'cursor'],
+      ['fedizen-local', uid],
+      ['fedizen-local', uid, 'older', 'cursor'],
+      ['bonfire-native-home', uid],
+      ['fedizen-saved', uid],
+      ['fedizen-messages', uid],
+      ['fedizen-notification-groups', uid, 'all'],
+      ['fedizen-notification-groups', uid, 'all', 'older', 'cursor'],
+      ['fedizen-follow-requests', uid],
+    ];
+    for (const key of ownKeys) qc.setQueryData(key, { posts: [{ id: 'withdrawn-body' }] });
+    qc.setQueryData(['fedizen-local', other], { posts: [{ id: 'other-body' }] });
+    qc.setQueryData(['fedizen-circle-feed', other, 'circle'], { posts: [{ id: 'other-circle' }] });
+    qc.setQueryData(['fedizen-messages', other], { conversations: [{ id: 'other-private' }] });
+    qc.setQueryData(['fedizen-notification-groups', other, 'all'], { pages: [{ groups: [{ id: 'other-group' }] }] });
+    qc.setQueryData(['content-filters', uid], { allowed: ['keep-settings'] });
+    const result = await evictRefusedOwnerRead(qc, uid, deviceCacheEpoch(uid),
+      { posts: [], error: 'authorization-unverified' as const });
+    expect(result.posts).toEqual([]);
+    for (const key of ownKeys) expect(qc.getQueryData(key)).toBeUndefined();
+    expect(qc.getQueryData(['fedizen-local', other])).toEqual({ posts: [{ id: 'other-body' }] });
+    expect(qc.getQueryData(['fedizen-circle-feed', other, 'circle'])).toEqual({ posts: [{ id: 'other-circle' }] });
+    expect(qc.getQueryData(['fedizen-messages', other])).toEqual({ conversations: [{ id: 'other-private' }] });
+    expect(qc.getQueryData(['fedizen-notification-groups', other, 'all'])).toEqual({ pages: [{ groups: [{ id: 'other-group' }] }] });
+    expect(qc.getQueryData(['content-filters', uid])).toEqual({ allowed: ['keep-settings'] });
+    qc.clear();
+  });
+
+  test('only genuine owner authorization denials evict; transient 429/503 and resource-not-found do not', async () => {
+    const qc = new QueryClient();
+    const key = ['fedizen-circle-feed', uid, 'circle'];
+    const reasons = ['authorization-unverified', 'expired', 'needs-permission', 'not-connected'];
+    for (const reason of reasons) expect(ownerFeedAuthorizationRefused(reason)).toBe(true);
+    for (const reason of ['unavailable', 'rate-limited', 'not-found', null, undefined])
+      expect(ownerFeedAuthorizationRefused(reason)).toBe(false);
+    for (const error of ['unavailable', 'rate-limited', 'not-found']) {
+      qc.setQueryData(key, { posts: [{ id: 'retain-on-network-outage' }] });
+      const epoch = deviceCacheEpoch(uid);
+      await evictRefusedOwnerRead(qc, uid, epoch, { posts: [], error });
+      expect(qc.getQueryData(key)).toEqual({ posts: [{ id: 'retain-on-network-outage' }] });
+      expect(deviceCacheEpoch(uid)).toBe(epoch);
+    }
+    qc.clear();
+  });
+
+  test('a late denied page from the previous local epoch cannot erase a reconnected owner', async () => {
+    const qc = new QueryClient();
+    const key = ['fedizen-local', uid];
+    const staleEpoch = deviceCacheEpoch(uid);
+    await clearDeviceFeedCache(uid); // simulate a newer owner grant/session fence
+    qc.setQueryData(key, { posts: [{ id: 'fresh-current-owner' }] });
+    await evictRefusedOwnerRead(qc, uid, staleEpoch,
+      { posts: [], error: 'authorization-unverified' });
+    expect(qc.getQueryData(key)).toEqual({ posts: [{ id: 'fresh-current-owner' }] });
+    qc.clear();
+  });
+
+  test('Circle and Local older readers check request epoch and evict refusals before accepting an older page', () => {
+    const source = text('src/components/social/useFeeds.ts');
+    const circle = source.slice(source.indexOf('export function useCircleFeedOlder'),
+      source.indexOf('export function useLocalFeed'));
+    const local = source.slice(source.indexOf('export function useLocalFeed'));
+    for (const body of [circle, local]) {
+      expect(body).toContain('const epoch = deviceCacheEpoch(owner)');
+      expect(body).toContain('evictRefusedOwnerRead(qc, owner, epoch, page)');
+    }
+    const older = text('src/components/social/useOlderPages.ts');
+    expect(older).toContain('const posts = useMemo(() => enabled');
+    expect(older).toContain('hasMore: enabled && start != null');
+    expect(older).toContain('if (page.error) throw');
+  });
+
 });

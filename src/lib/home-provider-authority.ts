@@ -55,6 +55,10 @@ export function homeDenialRequiresRevocation(
   error: unknown, requestedOwner: string, activeOwner: string | undefined,
   dispatchedEpoch: number, currentEpoch: number,
 ): boolean {
-  return (error === 'expired' || error === 'not-connected' || error === 'needs-permission') &&
+  // A local DB grant witness that cannot be verified is NOT a provider
+  // 401/403. It still requires hiding the previous private owner snapshot;
+  // do not mislabel a transient PostgreSQL outage as expired OAuth.
+  return (error === 'expired' || error === 'not-connected' || error === 'needs-permission' ||
+    error === 'authorization-unverified') &&
     requestedOwner === activeOwner && dispatchedEpoch === currentEpoch;
 }

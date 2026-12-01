@@ -9,7 +9,7 @@
  * on every rendered card; this just removes pre-change browser snapshots.
  */
 import type { QueryClient } from '@tanstack/react-query';
-import { clearDeviceFeedCache } from './device-feed-cache';
+import { clearDeviceFeedCache, deviceCacheEpoch } from './device-feed-cache';
 import { broadcastDeviceCacheClear } from './device-cache-signals';
 
 /**
@@ -40,6 +40,9 @@ const FEED_KEYS = new Set([
   'fedizen-home', 'fedizen-foryou', 'fedizen-local', 'fedizen-circle-feed',
   'fedizen-tag-feed', 'bonfire-native-home', 'bonfire-native-details',
   'fedizen-saved', 'fedizen-search-posts',
+  // A denied grant also invalidates private message summaries, notification
+  // bodies, and pending follow requests on every tab for this owner.
+  'fedizen-messages', 'fedizen-notification-groups', 'fedizen-follow-requests',
   // After owner moderation, disconnect or grant rotation, previously
   // authorized conversations and external-origin replies contain body text
   // that must not remain in the same-owner in-memory query cache.
@@ -74,4 +77,29 @@ export async function revokeOwnerDeviceFeeds(qc: QueryClient, uid: string): Prom
   // has already cleared the old active result synchronously.
   void refreshing.catch(() => {});
   await disk;
+}
+
+/**
+ * A server-confirmed missing/withdrawn/unverifiable owner grant is not a
+ * transient transport failure. This classifier deliberately excludes 429,
+ * 503 and individual missing resources: those never imply owner revocation.
+ */
+export const ownerFeedAuthorizationRefused = (error: unknown): boolean =>
+  error === 'authorization-unverified' || error === 'expired' ||
+  error === 'needs-permission' || error === 'not-connected';
+
+/**
+ * An older feed page can discover revocation after an earlier page was
+ * rendered. Clear ALL cached owner representations before propagating that
+ * result, but do not let a delayed reply from an earlier device epoch erase
+ * a freshly reconnected owner's new session. Caller captures the epoch
+ * immediately before its provider request. No per-post checks or retries.
+ */
+export async function evictRefusedOwnerRead<T extends { error?: unknown }>(
+  qc: QueryClient, uid: string, readEpoch: number, result: T,
+): Promise<T> {
+  if (uid && readEpoch === deviceCacheEpoch(uid) && ownerFeedAuthorizationRefused(result.error)) {
+    await revokeOwnerDeviceFeeds(qc, uid);
+  }
+  return result;
 }

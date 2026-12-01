@@ -25,7 +25,12 @@ export function useOlderPages<P extends { id: string }, C>(key: readonly unknown
     enabled: enabled && start != null, staleTime: 5 * 60_000, retry: false,
   });
   const pages = q.data?.pages;
-  const posts = useMemo(() => (pages ?? []).reduce<P[]>((all, pg) => appendOlder(all, pg.posts), first).slice(first.length), [pages, first]);
+  // Disabled pagination can still hold successful pages in TanStack's cache.
+  // A denied or unverified first page MUST hide them immediately; the cache
+  // is not authorization merely because its last response was successful.
+  const posts = useMemo(() => enabled
+    ? (pages ?? []).reduce<P[]>((all, pg) => appendOlder(all, pg.posts), first).slice(first.length)
+    : [], [pages, first, enabled]);
   const { hasNextPage, isFetching, fetchNextPage, refetch } = q;
   const failed = q.isError;
   const loadMore = useCallback(() => {
@@ -35,7 +40,7 @@ export function useOlderPages<P extends { id: string }, C>(key: readonly unknown
     if (!pages?.length) { void refetch(); return; }
     if (hasNextPage) void fetchNextPage();
   }, [isFetching, enabled, start, pages, refetch, hasNextPage, fetchNextPage]);
-  return { posts, hasMore: start != null && (!pages || !!hasNextPage || failed), loading: isFetching, failed, loadMore };
+  return { posts, hasMore: enabled && start != null && (!pages || !!hasNextPage || failed), loading: isFetching, failed, loadMore };
 }
 
 /** Older posts load on their own wherever IntersectionObserver exists; elsewhere the footer offers a button. */
