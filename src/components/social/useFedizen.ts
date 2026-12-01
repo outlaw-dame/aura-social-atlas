@@ -174,7 +174,12 @@ export function useFedizen() {
       setActionBusy(true);
       setActionError(null);
       try {
-        await drop({ data: { expectedAtlasUserId: id } });
+        // A disconnect click is for the exact consent shown by THIS Home.
+        // Never let a delayed request withdraw a fresh consent from another
+        // tab, device or Railway replica with an identical bearer.
+        const expectedConsentGeneration = q.data?.consentGeneration;
+        if (!expectedConsentGeneration) throw new Error('Consent version unavailable');
+        await drop({ data: { expectedAtlasUserId: id, expectedConsentGeneration } });
         // Cancel old user-bound reads before dropping their private responses;
         // an in-flight GET must not repopulate the cache after disconnect.
         // For You and pinned circles hold the same account's private posts; their views fall back to "Connect
