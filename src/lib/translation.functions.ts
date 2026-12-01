@@ -159,9 +159,8 @@ export const getInstanceTranslationSupport = createServerFn({ method: 'GET' })
       if (!conn?.access_token) return { status: 'not-connected' };
       const result = await fedizenGet(conn.access_token, '/api/v2/instance');
       if (result.status !== 200) return { status: 'unknown' };
-      const instance = result.data[0] as { configuration?: { translation?: { enabled?: boolean | null } } } | undefined;
-      return { status: instance?.configuration?.translation?.enabled === true ? 'available'
-        : instance?.configuration?.translation?.enabled === false ? 'disabled' : 'unknown' };
+      const { instanceTranslationCapability } = await import('./translation/instance-capability');
+      return { status: instanceTranslationCapability(result.data[0]) };
     } catch { return { status: 'unknown' }; }
   });
 
@@ -193,6 +192,22 @@ export const translateWithInstance = createServerFn({ method: 'POST' })
       const { tokenFor, fedizenGet, fedizenTranslateStatus } = await import('./fedizen.server');
       const grant = await tokenFor(context.userId);
       if (!grant?.access_token) return { error: 'not-connected' };
+      // A forged direct server-function request must not bypass the UI's
+      // disabled-instance guard. /api/v2/instance has a bounded, per-owner,
+      // 10-minute read cache, so manual taps do not introduce an additional
+      // Fedizen network request per status when capability is known.
+      // Unknown/unadvertised capability is allowed only on this explicit
+      // authenticated POST; the private/public source proof remains mandatory.
+      const capability = await fedizenGet(grant.access_token, '/api/v2/instance');
+      if (capability.status === 401 || capability.status === 403)
+        return { error: 'not-connected' };
+      if (capability.status === 429) return { error: 'rate-limited' };
+      if (capability.status >= 500) return { error: 'unavailable' };
+      if (capability.status === 200) {
+        const { instanceTranslationCapability } = await import('./translation/instance-capability');
+        if (instanceTranslationCapability(capability.data[0]) === 'disabled')
+          return { error: 'unsupported-instance' };
+      }
       const { fromStatuses } = await import('./fedizen-feed');
       const { proveCurrentPublicTranslation } = await import('./translation/public-proof');
       const check = async () => {

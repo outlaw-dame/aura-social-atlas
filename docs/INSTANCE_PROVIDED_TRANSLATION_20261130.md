@@ -40,6 +40,22 @@ Provider references:
 - https://github.com/bonfire-networks/bonfire_translation/blob/main/lib/translation.ex
 - https://github.com/bonfire-networks/bonfire_social/blob/main/lib/post_contents.ex
 
+## Defense in depth: server-side capability guard
+
+PR following #352 also verifies `/api/v2/instance` at the authenticated
+`translateWithInstance` server-function boundary, before making a per-post
+status read or paid translation request. A literal `enabled:false` rejects
+the request as `unsupported-instance` even if a client bypasses the disabled
+Settings selector or has outdated React Query data. A 401/403 is denied,
+429 is a rate-limit refusal, and upstream 5xx fails without further Fedizen
+requests. Unknown or absent metadata does **not** claim a working route:
+the browser can attempt translation only by explicit manual selection; the
+server still checks current public/unlisted visibility, owner token, payload
+digest and final source revision. Existing per-token Fedizen instance metadata
+microcaching (10 minutes, successful reads only) avoids an extra upstream GET
+on every manual status. These provider metadata checks are not substitutes
+for independent authorization-witness certification or a live provider canary.
+
 ## Acceptance and rollout
 
 - CI: exact-head Bun security/translation regressions, TypeScript, Atlas build, Device Lab, CodeQL and gateway/Postgres checks.
