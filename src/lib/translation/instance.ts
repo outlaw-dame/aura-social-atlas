@@ -39,7 +39,10 @@ export type InstanceTranslationPatch = Pick<FedizenPost, 'paragraphs'> &
  * Bound traversals to the provider's existing 20k response limit and Atlas'
  * already bounded rich model (rich-text.ts).
  */
-const URL_IN_TEXT = /https?:\/\/[^\s<>"'\x60]+/gi;
+// Mirror PostPeople.linkifyPost's URL recognition exactly. If we checked
+// fewer characters (for example stopping at an apostrophe), the UI might
+// auto-linkify a destination that the validator had only partially checked.
+const URL_IN_TEXT = /\bhttps?:\/\/[^\s<>"]+/gi;
 function normalizedUrl(v: string): string | null {
   try {
     const u = new URL(v);
@@ -49,7 +52,16 @@ function normalizedUrl(v: string): string | null {
 function textUrls(v: string): string[] {
   const out: string[] = [];
   for (const m of v.matchAll(URL_IN_TEXT)) {
-    const u = normalizedUrl(m[0].replace(/[.,;:!?)}\]]+$/, ''));
+    let raw = m[0];
+    for (;;) {
+      const before = raw;
+      raw = raw.replace(/[.,;:!?'"\u2019\u201d\u00bb]+$/u, '');
+      if (raw.endsWith(')') &&
+          (raw.match(/\(/g) ?? []).length < (raw.match(/\)/g) ?? []).length)
+        raw = raw.slice(0, -1);
+      if (raw === before) break;
+    }
+    const u = normalizedUrl(raw);
     if (u) out.push(u);
   }
   return out;

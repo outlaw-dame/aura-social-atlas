@@ -82,6 +82,17 @@ describe('instance translation presentation', () => {
       ...response, content: '<p>Hello world https://example.com/doc</p>',
     });
     expect(plainUrl).not.toBeNull();
+    // PostBody's auto-link parser includes apostrophes within URLs.
+    // Do not allow a translator to append one and change the target while
+    // the validator only sees the prefix.
+    const prefixPost = post({ paragraphs: ['https://example.com'],
+      rich: [{ t: 'p', c: [{ t: 'link', href: 'https://example.com',
+        c: [{ t: 'text', v: 'original link' }] }] }],
+    });
+    const apostrophe = instanceTranslationPatch(prefixPost, {
+      ...response, content: "<p>Visit https://example.com'changed</p>",
+    });
+    expect(apostrophe).toBeNull();
   });
 
   test('long-form article standfirst takes translated spoiler text but keeps title and identity', () => {
