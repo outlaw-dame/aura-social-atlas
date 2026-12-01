@@ -1,12 +1,11 @@
 /**
  * Server-only, best-effort cross-replica LIVE grant-retirement hint.
  *
- * PostgreSQL emits a change to the token-free, service-role-only
- * atlas_live_owner_grant_signals row IN THE SAME TRANSACTION as a
- * Fedizen grant replacement or deletion. Supabase Realtime broadcasts
- * the resulting UPDATE/DELETE after commit. Exactly one channel per
- * Atlas process, not per owner, tab, session or hub. No bearer ever
- * crosses Realtime or appears in the log.
+ * PostgreSQL writes a PRIVATE Supabase Realtime Broadcast in the SAME
+ * TRANSACTION as a Fedizen grant replacement or deletion. One server-only
+ * topic is shared by every Atlas Nitro process; no signal table or unsafe
+ * Postgres Changes DELETE publication exists. Supabase Realtime delivers
+ * broadcasts after commit. No bearer ever crosses the channel or logs.
  *
  * Realtime can delay, reorder, or lose events across outages. This module
  * is ONLY an accelerator; the service-only canonical PostgreSQL witness
@@ -25,17 +24,17 @@ export type RemoteGrantRetirement = {
   previousGeneration: string;
 };
 
-type RawChange = {
-  eventType?: unknown;
-  old?: unknown;
+type RawBroadcast = {
+  event?: unknown;
+  payload?: unknown;
 };
 
 export function parseRemoteGrantRetirement(payload: unknown): RemoteGrantRetirement | null {
   if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return null;
-  const { eventType, old } = payload as RawChange;
-  if (eventType !== 'UPDATE' && eventType !== 'DELETE') return null;
-  if (!old || typeof old !== 'object' || Array.isArray(old)) return null;
-  const { owner_id: ownerId, consent_generation: generation } = old as Record<string, unknown>;
+  const { event, payload: detail } = payload as RawBroadcast;
+  if (event !== 'retire') return null;
+  if (!detail || typeof detail !== 'object' || Array.isArray(detail)) return null;
+  const { owner_id: ownerId, previous_generation: generation } = detail as Record<string, unknown>;
   if (typeof ownerId !== 'string' || !UUID.test(ownerId) ||
       typeof generation !== 'string' || !UUID.test(generation)) return null;
   return { ownerId, previousGeneration: generation };
@@ -67,8 +66,8 @@ export function dispatchRemoteGrantRetirement(payload: unknown): boolean {
 
 type Channel = {
   on(
-    kind: 'postgres_changes',
-    filter: { event: '*'; schema: 'public'; table: 'atlas_live_owner_grant_signals' },
+    kind: 'broadcast',
+    filter: { event: 'retire' },
     handler: (payload: unknown) => void,
   ): Channel;
   subscribe(handler: (status: string) => void): Channel;
@@ -122,9 +121,7 @@ export function ensureLiveOwnerGrantSignal(): void {
     });
     channel = next;
     starting = false;
-    next.on('postgres_changes', {
-      event: '*', schema: 'public', table: 'atlas_live_owner_grant_signals',
-    }, payload => {
+    next.on('broadcast', { event: 'retire' }, payload => {
       if (serial === mine && channel === next && ownerSignalDeps.enabled())
         dispatchRemoteGrantRetirement(payload);
     }).subscribe(status => {
