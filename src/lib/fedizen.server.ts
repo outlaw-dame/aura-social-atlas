@@ -485,23 +485,6 @@ const parseApps = (rows: unknown[] | null) => (rows ?? []).map(parseFedizenOAuth
  * Atlas remains disconnected; revoke status reports false rather than
  * pretending that remote tokens were withdrawn.
  */
-async function issuingClientId(db: Awaited<ReturnType<typeof admin>>, userId: string): Promise<string | null> {
-  // Capture one indexed piece of metadata, not its secret. Lookup of OAuth
-  // registration credentials happens AFTER the canonical CAS, so a slow
-  // registry cannot keep another replica's old owner row available.
-  const { data: rec, error } = await db.from('fedizen_connections')
-    .select('client_id').eq('user_id', userId).maybeSingle();
-  // Only a LITERAL null is a verified legacy grant. An unavailable row,
-  // unknown field, or SQL error is not evidence that the old OAuth issuer
-  // was absent. In those cases local withdrawal still proceeds, but remote
-  // revocation must fail closed rather than try unrelated registrations.
-  if (error || !rec) throw new Error('Fedizen issuer metadata unavailable');
-  const value = (rec as { client_id?: unknown }).client_id;
-  if (value === null) return null;
-  if (typeof value === 'string' && value.length > 0) return value;
-  throw new Error('Fedizen issuer metadata invalid');
-}
-
 async function issuingApps(db: Awaited<ReturnType<typeof admin>>, clientId: string | null | undefined): Promise<OAuthApp[]> {
   // Undefined signals UNKNOWN metadata (read failure/malformed row). Never
   // turn uncertainty into a legacy fallback and try another OAuth client.
@@ -538,22 +521,36 @@ export async function disconnect(userId: string): Promise<{ revoked: boolean }> 
   try {
     await forgetConnection(userId);
     const db = await admin();
-    // A DB failure cannot be mistaken for a confirmed disconnect.
-    const conn = await connectionFor(db, userId);
-    if (conn?.access_token) retireAccountGrant(await accountKey(conn.access_token));
-    if (!conn?.access_token) return { revoked: false };
-    // Capture only the old row's issuing client_id while it exists. Look up
-    // actual OAuth app secrets AFTER the local CAS commits: slow registry
-    // scans must not extend the old grant's visibility on another replica.
-    const clientId = await issuingClientId(db, userId).catch(() => undefined);
+    // Take bearer, issuing-client metadata and durable consent generation
+    // from ONE owner-row read. Two separate reads can accidentally pair an
+    // old bearer with a newly reconnected owner (including SAME bearer).
+    // Missing/malformed schema must fail closed, never fall back to v1 CAS.
+    const { data: conn, error: readError } = await db.from('fedizen_connections')
+      .select('access_token, client_id, cache_generation')
+      .eq('user_id', userId).maybeSingle();
+    if (readError) throw new Error('Could not read Fedizen connection.');
+    if (!conn) return { revoked: false };
+    const generation = conn.cache_generation;
+    const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+    if (typeof conn.access_token !== 'string' || !conn.access_token ||
+        typeof generation !== 'string' || !UUID.test(generation)) {
+      throw new Error('Fedizen consent generation is unavailable.');
+    }
+    retireAccountGrant(await accountKey(conn.access_token));
+    // A literal null is verified legacy issuer metadata; unknown/malformed
+    // issuer metadata skips remote revoke AFTER successful local withdrawal.
+    const clientId = conn.client_id === null ? null :
+      typeof conn.client_id === 'string' && conn.client_id.length > 0
+        ? conn.client_id : undefined;
     const { withdrawThenRevoke } = await import('./fedizen-disconnect-order');
     const revoked = await withdrawThenRevoke(async () => {
       // Atomic service-role SQL CAS: no bearer in URL parameters or logs.
       // Missing migration, DB failure or concurrent owner replacement
       // prevents external token revocation as well as false success.
-      const { data, error } = await db.rpc('atlas_disconnect_fedizen_grant', {
+      const { data, error } = await db.rpc('atlas_disconnect_fedizen_grant_generation', {
         p_user_id: userId,
         p_grant_sha256: await grantSha256(conn.access_token),
+        p_generation: generation,
       });
       if (error) throw new Error('Could not disconnect Fedizen account.');
       if (data !== true) return false;
