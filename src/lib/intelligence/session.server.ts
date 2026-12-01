@@ -5,7 +5,19 @@ import { confirmLiveSession } from '@/integrations/supabase/live-session.server'
  * The signed-in Atlas user behind a plain API route (server functions get this from requireSupabaseAuth): the Supabase
  * access token in the Authorization header, verified by Supabase. Null when missing or invalid.
  */
-export async function userIdFromRequest(request: Request): Promise<string | null> {
+/** A verified session bound to the JWT from this exact incoming request. */
+export type LiveRequestSession = {
+  userId: string;
+  /** Recheck the same Supabase session before private bytes leave Atlas. */
+  mayContinue(): Promise<boolean>;
+};
+
+/**
+ * Capture the session *once*, not a new JWT or cookie on each stream chunk.
+ * All continuation checks use the existing 15-second Auth cache/flight
+ * coalescing. On expiration or Auth errors the stream is denied closed.
+ */
+export async function liveSessionFromRequest(request: Request): Promise<LiveRequestSession | null> {
   const url = process.env['SUPABASE_URL'], key = process.env['SUPABASE_PUBLISHABLE_KEY'];
   const auth = request.headers.get('authorization') ?? '';
   const token = auth.startsWith('Bearer ') ? auth.slice(7) : '';
@@ -21,5 +33,21 @@ export async function userIdFromRequest(request: Request): Promise<string | null
   const supabase = createClient(url, key, { global: { fetch: fetchWithKey }, auth: { storage: undefined, persistSession: false, autoRefreshToken: false } });
   const { data, error } = await supabase.auth.getClaims(token);
   if (error || typeof data?.claims?.sub !== 'string') return null;
-  return (await confirmLiveSession(supabase, token, data.claims)) ? data.claims.sub : null;
+  if (!(await confirmLiveSession(supabase, token, data.claims))) return null;
+  const claims = data.claims;
+  return {
+    userId: claims.sub,
+    mayContinue: async () => {
+      // An already established SSE stream must not continue after its JWT
+      // expires, even if Auth's short confirmed-session cache is still hot.
+      if (typeof claims.exp !== 'number' || !Number.isFinite(claims.exp) ||
+          claims.exp * 1000 <= Date.now()) return false;
+      return confirmLiveSession(supabase, token, claims);
+    },
+  };
+}
+
+/** Compatibility for ordinary one-shot API endpoints. */
+export async function userIdFromRequest(request: Request): Promise<string | null> {
+  return (await liveSessionFromRequest(request))?.userId ?? null;
 }
