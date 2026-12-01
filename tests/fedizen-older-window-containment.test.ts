@@ -86,7 +86,9 @@ describe('P0 #344: provider-unverified personalized feed windows cannot be repla
 describe('P0 #344 native status-detail hydration', () => {
   test('does not retain cross-refresh status bodies in component state', () => {
     const hook = source('src/components/social/useFedizen.ts');
-    expect(hook).toContain('nativeDetailsQueryKey(id, q.dataUpdatedAt, nativeQuery.dataUpdatedAt, toRead)');
+    expect(hook).toContain('qc.getQueryState(key)?.dataUpdateCount ?? 0');
+    expect(hook).toContain('qc.getQueryState(nativeKey)?.dataUpdateCount ?? 0');
+    expect(hook).not.toContain('nativeDetailsQueryKey(id, q.dataUpdatedAt');
     expect(hook).toContain('native: withNativeDetails(merged, verifiedDetails)');
     expect(hook).not.toContain('setReadDetails');
     expect(hook).not.toContain('readDetails[');
