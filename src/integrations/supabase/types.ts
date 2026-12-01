@@ -408,6 +408,14 @@ export type Database = {
       [_ in never]: never
     }
     Functions: {
+      atlas_fedizen_budget_claim: {
+        Args: { p_kind: string; p_class: string; p_limit?: number }
+        Returns: { admitted: boolean; wait_ms: number }[]
+      }
+      atlas_fedizen_budget_cooldown: {
+        Args: { p_kind: string; p_wait_ms: number }
+        Returns: undefined
+      }
       atlas_disconnect_fedizen_grant: {
         Args: { p_user_id: string; p_grant_sha256: string }
         Returns: boolean

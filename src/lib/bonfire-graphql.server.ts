@@ -1,6 +1,7 @@
 import { FEDIZEN_USER_AGENT, transportDetail } from './fedizen-http';
 import { accountKey, accountGrantEpoch, forgetAccountReads, isCurrentGrantEpoch, isUsableAccountGrant, noteRateLimited, waitLeft } from './fedizen-rate-limit';
 import { fedizenGraphqlBudget } from './fedizen-instance-budget';
+import { reserveFedizenBudget, spendFedizenBudget, noteSharedFedizenRateLimited } from './fedizen-shared-budget.server';
 /**
  * Server-only Bonfire GraphQL transport.
  *
@@ -168,10 +169,13 @@ export async function requestBonfireGraphQL<T>(request: BonfireGraphQLRequest<T>
       if (!grantCurrent()) throw new BonfireGraphQLError('http', 401);
       if (waitLeft(account) > 0) throw new BonfireGraphQLError('http', 429);
       // Fedizen's GraphQL has its own 60 requests a minute for all of Atlas (fedizen-instance-budget.ts): a query
-      // with no room left is refused here; a write is the reader's own action, counted and always sent.
-      if (operation === 'mutation') fedizenGraphqlBudget.spend();
+      // with no room left is refused here; in shared mode, even a mutation is
+      // denied before dispatch if Atlas's collectively shared provider minute is exhausted.
+      if (operation === 'mutation') {
+        if (!(await spendFedizenBudget('graphql', fedizenGraphqlBudget))) throw new BonfireGraphQLError('http', 429);
+      }
       else {
-        const room = await fedizenGraphqlBudget.reserve('ordinary');
+        const room = await reserveFedizenBudget('graphql', 'ordinary', fedizenGraphqlBudget);
         if (!room) throw new BonfireGraphQLError('http', 429);
         // The wait for room can outlast a disconnect, a new consent, a cancellation or a 429 someone else met:
         // then nothing is sent, and the place in the minute is given back, since no request used it.
@@ -223,7 +227,7 @@ export async function requestBonfireGraphQL<T>(request: BonfireGraphQLRequest<T>
         if (response.status === 429) {
           await response.body?.cancel().catch(() => {});
           const ms = noteRateLimited(account, response.headers.get('retry-after'));
-          fedizenGraphqlBudget.noteLimited(ms);
+          await noteSharedFedizenRateLimited('graphql', ms, fedizenGraphqlBudget);
           console.warn('Fedizen rate limited', { route: 'graphql', operation, waitSeconds: Math.round(ms / 1000) });
           throw new BonfireGraphQLError('http', 429);
         }
