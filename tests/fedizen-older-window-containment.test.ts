@@ -67,6 +67,24 @@ describe('P0 #344: provider-unverified personalized feed windows cannot be repla
     expect(page).toContain("{ freshProvider: true }");
   });
 
+  test('latest Home and grouped notifications bypass Atlas microcached private bodies (#344)', () => {
+    const api = source('src/lib/fedizen.functions.ts');
+    const latest = api.slice(api.indexOf('export const getFedizenHomeLatest ='),
+      api.indexOf('/** Feed enrichment lives', api.indexOf('export const getFedizenHomeLatest =')));
+    expect(latest).toContain("fedizenGet(t.access_token, '/api/v1/timelines/home?limit=20', { freshProvider: true })");
+    expect(latest).toContain("fedizenGet(t.access_token, '/api/v1/notifications?limit=20', { freshProvider: true })");
+    expect(latest).toContain('n?.status === 401 || n?.status === 403');
+    expect(latest).toContain('ownerBatch.mayPublish()');
+    expect(latest).not.toContain('keptHome(context.userId)');
+
+    const activity = api.slice(api.indexOf('export const getGroupedNotifications ='),
+      api.indexOf("/** The reader's own Fedizen account id"));
+    expect(activity).toContain("`&max_id=${cursor}`");
+    expect(activity).toContain('{ freshProvider: true }');
+    expect(activity).toContain('ownerBatch.mayPublish()');
+    expect(activity).toContain('if (!r || r.status !== 200)');
+  });
+
   test('first Home and cursor reads get fresh provider authorization, with no stale server fallback', () => {
     const api = source('src/lib/fedizen.functions.ts');
     const first = api.slice(api.indexOf('export const getFedizenHome ='),
