@@ -5,6 +5,25 @@ import { confirmLiveSession } from '@/integrations/supabase/live-session.server'
  * The signed-in Atlas user behind a plain API route (server functions get this from requireSupabaseAuth): the Supabase
  * access token in the Authorization header, verified by Supabase. Null when missing or invalid.
  */
+/**
+ * Capture an already-verified JWT and recheck the original Supabase session.
+ * A fresh browser JWT must not silently replace the authority for an old
+ * stream. Strictly refuse expiry even if the 15-second Auth cache is warm.
+ */
+export function capturedLiveSessionContinuation(
+  supabase: Parameters<typeof confirmLiveSession>[0],
+  token: string,
+  claims: Parameters<typeof confirmLiveSession>[2],
+  now: () => number = Date.now,
+): () => Promise<boolean> {
+  return async () => {
+    const current = now();
+    if (typeof claims.exp !== 'number' || !Number.isFinite(claims.exp) ||
+        claims.exp * 1000 <= current) return false;
+    return confirmLiveSession(supabase, token, claims, current);
+  };
+}
+
 /** A verified session bound to the JWT from this exact incoming request. */
 export type LiveRequestSession = {
   userId: string;
@@ -37,13 +56,7 @@ export async function liveSessionFromRequest(request: Request): Promise<LiveRequ
   const claims = data.claims;
   return {
     userId: claims.sub,
-    mayContinue: async () => {
-      // An already established SSE stream must not continue after its JWT
-      // expires, even if Auth's short confirmed-session cache is still hot.
-      if (typeof claims.exp !== 'number' || !Number.isFinite(claims.exp) ||
-          claims.exp * 1000 <= Date.now()) return false;
-      return confirmLiveSession(supabase, token, claims);
-    },
+    mayContinue: capturedLiveSessionContinuation(supabase, token, claims),
   };
 }
 
