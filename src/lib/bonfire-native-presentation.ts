@@ -12,6 +12,16 @@ export function selectBonfireHome(
   rest: FedizenHome,
   native?: NativeBonfireSnapshot,
 ) {
+  // A failed Atlas owner-grant witness cannot authorize an earlier REST
+  // first page either, even for a single React frame before effects run.
+  // Ordinary remote GraphQL 503 still falls back to a *current* REST page.
+  if (native?.status === 'authorization-unverified') {
+    return {
+      source: 'rest' as const, posts: [] as FedizenPost[],
+      notices: [] as FedizenHome['notices'], profile: null,
+      hasNextPage: false, endCursor: null,
+    };
+  }
   const validNative = rest.connected && !rest.error && rest.nativeReadEnabled === true && native?.status === 'available' &&
     native.restAccountHandle !== null &&
     native.restAccountHandle === rest.accountHandle;
@@ -168,6 +178,12 @@ export function reconcileNativeContinuationStatus(
       posts: [],
       notices: [],
     };
+  }
+  // An unverified Atlas grant is NOT a Fedizen 401/403, but it also
+  // cannot justify displaying a previous native OR REST private body.
+  // Do not leave old posts visible during the subsequent real REST retry.
+  if (status === 'authorization-unverified') {
+    return { ...rest, nativeReadEnabled: false, posts: [], notices: [] };
   }
   if (status === 'disabled' || status === 'authorization-required' ||
     status === 'identity-unverified') {

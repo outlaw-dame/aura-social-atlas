@@ -10,7 +10,7 @@ export function nativeBonfireReadEnabled(value: string | undefined): boolean {
 }
 
 export type NativeBonfireSnapshot = {
-  status: 'disabled' | 'disconnected' | 'authorization-required' | 'identity-unverified' | 'unavailable' | 'available';
+  status: 'disabled' | 'disconnected' | 'authorization-required' | 'identity-unverified' | 'authorization-unverified' | 'unavailable' | 'available';
   identity: NativeBonfireIdentity;
   /** Native IDs and account fields are not assumed to equal REST or OIDC IDs. */
   restAccountHandle: string | null;
@@ -37,6 +37,19 @@ async function hydratedHome(
     return r?.status === 200 ? fromStatuses(r.data as never)[0] : undefined;
   });
   return withArticleAuthors(posts, 2000, accessToken);
+}
+
+/**
+ * Dynamically import the privileged server-only owner gate. This module is
+ * also imported by the browser for the native-read flag helper; never expose
+ * tokenFor, access_token, or a raw owner-grant RPC to client bundles.
+ */
+async function nativeAuthorizedOwnerBatch<T>(
+  ownerId: string,
+  read: () => Promise<T>,
+): Promise<import('./bonfire-native-owner-authority.server').NativeAuthorizedBatch<T>> {
+  const authority = await import('./bonfire-native-owner-authority.server');
+  return authority.nativeAuthorizedOwnerBatch(ownerId, read);
 }
 
 /**
@@ -69,32 +82,36 @@ export const getNativeBonfireSnapshot = createServerFn({ method: 'GET' })
     }
 
     try {
-      const [{ verifiedNativeBonfireConnection }, native] = await Promise.all([
-        import('./bonfire-verified-connection.server'),
-        import('./bonfire-private.server'),
-      ]);
-      const connection = await verifiedNativeBonfireConnection(data.expectedAtlasUserId, context.userId);
-      if (connection.status !== 'available') return { ...base, status: connection.status };
-      const [home, notifications] = await Promise.all([
-        native.readNativeBonfirePage(connection.accessToken, 'myFeed', data.homeAfter ?? null),
-        native.readNativeBonfirePage(connection.accessToken, 'notifications', data.notificationsAfter ?? null),
-      ]);
-      if (!home || !notifications) return { ...base, status: 'authorization-required' };
-      if (home.viewerAccountId !== connection.identity?.accountId) {
-        return { ...base, status: 'identity-unverified' };
-      }
-      const normalizedNotifications = native.normalizeNativeBonfireNotifications(notifications);
-      return {
-        status: 'available',
-        identity: connection.identity,
-        restAccountHandle: connection.accountHandle,
-        posts: await hydratedHome(native, home, connection.accessToken),
-        notices: normalizedNotifications.notices,
-        homeEndCursor: home.pageInfo.endCursor ?? null,
-        homeHasNextPage: home.pageInfo.hasNextPage,
-        notificationEndCursor: normalizedNotifications.pageInfo.endCursor ?? null,
-        notificationHasNextPage: normalizedNotifications.pageInfo.hasNextPage,
-      };
+      const batch = await nativeAuthorizedOwnerBatch(context.userId,
+        async (): Promise<NativeBonfireSnapshot> => {
+          const [{ verifiedNativeBonfireConnection }, native] = await Promise.all([
+            import('./bonfire-verified-connection.server'),
+            import('./bonfire-private.server'),
+          ]);
+          const connection = await verifiedNativeBonfireConnection(data.expectedAtlasUserId, context.userId);
+          if (connection.status !== 'available') return { ...base, status: connection.status };
+          const [home, notifications] = await Promise.all([
+            native.readNativeBonfirePage(connection.accessToken, 'myFeed', data.homeAfter ?? null),
+            native.readNativeBonfirePage(connection.accessToken, 'notifications', data.notificationsAfter ?? null),
+          ]);
+          if (!home || !notifications) return { ...base, status: 'authorization-required' };
+          if (home.viewerAccountId !== connection.identity?.accountId) {
+            return { ...base, status: 'identity-unverified' };
+          }
+          const normalizedNotifications = native.normalizeNativeBonfireNotifications(notifications);
+          return {
+            status: 'available',
+            identity: connection.identity,
+            restAccountHandle: connection.accountHandle,
+            posts: await hydratedHome(native, home, connection.accessToken),
+            notices: normalizedNotifications.notices,
+            homeEndCursor: home.pageInfo.endCursor ?? null,
+            homeHasNextPage: home.pageInfo.hasNextPage,
+            notificationEndCursor: normalizedNotifications.pageInfo.endCursor ?? null,
+            notificationHasNextPage: normalizedNotifications.pageInfo.hasNextPage,
+          };
+        });
+      return batch.kind === 'ok' ? batch.value : { ...base, status: batch.kind };
     } catch {
       // No raw GraphQL, token, or private account data in errors/logs.
       return { ...base, status: 'unavailable' };
@@ -128,33 +145,37 @@ export const getNativeBonfireHomeContinuation = createServerFn({ method: 'GET' }
       return { ...base, status: 'disabled' };
     }
     try {
-      const [{ verifiedNativeBonfireConnection }, native] = await Promise.all([
-        import('./bonfire-verified-connection.server'),
-        import('./bonfire-private.server'),
-      ]);
-      const connection = await verifiedNativeBonfireConnection(data.expectedAtlasUserId, context.userId);
-      if (connection.status !== 'available') return { ...base, status: connection.status };
+      const batch = await nativeAuthorizedOwnerBatch(context.userId,
+        async (): Promise<NativeBonfireSnapshot> => {
+          const [{ verifiedNativeBonfireConnection }, native] = await Promise.all([
+            import('./bonfire-verified-connection.server'),
+            import('./bonfire-private.server'),
+          ]);
+          const connection = await verifiedNativeBonfireConnection(data.expectedAtlasUserId, context.userId);
+          if (connection.status !== 'available') return { ...base, status: connection.status };
 
-      const home = await native.readNativeBonfirePage(connection.accessToken, 'myFeed', data.after);
-      if (!home) return { ...base, status: 'authorization-required' };
-      if (home.viewerAccountId !== connection.identity?.accountId) {
-        return { ...base, status: 'identity-unverified' };
-      }
-      // Repeating the incoming cursor with a claimed next page would leave
-      // a client in a non-advancing pagination loop. Reject such a response.
-      if (home.pageInfo.hasNextPage &&
-        (!home.pageInfo.endCursor || home.pageInfo.endCursor === data.after)) {
-        return { ...base, status: 'unavailable' };
-      }
-      return {
-        ...base,
-        status: 'available',
-        identity: connection.identity,
-        restAccountHandle: connection.accountHandle,
-        posts: await hydratedHome(native, home, connection.accessToken),
-        homeEndCursor: home.pageInfo.endCursor ?? null,
-        homeHasNextPage: home.pageInfo.hasNextPage,
-      };
+          const home = await native.readNativeBonfirePage(connection.accessToken, 'myFeed', data.after);
+          if (!home) return { ...base, status: 'authorization-required' };
+          if (home.viewerAccountId !== connection.identity?.accountId) {
+            return { ...base, status: 'identity-unverified' };
+          }
+          // Repeating the incoming cursor with a claimed next page would leave
+          // a client in a non-advancing pagination loop. Reject such a response.
+          if (home.pageInfo.hasNextPage &&
+            (!home.pageInfo.endCursor || home.pageInfo.endCursor === data.after)) {
+            return { ...base, status: 'unavailable' };
+          }
+          return {
+            ...base,
+            status: 'available',
+            identity: connection.identity,
+            restAccountHandle: connection.accountHandle,
+            posts: await hydratedHome(native, home, connection.accessToken),
+            homeEndCursor: home.pageInfo.endCursor ?? null,
+            homeHasNextPage: home.pageInfo.hasNextPage,
+          };
+        });
+      return batch.kind === 'ok' ? batch.value : { ...base, status: batch.kind };
     } catch {
       return { ...base, status: 'unavailable' };
     }
@@ -174,19 +195,23 @@ export const getNativeHomeDetails = createServerFn({ method: 'POST' })
     assertFedizenSessionIntent(data.expectedAtlasUserId, context.userId);
     if (!nativeBonfireReadEnabled(process.env['ATLAS_BONFIRE_NATIVE_GRAPHQL_READS'])) return { status: 'disabled', posts: {} };
     try {
-      const [{ verifiedNativeBonfireConnection }, native, { fedizenGet }, { fromStatuses }, { withArticleAuthors }] = await Promise.all([
-        import('./bonfire-verified-connection.server'), import('./bonfire-private.server'), import('./fedizen.server'),
-        import('./fedizen-feed'), import('./feed-enrich.server'),
-      ]);
-      const connection = await verifiedNativeBonfireConnection(data.expectedAtlasUserId, context.userId);
-      if (connection.status !== 'available') return { status: connection.status, posts: {} };
-      const found = await native.readStatuses(data.statusIds, async id => {
-        const r = await fedizenGet(connection.accessToken, `/api/v1/statuses/${id}`).catch(() => null);
-        return r?.status === 200 ? fromStatuses(r.data as never)[0] : undefined;
-      }, 8000);
-      const ids = [...found.keys()];
-      const enriched = await withArticleAuthors(ids.map(id => found.get(id)!), 2000, connection.accessToken);
-      return { status: 'available', posts: Object.fromEntries(ids.map((id, i) => [id, enriched[i]])) };
+      const batch = await nativeAuthorizedOwnerBatch(context.userId,
+        async (): Promise<{ status: NativeBonfireSnapshot['status']; posts: Record<string, FedizenPost> }> => {
+          const [{ verifiedNativeBonfireConnection }, native, { fedizenGet }, { fromStatuses }, { withArticleAuthors }] = await Promise.all([
+            import('./bonfire-verified-connection.server'), import('./bonfire-private.server'), import('./fedizen.server'),
+            import('./fedizen-feed'), import('./feed-enrich.server'),
+          ]);
+          const connection = await verifiedNativeBonfireConnection(data.expectedAtlasUserId, context.userId);
+          if (connection.status !== 'available') return { status: connection.status, posts: {} };
+          const found = await native.readStatuses(data.statusIds, async id => {
+            const r = await fedizenGet(connection.accessToken, `/api/v1/statuses/${id}`).catch(() => null);
+            return r?.status === 200 ? fromStatuses(r.data as never)[0] : undefined;
+          }, 8000);
+          const ids = [...found.keys()];
+          const enriched = await withArticleAuthors(ids.map(id => found.get(id)!), 2000, connection.accessToken);
+          return { status: 'available', posts: Object.fromEntries(ids.map((id, i) => [id, enriched[i]])) };
+        });
+      return batch.kind === 'ok' ? batch.value : { status: batch.kind, posts: {} };
     } catch {
       return { status: 'unavailable', posts: {} };
     }
@@ -203,17 +228,21 @@ export const getNativeBonfireHomeLatest = createServerFn({ method: 'GET' })
     assertFedizenSessionIntent(data.expectedAtlasUserId, context.userId);
     if (!nativeBonfireReadEnabled(process.env['ATLAS_BONFIRE_NATIVE_GRAPHQL_READS'])) return { status: 'disabled', posts: [] };
     try {
-      const [{ verifiedNativeBonfireConnection }, native] = await Promise.all([
-        import('./bonfire-verified-connection.server'), import('./bonfire-private.server'),
-      ]);
-      const connection = await verifiedNativeBonfireConnection(data.expectedAtlasUserId, context.userId);
-      if (connection.status !== 'available') return { status: connection.status, posts: [] };
-      const home = await native.readNativeBonfirePage(connection.accessToken, 'myFeed', null);
-      if (!home) return { status: 'authorization-required', posts: [] };
-      if (home.viewerAccountId !== connection.identity?.accountId) {
-        return { status: 'identity-unverified', posts: [] };
-      }
-      return { status: 'available', posts: native.nativeLatestPreview(home) };
+      const batch = await nativeAuthorizedOwnerBatch(context.userId,
+        async (): Promise<{ status: NativeBonfireSnapshot['status']; posts: FedizenPost[] }> => {
+          const [{ verifiedNativeBonfireConnection }, native] = await Promise.all([
+            import('./bonfire-verified-connection.server'), import('./bonfire-private.server'),
+          ]);
+          const connection = await verifiedNativeBonfireConnection(data.expectedAtlasUserId, context.userId);
+          if (connection.status !== 'available') return { status: connection.status, posts: [] };
+          const home = await native.readNativeBonfirePage(connection.accessToken, 'myFeed', null);
+          if (!home) return { status: 'authorization-required', posts: [] };
+          if (home.viewerAccountId !== connection.identity?.accountId) {
+            return { status: 'identity-unverified', posts: [] };
+          }
+          return { status: 'available', posts: native.nativeLatestPreview(home) };
+        });
+      return batch.kind === 'ok' ? batch.value : { status: batch.kind, posts: [] };
     } catch {
       return { status: 'unavailable', posts: [] };
     }

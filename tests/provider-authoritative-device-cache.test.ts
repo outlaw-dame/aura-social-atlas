@@ -139,7 +139,7 @@ describe('provider-authoritative, provisional device cache', () => {
     expect(hook).toContain("['bonfire-native-details', id, detailScope, toRead.join(',')]");
     expect(hook).toContain('if (!result || result.scope !== detailScope');
     expect(hook).toContain('if (activeDetailScope.current !== detailScope)');
-    expect(hook).toContain("if (r.status === 'disconnected')");
+    expect(hook).toContain("if (r.status === 'disconnected' || r.status === 'authorization-unverified')");
     expect(hook).toContain('reconcileNativeContinuationStatus(previous, r.status)');
     expect(hook).not.toContain('setReadDetails({})');
   });

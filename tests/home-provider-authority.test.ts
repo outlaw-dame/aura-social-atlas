@@ -136,7 +136,7 @@ describe('provider-authoritative Home first-page reconciliation', () => {
     const desktop = code('src/components/social/FedizenFeed.tsx');
     expect(home).toContain("document.addEventListener('visibilitychange', checkOnReturn)");
     expect(home).toContain('void q.refetch()');
-    expect(home).toContain("if (status === 'disconnected')");
+    expect(home).toContain("if (status === 'disconnected' || status === 'authorization-unverified')");
     expect(home).toContain('void revokeOwnerDeviceFeeds(qc, id)');
     expect(home).toContain('setBlockedNative({ uid: id, generation: device.grantGeneration })');
     expect(home).toContain('safeHome?.connected && !nativeBlocked ? nativeQuery.data?.pages : undefined');

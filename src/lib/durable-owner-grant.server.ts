@@ -14,7 +14,7 @@
  * between the final SQL witness and response delivery. Issue #325 remains
  * open pending fully fenced transport and multi-replica tests.
  */
-import { accountKey, accountReadEpoch, grantSha256, isCurrentReadEpoch, isUsableAccountGrant } from './fedizen-rate-limit';
+import { accountGrantEpoch, accountKey, accountReadEpoch, grantSha256, isCurrentGrantEpoch, isCurrentReadEpoch, isUsableAccountGrant } from './fedizen-rate-limit';
 
 export type FreshOwnerGrant = {
   connected: boolean;
@@ -115,7 +115,7 @@ export async function mayPublishAfterDurableGrantCheck(
  */
 export type OwnerReadBatchResult<T> =
   | { authorized: true; value: T }
-  | { authorized: false; providerDenial?: 'expired' | 'needs-permission' };
+  | { authorized: false; providerDenial?: 'expired' | 'needs-permission'; superseded?: true };
 
 export async function authorizedOwnerReadBatch<T>(
   ownerId: string, bearer: string, read: () => Promise<T>,
@@ -128,20 +128,28 @@ export async function authorizedOwnerReadBatch<T>(
   } = {},
 ): Promise<OwnerReadBatchResult<T>> {
   const key = await accountKey(bearer);
-  const epoch = accountReadEpoch(key);
-  const locallyCurrent = () => isUsableAccountGrant(key) && isCurrentReadEpoch(key, epoch);
+  // Read epoch means local content changed; grant epoch means OAuth was
+  // retired/replaced. Do not treat an ordinary like as a revoked grant.
+  const readEpoch = accountReadEpoch(key);
+  const grantEpoch = accountGrantEpoch(key);
+  const grantCurrent = () => isUsableAccountGrant(key) &&
+    isCurrentGrantEpoch(key, grantEpoch);
+  const readCurrent = () => isCurrentReadEpoch(key, readEpoch);
   const witness = await (authority.capture ?? captureOwnerGrantWitness)(ownerId, bearer);
-  if (!witness || !locallyCurrent()) return { authorized: false };
+  if (!witness || !grantCurrent()) return { authorized: false };
+  if (!readCurrent()) return { authorized: false, superseded: true };
   const value = await read();
-  // A genuine provider 401/403 is independently authoritative as a
-  // NEGATIVE answer. Even if a concurrent revoke or SQL timeout prevents
-  // postflight, preserve its bodyless reason so the browser will clear
-  // the old Home/query/IndexedDB representations. Never publish value.
+  // Definitive provider 401/403 denies every private body.
   const providerDenial = authority.denialOf?.(value);
   if (providerDenial === 'expired' || providerDenial === 'needs-permission')
     return { authorized: false, providerDenial };
-  if (!(await mayPublishAfterDurableGrantCheck(locallyCurrent, witness,
-    authority.confirm))) return { authorized: false };
+  // Even after a local content mutation we MUST check the independent
+  // durable owner witness: an external revocation can overlap that write.
+  if (!grantCurrent()) return { authorized: false };
+  if (!(await (authority.confirm ?? isCurrentOwnerGrantWitness)(witness)))
+    return { authorized: false };
+  if (!grantCurrent()) return { authorized: false };
+  if (!readCurrent()) return { authorized: false, superseded: true };
   return { authorized: true, value };
 }
 
