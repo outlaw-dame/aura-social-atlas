@@ -371,7 +371,7 @@ export function useFedizenMessages(enabled = true) {
     queryFn: async () => {
       if (!id) throw new Error('Atlas user is not signed in.');
       const epoch = deviceCacheEpoch(id);
-      return evictRefusedOwnerRead(qc, id, epoch,
+      return evictRefusedOwnerRead(qc, id, epoch, 'fedizen-messages',
         await read({ data: { expectedAtlasUserId: id } }));
     },
     enabled: !!id && enabled, staleTime: 30_000,

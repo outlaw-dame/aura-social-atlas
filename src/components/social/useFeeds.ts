@@ -28,7 +28,7 @@ export function useForYou(enabled: boolean) {
     queryKey: ['fedizen-foryou', id],
     queryFn: async () => { if (!id) throw new Error('Atlas user is not signed in.');
       const epoch = deviceCacheEpoch(id);
-      const response = await evictRefusedOwnerRead(qc, id, epoch,
+      const response = await evictRefusedOwnerRead(qc, id, epoch, 'fedizen-foryou',
         await read({ data: { expectedAtlasUserId: id } }));
       lastServerResult.current = response;
       return response;
@@ -83,7 +83,7 @@ export function useFollowedTags(): ReadonlySet<string> {
     queryFn: async () => {
       const owner = id!;
       const epoch = deviceCacheEpoch(owner);
-      return evictRefusedOwnerRead(qc, owner, epoch,
+      return evictRefusedOwnerRead(qc, owner, epoch, 'fedizen-followed-tags',
         await read({ data: { expectedAtlasUserId: owner } }));
     },
     enabled: !!id, staleTime: q => (q.state.data?.error ? 0 : 5 * 60_000),
@@ -105,7 +105,7 @@ export function useTagVariants(): Readonly<Record<string, string>> {
     queryFn: async () => {
       const owner = id!;
       const epoch = deviceCacheEpoch(owner);
-      return evictRefusedOwnerRead(qc, owner, epoch,
+      return evictRefusedOwnerRead(qc, owner, epoch, 'fedizen-followed-tags',
         await read({ data: { expectedAtlasUserId: owner } }));
     },
     enabled: !!id, staleTime: q => (q.state.data?.error ? 0 : 5 * 60_000),
@@ -140,7 +140,7 @@ export function useTagFeed(tag: string | null) {
     queryFn: async () => {
       const owner = id!;
       const epoch = deviceCacheEpoch(owner);
-      return evictRefusedOwnerRead(qc, owner, epoch,
+      return evictRefusedOwnerRead(qc, owner, epoch, 'fedizen-tag-feed:' + tag,
         await read({ data: { expectedAtlasUserId: owner, tag: tag! } }));
     },
     // A feed is fresh for a minute; a failure isn't, so reopening the tag (or remounting) asks Fedizen again.
@@ -159,7 +159,7 @@ export function useCircleFeed(circleId: string | null) {
     queryFn: async () => {
       if (!id || !circleId) throw new Error('Nothing to read.');
       const epoch = deviceCacheEpoch(id);
-      return evictRefusedOwnerRead(qc, id, epoch,
+      return evictRefusedOwnerRead(qc, id, epoch, 'fedizen-circle-feed:' + circleId,
         await read({ data: { expectedAtlasUserId: id, id: circleId } }));
     },
     enabled: !!id && !!circleId, staleTime: 60_000,
@@ -249,7 +249,7 @@ export function useForYouOlder(d: { posts: FedizenPost[]; next?: ForYouCursors; 
   return useOlderPages(['fedizen-foryou', id], d?.posts ?? EMPTY, d?.next, async (older: ForYouCursors) => {
     const owner = id!;
     const epoch = deviceCacheEpoch(owner);
-    return evictRefusedOwnerRead(qc, owner, epoch,
+    return evictRefusedOwnerRead(qc, owner, epoch, 'fedizen-foryou:older',
       await read({ data: { expectedAtlasUserId: owner, older } }));
   }, !!id && !!d && !d.error && !(d as { kept?: true }).kept);
 }
@@ -263,7 +263,7 @@ export function useTagFeedOlder(tag: string | null, d: { posts: FedizenPost[]; n
   return useOlderPages(['fedizen-tag-feed', id, tag], d?.posts ?? EMPTY, d?.next, async (max: string) => {
     const owner = id!;
     const epoch = deviceCacheEpoch(owner);
-    return evictRefusedOwnerRead(qc, owner, epoch,
+    return evictRefusedOwnerRead(qc, owner, epoch, 'fedizen-tag-feed:older:' + tag,
       await read({ data: { expectedAtlasUserId: owner, tag: tag!, max } }));
   }, !!id && !!tag && !!d && !d.error);
 }
@@ -278,7 +278,7 @@ export function useCircleFeedOlder(circleId: string | null, d: { posts: FedizenP
     const owner = id!;
     const epoch = deviceCacheEpoch(owner);
     const page = await read({ data: { expectedAtlasUserId: owner, id: circleId!, max } });
-    return evictRefusedOwnerRead(qc, owner, epoch, page);
+    return evictRefusedOwnerRead(qc, owner, epoch, 'fedizen-circle-feed:older:' + circleId, page);
   }, !!id && !!circleId && !!d && !d.error);
 }
 
@@ -353,7 +353,7 @@ export function useLocalFeed() {
     const owner = id!;
     const epoch = deviceCacheEpoch(owner);
     const page = await read({ data: { expectedAtlasUserId: owner, max } });
-    return evictRefusedOwnerRead(qc, owner, epoch, page);
+    return evictRefusedOwnerRead(qc, owner, epoch, 'fedizen-local:older', page);
   }, !!id && !!safe.data && !safe.data.error && !(safe.data as { kept?: true }).kept);
   return { q: safe, older, connected: !!id && !!safe.data && !safe.data.error };
 }

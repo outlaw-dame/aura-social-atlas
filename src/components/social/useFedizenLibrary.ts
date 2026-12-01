@@ -37,7 +37,7 @@ export function useFedizenSaved(enabled = true) {
     queryFn: async () => {
       if (!id) throw new Error('Nothing to read.');
       const epoch = deviceCacheEpoch(id);
-      return evictRefusedOwnerRead(qc, id, epoch,
+      return evictRefusedOwnerRead(qc, id, epoch, 'fedizen-saved',
         await read({ data: { expectedAtlasUserId: id } }));
     },
     enabled: !!id && enabled, staleTime: 30_000,
@@ -105,7 +105,7 @@ export function useFedizenCircles(enabled = true) {
     queryFn: async () => {
       if (!id) throw new Error('Nothing to read.');
       const epoch = deviceCacheEpoch(id);
-      return evictRefusedOwnerRead(qc, id, epoch,
+      return evictRefusedOwnerRead(qc, id, epoch, 'fedizen-circles',
         await read({ data: { expectedAtlasUserId: id } }));
     },
     enabled: !!id && enabled, staleTime: 30_000,
@@ -123,7 +123,7 @@ export function useFedizenAudiences(enabled = true) {
     queryFn: async () => {
       if (!id) throw new Error('Nothing to read.');
       const epoch = deviceCacheEpoch(id);
-      return evictRefusedOwnerRead(qc, id, epoch,
+      return evictRefusedOwnerRead(qc, id, epoch, 'fedizen-audiences',
         await read({ data: { expectedAtlasUserId: id } }));
     },
     enabled: !!id && enabled, staleTime: 300_000,
@@ -152,7 +152,7 @@ export function useCircleMembers(circleId: string | null) {
     queryFn: async () => {
       if (!id || !circleId) throw new Error('Nothing to read.');
       const epoch = deviceCacheEpoch(id);
-      return evictRefusedOwnerRead(qc, id, epoch,
+      return evictRefusedOwnerRead(qc, id, epoch, 'fedizen-circle:' + circleId,
         await read({ data: { expectedAtlasUserId: id, id: circleId } }));
     },
     enabled: !!id && !!circleId,
@@ -197,7 +197,7 @@ export function useFedizenBlocks(enabled = true) {
     queryFn: async () => {
       if (!id) throw new Error('Nothing to read.');
       const epoch = deviceCacheEpoch(id);
-      return evictRefusedOwnerRead(qc, id, epoch,
+      return evictRefusedOwnerRead(qc, id, epoch, 'fedizen-blocks',
         await read({ data: { expectedAtlasUserId: id } }));
     },
     enabled: !!id && enabled,

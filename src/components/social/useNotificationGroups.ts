@@ -32,7 +32,7 @@ export function useNotificationGroups(filter: NoticeFilter, enabled = true) {
       if (!uid) throw new Error('Not signed in.');
       const epoch = deviceCacheEpoch(uid);
       const result = await read({ data: { expectedAtlasUserId: uid, filter: source(filter), ...(pageParam ? { max: pageParam } : {}) } });
-      await evictRefusedOwnerRead(qc, uid, epoch, result);
+      await evictRefusedOwnerRead(qc, uid, epoch, 'fedizen-notification-groups:' + source(filter), result);
       // A rejected older page may not become a successful terminal page.
       // Preserve the previous cursor for transient provider failures.
       if (pageParam && result.error) throw new Error('Activity page unavailable');
@@ -42,6 +42,8 @@ export function useNotificationGroups(filter: NoticeFilter, enabled = true) {
     getNextPageParam: last => last.next ?? null,
     enabled: !!user && enabled,
     staleTime: 30_000,
+    // A 429 or failed cursor must not automatically retry provider/SQL.
+    retry: false,
   });
   const all = useMemo(() => q.data?.pages[0]?.error
     ? [] : combineMultiPost(mergeNoticeGroups((q.data?.pages ?? []).flatMap(p => p.groups))), [q.data]);

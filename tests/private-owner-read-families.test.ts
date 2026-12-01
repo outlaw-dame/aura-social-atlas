@@ -47,6 +47,7 @@ describe('Phase 14 private owner read families', () => {
     const groups = handler(source, 'getGroupedNotifications');
     expect(groups).toContain('/api/v2/notifications?limit=40');
     expect(groups).toContain('{ freshProvider: true }');
+    expect(read('src/components/social/useNotificationGroups.ts')).toContain('retry: false');
     expect(groups).toContain('witnessedPrivateRead(context.userId, t.access_token');
     const foryou = handler(source, 'getForYou');
     expect(foryou).toContain('const denied = [home.status, followed.status]');
@@ -79,7 +80,7 @@ describe('Phase 14 private owner read families', () => {
     qc.setQueryData(keyA, old);
     qc.setQueryData(keyB, old);
     const epoch = deviceCacheEpoch(A);
-    await evictRefusedOwnerRead(qc, A, epoch, {
+    await evictRefusedOwnerRead(qc, A, epoch, 'fedizen-notification-groups:all', {
       groups: [], error: 'authorization-unverified' as const,
     });
     expect(qc.getQueryData(keyA)).toBeUndefined();
@@ -105,7 +106,7 @@ describe('Phase 14 private owner read families', () => {
     for (const [path, snippets] of [
       ['src/components/social/useNotificationGroups.ts', [
         'const epoch = deviceCacheEpoch(uid)',
-        'evictRefusedOwnerRead(qc, uid, epoch, result)',
+        "evictRefusedOwnerRead(qc, uid, epoch, 'fedizen-notification-groups:' + source(filter), result)",
         "if (pageParam && result.error) throw",
       ]],
       ['src/components/social/useFeeds.ts', [
@@ -133,23 +134,47 @@ describe('Phase 14 private owner read families', () => {
     const key = ['fedizen-notification-groups', A, 'all'];
     qc.setQueryData(key, { pages: [{ groups: [{ id: 'private' }] }] });
     const first = deviceCacheEpoch(A);
-    await evictRefusedOwnerRead(qc, A, first, {
+    await evictRefusedOwnerRead(qc, A, first, 'fedizen-notification-groups:all', {
       groups: [], error: 'authorization-unverified',
     });
     const purged = deviceCacheEpoch(A);
     expect(purged).toBe(first + 1);
     expect(qc.getQueryData(key)).toBeUndefined();
-    await evictRefusedOwnerRead(qc, A, purged, {
+    await evictRefusedOwnerRead(qc, A, purged, 'fedizen-notification-groups:all', {
       groups: [], error: 'authorization-unverified',
     });
     expect(deviceCacheEpoch(A)).toBe(purged);
     // A fresh authorized response releases the latch for the next
     // genuinely new revocation, still under the same signed-in owner.
-    await evictRefusedOwnerRead(qc, A, purged, { groups: [] });
-    await evictRefusedOwnerRead(qc, A, purged, {
+    await evictRefusedOwnerRead(qc, A, purged, 'fedizen-notification-groups:all', { groups: [] });
+    await evictRefusedOwnerRead(qc, A, purged, 'fedizen-notification-groups:all', {
       groups: [], error: 'expired',
     });
     expect(deviceCacheEpoch(A)).toBe(purged + 1);
+    qc.clear();
+  });
+
+  test('unrelated success cannot release a persistently denied Activity source', async () => {
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const first = deviceCacheEpoch(A);
+    await evictRefusedOwnerRead(qc, A, first, 'fedizen-notification-groups:all',
+      { groups: [], error: 'needs-permission' });
+    const after = deviceCacheEpoch(A);
+    expect(after).toBe(first + 1);
+    await evictRefusedOwnerRead(qc, A, after, 'fedizen-follow-requests',
+      { people: [{ id: 'allowed' }] });
+    await evictRefusedOwnerRead(qc, A, after, 'fedizen-notification-groups:all',
+      { groups: [], error: 'needs-permission' });
+    expect(deviceCacheEpoch(A)).toBe(after);
+    await evictRefusedOwnerRead(qc, A, after, 'fedizen-notification-groups:all',
+      { groups: [], error: 'rate-limited' });
+    await evictRefusedOwnerRead(qc, A, after, 'fedizen-notification-groups:all',
+      { groups: [], error: 'needs-permission' });
+    expect(deviceCacheEpoch(A)).toBe(after);
+    await evictRefusedOwnerRead(qc, A, after, 'fedizen-notification-groups:all', { groups: [] });
+    await evictRefusedOwnerRead(qc, A, after, 'fedizen-notification-groups:all',
+      { groups: [], error: 'expired' });
+    expect(deviceCacheEpoch(A)).toBe(after + 1);
     qc.clear();
   });
 

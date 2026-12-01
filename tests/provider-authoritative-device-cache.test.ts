@@ -163,7 +163,7 @@ describe('provider-authoritative, provisional device cache', () => {
     qc.setQueryData(['fedizen-messages', other], { conversations: [{ id: 'other-private' }] });
     qc.setQueryData(['fedizen-notification-groups', other, 'all'], { pages: [{ groups: [{ id: 'other-group' }] }] });
     qc.setQueryData(['content-filters', uid], { allowed: ['keep-settings'] });
-    const result = await evictRefusedOwnerRead(qc, uid, deviceCacheEpoch(uid),
+    const result = await evictRefusedOwnerRead(qc, uid, deviceCacheEpoch(uid), 'fedizen-circle-feed:circle',
       { posts: [], error: 'authorization-unverified' as const });
     expect(result.posts).toEqual([]);
     for (const key of ownKeys) expect(qc.getQueryData(key)).toBeUndefined();
@@ -185,7 +185,7 @@ describe('provider-authoritative, provisional device cache', () => {
     for (const error of ['unavailable', 'rate-limited', 'not-found']) {
       qc.setQueryData(key, { posts: [{ id: 'retain-on-network-outage' }] });
       const epoch = deviceCacheEpoch(uid);
-      await evictRefusedOwnerRead(qc, uid, epoch, { posts: [], error });
+      await evictRefusedOwnerRead(qc, uid, epoch, 'fedizen-circle-feed:circle', { posts: [], error });
       expect(qc.getQueryData(key)).toEqual({ posts: [{ id: 'retain-on-network-outage' }] });
       expect(deviceCacheEpoch(uid)).toBe(epoch);
     }
@@ -198,7 +198,7 @@ describe('provider-authoritative, provisional device cache', () => {
     const staleEpoch = deviceCacheEpoch(uid);
     await clearDeviceFeedCache(uid); // simulate a newer owner grant/session fence
     qc.setQueryData(key, { posts: [{ id: 'fresh-current-owner' }] });
-    await evictRefusedOwnerRead(qc, uid, staleEpoch,
+    await evictRefusedOwnerRead(qc, uid, staleEpoch, 'fedizen-local:older',
       { posts: [], error: 'authorization-unverified' });
     expect(qc.getQueryData(key)).toEqual({ posts: [{ id: 'fresh-current-owner' }] });
     qc.clear();
@@ -211,7 +211,7 @@ describe('provider-authoritative, provisional device cache', () => {
     const local = source.slice(source.indexOf('export function useLocalFeed'));
     for (const body of [circle, local]) {
       expect(body).toContain('const epoch = deviceCacheEpoch(owner)');
-      expect(body).toContain('evictRefusedOwnerRead(qc, owner, epoch, page)');
+      expect(body).toContain('evictRefusedOwnerRead(qc, owner, epoch,');
     }
     const older = text('src/components/social/useOlderPages.ts');
     expect(older).toContain('const posts = useMemo(() => enabled');
