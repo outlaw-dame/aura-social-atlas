@@ -1,0 +1,31 @@
+# Removing the legacy Lovable Vite wrapper — isolated upstream parity gate
+
+## Active runtime (verified 2026-12-01)
+
+Atlas deploys GitHub `main` via Railway Node/Nitro and uses its own Supabase Auth/PostgreSQL. Lovable is retired: the login and database-target fallbacks were removed in #361. The remaining `@lovable.dev/vite-tanstack-config` package is a *build-only* wrapper; deleting it without a working replacement could break SSR and server functions.
+
+## Scope of this candidate
+
+**No production build change.** `vite.config.ts`, Railway variables, package.json and `bun.lock` are untouched. `vite.opensource.config.ts` supplies only the pinned, upstream/open-source packages that are already in the frozen dependency graph:
+
+| Purpose | Upstream package |
+| --- | --- |
+| TanStack Start server functions and route integration | `@tanstack/react-start/plugin/vite` |
+| Node HTTP server and `.output/server/index.mjs` | `nitro/vite` with explicit `node-server` preset |
+| React | `@vitejs/plugin-react` |
+| Tailwind CSS 4 | `@tailwindcss/vite` |
+| TypeScript aliases such as `@/...` | `vite-tsconfig-paths` |
+| Vite configuration | `vite` |
+
+**Pinned library compatibility:** the source currently declares TanStack Start **1.168.60**, TanStack Router **1.170.41**, Nitro **3.0.260603-beta**, Vite **^7.3.1**. Do not silently upgrade Start, Vite or Nitro during a wrapper migration. Each native Vite plugin is imported explicitly; the legacy wrapper and its private mock/preview features are not loaded by this candidate.
+
+**Retain Atlas's `src/server.ts`** custom HTTP error boundary/security-header entry using `tanstackStart({server:{entry:'server'}})`. This wrapper protects against catastrophic SSR failures and provides security headers; the migration must not bypass it.
+
+## CI acceptance / rollback
+
+- A dedicated GitHub workflow compiles the *independent* candidate via `bunx vite build --config vite.opensource.config.ts` under `NITRO_PRESET=node-server` with **synthetic public** Supabase inputs; it type-checks the candidate, checks Node entry/static manifests, boots the compiled server, and retrieves `/robots.txt` with HTTP 200.
+- The existing `vite.config.ts` remains the only app build used by Railway and existing CI; a candidate failure does not affect live staging.
+- Before switching, verify SSR HTML on `/auth`, server-function routing and OAuth callback origins under a disposable Railway preview (including error boundary and security headers), long-running WebSocket/HTTP support, bundle size and startup p50/p95 against the baseline. No credential-bearing production tests without consent.
+- **Only after parity and review:** change `vite.config.ts` to the verified upstream plugin configuration, remove the dormant Lovable auth integration if unused, remove `@lovable.dev/cloud-auth-js` and `@lovable.dev/vite-tanstack-config` from package.json **with a newly generated frozen `bun.lock`** in a separate PR; run complete tests and observe Railway canary. Do not remove generated historic evidence needed for audit blindly.
+
+Source references: official TanStack Start React hosting/build-from-scratch documentation and its upstream `start-basic` Vite config. This candidate is intentionally a test harness, not a claim that a local Node build proves a production-safe migration.
