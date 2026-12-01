@@ -93,6 +93,15 @@ describe('instance translation presentation', () => {
       ...response, content: "<p>Visit https://example.com'changed</p>",
     });
     expect(apostrophe).toBeNull();
+    for (const marker of ["'", '`']) {
+      // In WHATWG URL parsing the @ makes evil.example the actual host,
+      // whereas a prefix-only validator could have approved trusted.example.
+      const userinfo = instanceTranslationPatch(
+        post({ paragraphs: ['https://trusted.example/'], rich: undefined }),
+        { ...response, content: '<p>Click https://trusted.example' + marker + '@evil.example/pay</p>' },
+      );
+      expect(userinfo).toBeNull();
+    }
   });
 
   test('long-form article standfirst takes translated spoiler text but keeps title and identity', () => {
