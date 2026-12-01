@@ -1,17 +1,3 @@
-describe('Native Home details cannot reuse a previous same-owner hydration (#344)', () => {
-  test('a different REST or native provider read changes the hydration cache key', () => {
-    const old = nativeDetailsQueryKey('same-owner', 100, 200, ['status-1']);
-    const newHome = nativeDetailsQueryKey('same-owner', 101, 200, ['status-1']);
-    const newNative = nativeDetailsQueryKey('same-owner', 100, 201, ['status-1']);
-    const replacement = nativeDetailsQueryKey('different-owner', 100, 200, ['status-1']);
-    expect(newHome).not.toEqual(old);
-    expect(newNative).not.toEqual(old);
-    expect(replacement).not.toEqual(old);
-    expect(nativeDetailsQueryKey('same-owner', 100, 200, ['a,b', 'c']))
-      .not.toEqual(nativeDetailsQueryKey('same-owner', 100, 200, ['a', 'b,c']));
-  });
-});
-
 import { describe, expect, test } from 'bun:test';
 import { mergeNativeBonfirePages, nativeDetailsQueryKey, nextNativeHomeCursor, reconcileNativeContinuationStatus, selectBonfireHome, shouldRequestNativeBonfireHome } from '../src/lib/bonfire-native-presentation';
 import type { FedizenHome } from '../src/lib/fedizen.functions';
@@ -305,3 +291,18 @@ describe('Revoked server-side native visibility invalidates cached presentation'
     expect(reconcileNativeContinuationStatus(undefined, 'disabled')).toBeUndefined();
   });
 });
+
+describe('Native Home details cannot reuse a previous same-owner hydration (#344)', () => {
+  test('a different REST or native provider read changes the hydration cache key', () => {
+    const old = nativeDetailsQueryKey('same-owner', 100, 200, ['status-1']);
+    const newHome = nativeDetailsQueryKey('same-owner', 101, 200, ['status-1']);
+    const newNative = nativeDetailsQueryKey('same-owner', 100, 201, ['status-1']);
+    const replacement = nativeDetailsQueryKey('different-owner', 100, 200, ['status-1']);
+    expect(newHome).not.toEqual(old);
+    expect(newNative).not.toEqual(old);
+    expect(replacement).not.toEqual(old);
+    expect(nativeDetailsQueryKey('same-owner', 100, 200, ['a,b', 'c']))
+      .not.toEqual(nativeDetailsQueryKey('same-owner', 100, 200, ['a', 'b,c']));
+  });
+});
+
