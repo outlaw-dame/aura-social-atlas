@@ -162,6 +162,9 @@ describe('ongoing Supabase session, independent of the Fedizen OAuth grant', () 
     expect(fallback).toContain('boundedLiveSessionCheck(session.mayContinue)');
     expect(reader).toContain('watchLiveSession(session.mayContinue, () => ownerAbort.abort())');
     expect(reader).toContain('authorizedTouchHub(userId, params.hubId, authority)');
+    expect(fallback).toContain('if (request.signal.aborted) onDisconnect()');
+    expect(reader).toContain('if (request.signal.aborted) onClientAbort()');
+    expect(reader).toContain('if (ownerAbort.signal.aborted) {');
     expect(reader).toContain('ownerAbort.abort()');
     expect(reader).toContain('boundedLiveSessionCheck(session.mayContinue)');
     expect(cursor).toContain('boundedLiveSessionCheck(session.mayContinue)');
