@@ -17,6 +17,7 @@ import { FEDIZEN, fromStatuses } from './fedizen-feed';
 import { onLocalOwnerConnectionChange } from './owner-connection-change.server';
 import { liveGrantMatches, liveMayPublish, type LiveOwnerAuthority } from './live-owner-authority.server';
 import { ownerWitnessEnabled } from './fedizen-owner-batch-witness.server';
+import { ensureLiveOwnerGrantSignal, onRemoteGrantRetirement } from './live-owner-grant-signal.server';
 import { fromBonfireSse, fromMastoFrame, readSse, toSse, type LiveEvent } from './live-events';
 
 const MAX_MS = 25 * 60_000, HEARTBEAT_MS = 25_000;
@@ -55,15 +56,26 @@ const MAX_SSE_PARSE_BUFFER = 1_000_000;
  * expired. This cannot revoke sockets on OTHER Railway replicas (#325).
  * Never retain access tokens in the registry.
  */
-const activeLiveByOwner = new Map<string, Set<() => void>>();
+const activeLiveByOwner = new Map<string, Map<() => void, string | null>>();
 export function closeLiveUpstreamsForOwner(ownerId: string): number {
   const current = activeLiveByOwner.get(ownerId);
   if (!current) return 0;
-  const closing = [...current];
+  const closing = [...current.keys()];
   for (const close of closing) close();
   return closing.length;
 }
+/** An old replica's delayed UPDATE/DELETE must not kill NEW consent. */
+export function closeLiveUpstreamsForGeneration(ownerId: string, oldGeneration: string): number {
+  const current = activeLiveByOwner.get(ownerId);
+  if (!current) return 0;
+  const matching = [...current].filter(([, generation]) => generation === oldGeneration);
+  for (const [close] of matching) close();
+  return matching.length;
+}
 onLocalOwnerConnectionChange(closeLiveUpstreamsForOwner);
+onRemoteGrantRetirement(({ ownerId, previousGeneration }) => {
+  closeLiveUpstreamsForGeneration(ownerId, previousGeneration);
+});
 
 
 /**
@@ -86,9 +98,12 @@ export function openUpstream(
     cleanups.forEach(f => { try { f(); } catch { /* already gone */ } });
     done();
   };
-  const live = activeLiveByOwner.get(userId) ?? new Set<() => void>();
-  live.add(finish);
+  const live = activeLiveByOwner.get(userId) ?? new Map<() => void, string | null>();
+  live.set(finish, authority?.generation ?? null);
   activeLiveByOwner.set(userId, live);
+  // One optional server-only subscriber per replica, NOT per live socket.
+  // Delayed or missing Realtime messages never replace canonical SQL checks.
+  if (ownerWitnessEnabled()) ensureLiveOwnerGrantSignal();
   let check: ((raw: unknown) => unknown | null) | null = null;
   // Each upstream has bounded queued frames. In verified mode a SQL RPC is
   // required per personal event; do not allow a hostile upstream to accumulate
