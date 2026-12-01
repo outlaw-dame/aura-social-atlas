@@ -6,9 +6,16 @@ describe('Atlas dependency provenance is independent of Lovable infrastructure',
     const lock = readFileSync('bun.lock', 'utf8');
     // Bun lockfile is JSONC. Never parse or rewrite the checksum and package
     // graph at runtime; the frozen Bun install validates exact resolution.
+    // Bun 1.4's canonical regenerated lock may represent official npm URLs
+    // as an empty string (registry configured in bunfig), not an explicit
+    // tarball URL. Both forms are safe only when the local registry is pinned.
     const urls = [...lock.matchAll(/https?:\/\/[^"\s]+\.tgz/g)].map(m => m[0]);
-    expect(urls.length).toBeGreaterThan(100);
+    const packageEntries = [...lock.matchAll(/^    "[^"]+": \["[^"]+",/gm)];
+    expect(packageEntries.length).toBeGreaterThan(500);
     expect(urls.every(u => u.startsWith('https://registry.npmjs.org/'))).toBe(true);
+    const bunfig = readFileSync('bunfig.toml', 'utf8');
+    expect(bunfig).toContain('registry = "https://registry.npmjs.org/"');
+    expect(lock).not.toContain('@lovable.dev');
     expect(lock).not.toContain('lovable-core-prod');
     expect(lock).not.toContain('sandbox-npm-cache');
     expect(lock).not.toContain('europe-west1-npm.pkg.dev');
