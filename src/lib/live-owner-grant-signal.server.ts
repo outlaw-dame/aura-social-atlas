@@ -96,6 +96,8 @@ let channel: Channel | null = null;
 let client: RealtimeClient | null = null;
 let starting = false;
 let joined = false;
+/** Removal in progress must block a second channel, even if a user opens a new tab. */
+let closing = false;
 let joinTimer: ReturnType<typeof setTimeout> | null = null;
 let retryTimer: ReturnType<typeof setTimeout> | null = null;
 let attempts = 0;
@@ -103,12 +105,12 @@ let serial = 0;
 
 /** No account IDs or other sensitive state escape server memory. */
 export function liveOwnerSignalState(): {
-  phase: 'disabled' | 'idle' | 'connecting' | 'subscribed' | 'retrying';
+  phase: 'disabled' | 'idle' | 'connecting' | 'subscribed' | 'closing' | 'retrying';
   retryAttempts: number;
 } {
   if (!ownerSignalDeps.enabled()) return { phase: 'disabled', retryAttempts: attempts };
   return {
-    phase: retryTimer ? 'retrying' :
+    phase: closing ? 'closing' : retryTimer ? 'retrying' :
       joined ? 'subscribed' : starting || channel ? 'connecting' : 'idle',
     retryAttempts: attempts,
   };
@@ -145,10 +147,15 @@ function retire(mine: number) {
   starting = false;
   joined = false;
   if (stale && provider) {
+    closing = true;
     void Promise.resolve().then(() => provider.removeChannel(stale))
       .catch(() => undefined)
-      // A slow SDK removal must not resurrect subscriptions after shutdown.
-      .finally(() => { if (serial === mine + 1) scheduleRetry(); });
+      .finally(() => {
+        // Do not let an old SDK removal race a reset or a newer join.
+        if (serial !== mine + 1) return;
+        closing = false;
+        scheduleRetry();
+      });
   } else {
     scheduleRetry();
   }
@@ -156,7 +163,7 @@ function retire(mine: number) {
 
 /** Exactly one subscriber per process; created only from active live paths. */
 export function ensureLiveOwnerGrantSignal(): void {
-  if (!ownerSignalDeps.enabled() || channel || starting || retryTimer) return;
+  if (!ownerSignalDeps.enabled() || channel || starting || closing || retryTimer) return;
   starting = true;
   joined = false;
   const mine = ++serial;
@@ -203,6 +210,7 @@ export function _resetLiveOwnerGrantSignalForTests(): void {
   attempts = 0;
   starting = false;
   joined = false;
+  closing = false;
   const old = channel, oldClient = client;
   channel = null;
   client = null;
