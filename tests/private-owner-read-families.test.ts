@@ -167,6 +167,47 @@ describe('Phase 14 private owner read families', () => {
     qc.clear();
   });
 
+  test('new unrelated revocation purges representations repopulated after an earlier denial', async () => {
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const key = ['fedizen-saved', A];
+    const initial = deviceCacheEpoch(A);
+    await evictRefusedOwnerRead(qc, A, initial, 'fedizen-notification-groups:all',
+      { groups: [], error: 'needs-permission' });
+    const afterFirst = deviceCacheEpoch(A);
+    qc.setQueryData(key, { posts: [{ id: 'repopulated-private' }] });
+    await evictRefusedOwnerRead(qc, A, afterFirst, 'fedizen-saved',
+      { posts: [{ id: 'repopulated-private' }] });
+    await evictRefusedOwnerRead(qc, A, afterFirst, 'fedizen-follow-requests',
+      { people: [], error: 'expired' });
+    expect(deviceCacheEpoch(A)).toBe(afterFirst + 1);
+    expect(qc.getQueryData(key)).toBeUndefined();
+    // A repeated Activity denial under the newest epoch does not recursively purge.
+    await evictRefusedOwnerRead(qc, A, deviceCacheEpoch(A),
+      'fedizen-notification-groups:all', { groups: [], error: 'needs-permission' });
+    expect(deviceCacheEpoch(A)).toBe(afterFirst + 1);
+    qc.clear();
+  });
+
+  test('missing For You sources cannot count as successful recovery', async () => {
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const before = deviceCacheEpoch(A);
+    await evictRefusedOwnerRead(qc, A, before, 'fedizen-foryou',
+      { posts: [], missing: [], error: 'expired' });
+    const deniedEpoch = deviceCacheEpoch(A);
+    await evictRefusedOwnerRead(qc, A, deniedEpoch, 'fedizen-foryou',
+      { posts: [], missing: ['following'] });
+    await evictRefusedOwnerRead(qc, A, deniedEpoch, 'fedizen-foryou',
+      { posts: [], missing: [], error: 'expired' });
+    expect(deviceCacheEpoch(A)).toBe(deniedEpoch);
+    // A complete provider-authorized recovery releases only this source.
+    await evictRefusedOwnerRead(qc, A, deniedEpoch, 'fedizen-foryou',
+      { posts: [], missing: [] });
+    await evictRefusedOwnerRead(qc, A, deniedEpoch, 'fedizen-foryou',
+      { posts: [], missing: [], error: 'expired' });
+    expect(deviceCacheEpoch(A)).toBe(deniedEpoch + 1);
+    qc.clear();
+  });
+
   test('unrelated success cannot release a persistently denied Activity source', async () => {
     const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     const first = deviceCacheEpoch(A);
