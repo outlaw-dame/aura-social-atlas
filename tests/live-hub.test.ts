@@ -288,7 +288,7 @@ describe("Fedizen's side sends no posts: the hub checks Home itself", () => {
     const route = readFileSync('src/routes/api/live-stream/$hubId.ts', 'utf8');
     expect(route).toContain('const done = readerOpened(userId, params.hubId, () => ownerAbort.abort());');
     expect(route).toMatch(/request\.signal\.addEventListener\("abort", done/);
-    expect(route).toContain('releaseOnEnd(res.body, done, ownerAbort.signal)');
+    expect(route).toContain('releaseOnEnd(res.body, done, ownerAbort.signal, authorizeChunk)');
     const chunk = new Uint8Array([1]);
     const ends: string[] = [];
     // Read to the end.
@@ -335,7 +335,7 @@ describe("Fedizen's side sends no posts: the hub checks Home itself", () => {
     expect(route).toContain('readerOpened(userId, params.hubId, () => ownerAbort.abort())');
     expect(route).toContain('AbortSignal.any([request.signal, ownerAbort.signal])');
     expect(route).toContain('if (ownerAbort.signal.aborted)');
-    expect(route).toContain('releaseOnEnd(res.body, done, ownerAbort.signal)');
+    expect(route).toContain('releaseOnEnd(res.body, done, ownerAbort.signal, authorizeChunk)');
   });
 
   test('readers released by an error leave no phantom: polling stops with the last tab', async () => {
@@ -387,6 +387,6 @@ describe('the browser side', () => {
   test('reading a hub checks the person and that it is theirs', () => {
     const route = readFileSync('src/routes/api/live-stream/$hubId.ts', 'utf8');
     expect(route).toMatch(/if \(!userId\) return new Response/);
-    expect(route).toMatch(/if \(!touchHub\(userId, params\.hubId\)\) return new Response\("Not found", \{ status: 404/);
+    expect(route).toContain('if (!touchHub(userId, params.hubId, authority)) return new Response("Not found"');
   });
 });
