@@ -371,7 +371,9 @@ async function timelinePage(token: string, path: string, max: string | undefined
   const { fedizenGet, PAGE_CURSOR } = await import('./fedizen.server');
   const cursor = max ? encodeURIComponent(max) : undefined;
   if (cursor && !PAGE_CURSOR.test(cursor)) return { status: 400, posts: [] };
-  const r = await fedizenGet(token, `${path}${cursor ? `&max_id=${cursor}` : ''}`).catch(() => null);
+  // A personalized tag/list/local page must not inherit a process-cached
+  // earlier response across a blocked actor, changed audience or revocation.
+  const r = await fedizenGet(token, `${path}${cursor ? `&max_id=${cursor}` : ''}`, { freshProvider: true }).catch(() => null);
   if (!r || r.status !== 200) return { status: r?.status ?? 0, posts: [] };
   return { status: 200, posts: await withArticleAuthors(fromStatuses(r.data as never), cursor ? 800 : 2000, token), ...(r.next ? { next: r.next } : {}) };
 }
@@ -625,22 +627,32 @@ export const getForYou = createServerFn({ method: 'GET' }).middleware([requireSu
     const [{ fedizenGet }, { joinedGroups, popularInGroups }, { rankForYou, fromGroupPost }] = await Promise.all([import('./fedizen.server'), import('./groups.server'), import('./feed-types')]);
     const missing: ('following' | 'tags' | 'groups')[] = [];
     const [home, followed, joined] = await Promise.all([
-      fedizenGet(c.token, '/api/v1/timelines/home?limit=20'),
-      fedizenGet(c.token, '/api/v1/followed_tags?limit=20'),
+      fedizenGet(c.token, '/api/v1/timelines/home?limit=20', { freshProvider: true }),
+      fedizenGet(c.token, '/api/v1/followed_tags?limit=20', { freshProvider: true }),
       joinedGroups(context.userId).catch(() => null),
     ]);
-    if (home.status === 401) return { posts: [], tags: [], groups: [], missing: [], error: 'expired' };
+    // A single provider 401/403 is an authorization veto across this
+    // personalized aggregate. Never publish the successful parallel source
+    // bodies under an owner grant whose scope is now refused (#344/#325).
+    for (const status of [home.status, followed.status]) {
+      if (status === 401 || status === 403)
+        return { posts: [], tags: [], groups: [], missing: [],
+          error: status === 401 ? 'expired' : 'needs-permission' };
+    }
     if (home.status !== 200) missing.push('following');
     const tags = followed.status === 200 ? (followed.data as { name: string }[]).map(t => t.name.replace(/^#/, '')).slice(0, 4) : [];
     if (followed.status !== 200) missing.push('tags');
     const [tagFeeds, popular] = await Promise.all([
       Promise.all(tags.map(async tag => {
         // One tag that can't be read leaves the others, and the rest of For You, untouched.
-        const r = await fedizenGet(c.token, `/api/v1/timelines/tag/${encodeURIComponent(tag)}?limit=10`).catch(() => null);
-        return { tag, ok: r?.status === 200, posts: r?.status === 200 ? fromStatuses(r.data as never) : [], next: r?.status === 200 ? r.next : undefined };
+        const r = await fedizenGet(c.token, `/api/v1/timelines/tag/${encodeURIComponent(tag)}?limit=10`, { freshProvider: true }).catch(() => null);
+        return { tag, status: r?.status ?? 0, ok: r?.status === 200, posts: r?.status === 200 ? fromStatuses(r.data as never) : [], next: r?.status === 200 ? r.next : undefined };
       })),
       joined ? popularInGroups(joined.groups.map(g => g.id)).catch(() => null) : Promise.resolve(null),
     ]);
+    const tagDenial = tagFeeds.find(t => t.status === 401 || t.status === 403)?.status;
+    if (tagDenial) return { posts: [], tags: [], groups: [], missing: [],
+      error: tagDenial === 401 ? 'expired' : 'needs-permission' };
     if (tagFeeds.some(t => !t.ok) && !missing.includes('tags')) missing.push('tags');
     if (!joined || !joined.complete || !popular || !popular.complete) missing.push('groups');
     const joinedByName = new Map((joined?.groups ?? []).map(g => [g.name.toLowerCase(), g] as const));
@@ -701,13 +713,16 @@ async function olderForYou(token: string, older: ForYouCursors): Promise<{ posts
   const homeCursor = older.home ? at(older.home) : null;
   const tagEntries = Object.entries(older.tags ?? {}).flatMap(([tag, c]) => { const e = at(c); return e ? [[tag, e] as const] : []; });
   const [home, tagFeeds] = await Promise.all([
-    homeCursor ? fedizenGet(token, `/api/v1/timelines/home?limit=20&max_id=${homeCursor}`).catch(() => null) : Promise.resolve(null),
+    homeCursor ? fedizenGet(token, `/api/v1/timelines/home?limit=20&max_id=${homeCursor}`, { freshProvider: true }).catch(() => null) : Promise.resolve(null),
     Promise.all(tagEntries.map(async ([tag, c]) => {
-      const r = await fedizenGet(token, `/api/v1/timelines/tag/${encodeURIComponent(tag)}?limit=10&max_id=${c}`).catch(() => null);
-      return { tag, ok: r?.status === 200, posts: r?.status === 200 ? fromStatuses(r.data as never) : [], next: r?.status === 200 ? r.next : undefined };
+      const r = await fedizenGet(token, `/api/v1/timelines/tag/${encodeURIComponent(tag)}?limit=10&max_id=${c}`, { freshProvider: true }).catch(() => null);
+      return { tag, status: r?.status ?? 0, ok: r?.status === 200, posts: r?.status === 200 ? fromStatuses(r.data as never) : [], next: r?.status === 200 ? r.next : undefined };
     })),
   ]);
-  if (home?.status === 401) return { posts: [], tags: [], groups: [], missing: [], error: 'expired' };
+  const providerDenial = [home?.status, ...tagFeeds.map(t => t.status)]
+    .find(status => status === 401 || status === 403);
+  if (providerDenial) return { posts: [], tags: [], groups: [], missing: [],
+    error: providerDenial === 401 ? 'expired' : 'needs-permission' };
   if (homeCursor && home?.status !== 200) missing.push('following');
   if (tagFeeds.some(t => !t.ok)) missing.push('tags');
   const posts = rankForYou({ following: home?.status === 200 ? fromStatuses(home.data as never) : [], tags: tagFeeds.map(({ tag, posts }) => ({ tag, posts })), groups: [] });

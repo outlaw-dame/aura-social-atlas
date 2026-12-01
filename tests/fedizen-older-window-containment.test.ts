@@ -40,6 +40,30 @@ describe('P0 #344: provider-unverified personalized feed windows cannot be repla
     expect(feeds).not.toContain('dataUpdatedAt >= Date.now()');
   });
 
+  test('For You owner-scope refusal vetoes ALL parallel-source cards and old cursors', () => {
+    const api = source('src/lib/fedizen.functions.ts');
+    const first = api.slice(api.indexOf('export const getForYou ='), api.indexOf('const forYouCursors'));
+    expect(first).toContain("fedizenGet(c.token, '/api/v1/timelines/home?limit=20', { freshProvider: true })");
+    expect(first).toContain("fedizenGet(c.token, '/api/v1/followed_tags?limit=20', { freshProvider: true })");
+    expect(first).toContain('for (const status of [home.status, followed.status])');
+    expect(first).toContain("if (status === 401 || status === 403)");
+    expect(first).toContain("const tagDenial = tagFeeds.find(t => t.status === 401 || t.status === 403)");
+    expect(first).toContain("error: tagDenial === 401 ? 'expired' : 'needs-permission'");
+    expect(first).toContain("return { posts: [], tags: [], groups: [], missing: []");
+    const older = api.slice(api.indexOf('async function olderForYou('),
+      api.indexOf('/** The hashtags the person follows'));
+    expect(older).toContain("const providerDenial = [home?.status, ...tagFeeds.map(t => t.status)]");
+    expect(older).toContain("error: providerDenial === 401 ? 'expired' : 'needs-permission'");
+    expect(older).toContain('{ freshProvider: true }');
+  });
+
+  test('every owner-scoped tag/list/local page bypasses stale process response cache', () => {
+    const api = source('src/lib/fedizen.functions.ts');
+    const page = api.slice(api.indexOf('async function timelinePage('),
+      api.indexOf('/** The connection for a personal read or write'));
+    expect(page).toContain("{ freshProvider: true }");
+  });
+
   test('first Home and cursor reads get fresh provider authorization, with no stale server fallback', () => {
     const api = source('src/lib/fedizen.functions.ts');
     const first = api.slice(api.indexOf('export const getFedizenHome ='),
