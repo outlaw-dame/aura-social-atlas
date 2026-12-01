@@ -142,3 +142,92 @@ export const verifyPublicTranslationPost = createServerFn({ method: 'POST' })
       return { status: 'unavailable' };
     }
   });
+
+/**
+ * Whether the *connected* instance advertises translation. This is NOT
+ * inferred from a remote author's domain: Atlas cannot send its Fedizen
+ * OAuth bearer to arbitrary origin servers. Some implementations support
+ * the translate route without advertising it, so "unknown" means try only
+ * on an explicit user tap, never a background probe of every status.
+ */
+export const getInstanceTranslationSupport = createServerFn({ method: 'GET' })
+  .middleware([requireSupabaseAuth])
+  .handler(async ({ context }): Promise<{ status: 'available' | 'disabled' | 'unknown' | 'not-connected' }> => {
+    try {
+      const { tokenFor, fedizenGet } = await import('./fedizen.server');
+      const conn = await tokenFor(context.userId);
+      if (!conn?.access_token) return { status: 'not-connected' };
+      const result = await fedizenGet(conn.access_token, '/api/v2/instance');
+      if (result.status !== 200) return { status: 'unknown' };
+      const instance = result.data[0] as { configuration?: { translation?: { enabled?: boolean | null } } } | undefined;
+      return { status: instance?.configuration?.translation?.enabled === true ? 'available'
+        : instance?.configuration?.translation?.enabled === false ? 'disabled' : 'unknown' };
+    } catch { return { status: 'unknown' }; }
+  });
+
+/** User-consented, instance-mediated translation using Mastodon-compatible
+ * POST /statuses/:id/translate. The only external destination is the fixed
+ * Fedizen host the person is currently connected to. The server verifies
+ * current provider visibility and exact source content (SHA-256 of the HTML
+ * units) before asking Fedizen to translate, then checks that evidence again
+ * before returning the translated representation. No post body is accepted
+ * from the browser or forwarded to a foreign instance.
+ *
+ * A future Bonfire flavor can implement this API through its existing
+ * translation extension; the current instance need not support it yet.
+ */
+export const translateWithInstance = createServerFn({ method: 'POST' })
+  .middleware([requireSupabaseAuth])
+  .inputValidator(d => z.object({
+    expectedAtlasUserId: Uid,
+    statusId: z.string().regex(/^[A-Za-z0-9_-]{1,64}$/),
+    digest: z.string().regex(/^[a-f0-9]{64}$/),
+    target: z.string().regex(/^[a-z]{2,3}(?:-[A-Za-z]{2,8})?$/).max(16),
+  }).strict().parse(d))
+  .handler(async ({ data, context }): Promise<
+    { patch: import('./translation/instance').InstanceTranslationPatch; detected?: string; provider?: string } |
+    { error: 'not-connected' | 'not-public' | 'changed' | 'unverified' | 'unsupported-instance' | 'rate-limited' | 'unavailable' }
+  > => {
+    sameSession(data.expectedAtlasUserId, context.userId);
+    try {
+      const { tokenFor, fedizenGet, fedizenTranslateStatus } = await import('./fedizen.server');
+      const grant = await tokenFor(context.userId);
+      if (!grant?.access_token) return { error: 'not-connected' };
+      const { fromStatuses } = await import('./fedizen-feed');
+      const { proveCurrentPublicTranslation } = await import('./translation/public-proof');
+      const check = async () => {
+        const response = await fedizenGet(grant.access_token, `/api/v1/statuses/${data.statusId}`,
+          { freshProvider: true });
+        if (response.status !== 200) return { result: 'unavailable' as const };
+        const post = fromStatuses(response.data as never)[0];
+        const result = await proveCurrentPublicTranslation(post, data.statusId, data.digest);
+        return { result, post };
+      };
+      const before = await check();
+      if (before.result !== 'verified') return {
+        error: before.result === 'not-public' ? 'not-public'
+          : before.result === 'unverified' ? 'unverified'
+          : before.result === 'changed' ? 'changed' : 'unavailable',
+      };
+      const translated = await fedizenTranslateStatus(grant.access_token, data.statusId, data.target);
+      if (translated.status !== 200) return {
+        error: translated.status === 429 ? 'rate-limited'
+          : [404, 405, 501].includes(translated.status) ? 'unsupported-instance'
+          : translated.status === 401 || translated.status === 403 ? 'not-public'
+          : 'unavailable',
+      };
+      const { instanceTranslationPatch } = await import('./translation/instance');
+      const result = instanceTranslationPatch(before.post!, translated.data, data.target);
+      if (!result) return { error: 'unavailable' };
+      // A provider edit, delete or visibility change between our status GET
+      // and its translation POST must never publish a mismatched translation.
+      // This costs a bounded third REST request on manual instance taps only.
+      const after = await check();
+      if (after.result !== 'verified') return {
+        error: after.result === 'not-public' ? 'not-public'
+          : after.result === 'unverified' ? 'unverified'
+          : after.result === 'changed' ? 'changed' : 'unavailable',
+      };
+      return result;
+    } catch { return { error: 'unavailable' }; }
+  });

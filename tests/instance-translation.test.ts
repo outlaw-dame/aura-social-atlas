@@ -1,0 +1,161 @@
+import { describe, test, expect, beforeEach, afterEach, mock } from 'bun:test';
+import { readFileSync } from 'node:fs';
+import { instanceTranslationPatch } from '../src/lib/translation/instance';
+import { engines, noEngine } from '../src/lib/translation/plan';
+import { parseTranslation } from '../src/lib/translation/prefs';
+import { fedizenTranslateStatus } from '../src/lib/fedizen.server';
+import { resetRateLimitState } from '../src/lib/fedizen-rate-limit';
+import type { FedizenPost } from '../src/lib/fedizen-feed';
+
+const id = '01INSTANCEPOST';
+const post = (patch: Partial<FedizenPost> = {}): FedizenPost => ({
+  id, statusId: id, author: 'Artist', handle: '@artist@fedizen.net',
+  url: 'https://fedizen.net/post/' + id,
+  paragraphs: ['Bonjour le monde'], visibility: 'public',
+  cw: 'Avertissement',
+  poll: ['Oui', 'Non'],
+  pollState: { id: 'poll1', options: [{ title: 'Oui' }, { title: 'Non' }],
+    multiple: false, expired: false, voted: false, ownVotes: [] },
+  alt: ['Une image'],
+  ...patch,
+});
+const response = {
+  content: '<p>Hello <strong>world</strong> <a href="https://example.com/doc">link</a></p>',
+  spoiler_text: 'Warning',
+  language: 'en', detected_source_language: 'fr', provider: 'LibreTranslate',
+  poll: { id: 'poll1', options: [{ title: 'Yes' }, { title: 'No' }] },
+  media_attachments: [{ id: 'unknown-media-id', description: 'A picture' }],
+};
+
+describe('instance translation presentation', () => {
+  test('closed model preserves identity, translated body, spoiler and correctly identified poll', () => {
+    const result = instanceTranslationPatch(post(), response);
+    expect(result).not.toBeNull();
+    expect(result!.patch.paragraphs.join(' ')).toContain('Hello');
+    expect(result!.patch.cw).toBe('Warning');
+    expect(result!.patch.poll).toEqual(['Yes', 'No']);
+    expect(result!.patch.pollState?.options.map(o => o.title)).toEqual(['Yes', 'No']);
+    expect(result!.patch).not.toHaveProperty('alt'); // no attachment-ID proof in normalized source
+    expect(result!.patch).not.toHaveProperty('visibility');
+    expect(result!.patch).not.toHaveProperty('statusId');
+    expect(result!.provider).toBe('LibreTranslate');
+    expect(instanceTranslationPatch(post(), { ...response, language: 'fr' }, 'en')).toBeNull();
+    const rich = result!.patch.rich;
+    expect(rich && JSON.stringify(rich)).toContain('https://example.com/doc');
+  });
+
+  test('remote HTML is never rendered or returned as raw markup', () => {
+    const malicious = { ...response,
+      content: '<script>alert(1)</script><p onclick="x()">Bonjour <img src=x onerror="alert(2)"> <a href="javascript:alert(3)">evil</a></p>',
+    };
+    const result = instanceTranslationPatch(post(), malicious);
+    expect(result).not.toBeNull();
+    const text = JSON.stringify(result!.patch);
+    expect(text).not.toContain('onclick');
+    expect(text).not.toContain('onerror');
+    expect(text).not.toContain('javascript:');
+    expect(text).not.toContain('alert(1)');
+  });
+
+  test('no response can invent media captions or reassign poll options', () => {
+    const mismatch = instanceTranslationPatch(post(), {
+      ...response, poll: { id: 'other', options: [{ title: 'Changed' }] },
+    });
+    expect(mismatch!.patch.poll).toBeUndefined();
+    expect(mismatch!.patch.pollState).toBeUndefined();
+    expect(mismatch!.patch).not.toHaveProperty('alt');
+  });
+
+  test('empty, oversize and malformed result fail closed', () => {
+    expect(instanceTranslationPatch(post(), { ...response, content: '' })).toBeNull();
+    expect(instanceTranslationPatch(post(), { ...response, content: 'x'.repeat(20_001) })).toBeNull();
+    expect(instanceTranslationPatch(post(), { ...response, content: '<p>🙂️</p>' })).toBeNull();
+    expect(instanceTranslationPatch(post(), { content: 'hello', poll: { options: [{ title: 1 }] } })).toBeNull();
+  });
+
+  test('instance cloud choice is opt-in, manual, post-bound, and respects privacy', () => {
+    const prefs = { ...parseTranslation(null), cloud: 'instance' as const, autoCloud: true };
+    const opts = { manual: true, device: false, cloudReady: true, instanceStatus: true };
+    expect(engines(post(), prefs, opts)).toEqual(['instance']);
+    expect(engines(post({ visibility: undefined }), prefs, opts)).toEqual(['instance']);
+    expect(engines(post({ visibility: 'private' }), prefs, opts)).toEqual([]);
+    expect(engines(post({ visibility: 'direct' }), prefs, opts)).toEqual([]);
+    expect(engines(post(), prefs, { ...opts, instanceStatus: false })).toEqual([]);
+    expect(engines(post(), prefs, { ...opts, manual: false })).toEqual([]);
+    expect(engines(post(), prefs, { ...opts, device: true })).toEqual(['device', 'instance']);
+    expect(noEngine(post(), prefs, { device: false, cloudReady: true, instanceStatus: false }))
+      .toBe('no-instance-status');
+    expect(parseTranslation('{"cloud":"instance"}').cloud).toBe('instance');
+    expect(parseTranslation(null).cloud).toBe('none');
+  });
+});
+
+describe('bounded connected-instance transport', () => {
+  const originalFetch = globalThis.fetch;
+  beforeEach(resetRateLimitState);
+  afterEach(() => { globalThis.fetch = originalFetch; });
+
+  test('instance POST has a fixed host, authenticated form, no redirects, one request', async () => {
+    const calls: { url: string; init: RequestInit }[] = [];
+    globalThis.fetch = mock(async (url: RequestInfo | URL, init?: RequestInit) => {
+      calls.push({ url: String(url), init: init! });
+      return new Response(JSON.stringify(response), { status: 200 });
+    }) as typeof fetch;
+    const x = await fedizenTranslateStatus('owner-translation-a', id, 'en');
+    expect(x.status).toBe(200);
+    expect(calls).toHaveLength(1);
+    expect(calls[0].url).toBe('https://fedizen.net/api/v1/statuses/' + id + '/translate');
+    expect(calls[0].init.method).toBe('POST');
+    expect(calls[0].init.redirect).toBe('manual');
+    expect(calls[0].init.cache).toBe('no-store');
+    expect((calls[0].init.headers as Record<string, string>).authorization).toBe('Bearer owner-translation-a');
+    expect(new URLSearchParams(calls[0].init.body as string).get('lang')).toBe('en');
+  });
+
+  test('status ID and language validator reject arbitrary hosts, paths and redirects', async () => {
+    await expect(fedizenTranslateStatus('owner', '../admin', 'en')).rejects.toThrow();
+    await expect(fedizenTranslateStatus('owner', 'https://bad.example', 'en')).rejects.toThrow();
+    await expect(fedizenTranslateStatus('owner', id, 'en\nhttps://bad.example')).rejects.toThrow();
+  });
+
+  test('429 installs a cooldown and cannot be retried automatically', async () => {
+    let calls = 0;
+    globalThis.fetch = mock(async () => {
+      calls++;
+      return new Response('', { status: 429, headers: { 'retry-after': '30' } });
+    }) as typeof fetch;
+    const a = await fedizenTranslateStatus('owner-limited-instance', id, 'en');
+    const b = await fedizenTranslateStatus('owner-limited-instance', id, 'en');
+    expect(a.status).toBe(429);
+    expect(b.status).toBe(429);
+    expect(calls).toBe(1);
+  });
+
+  test('provider 403 and redirects return no body', async () => {
+    globalThis.fetch = mock(async () =>
+      new Response(JSON.stringify({ content: 'do not publish' }), { status: 403 })) as typeof fetch;
+    expect((await fedizenTranslateStatus('owner-403-instance', id, 'en')).data).toBeNull();
+  });
+
+  test('server checks provider visibility and exact body before and AFTER translation', () => {
+    const api = readFileSync('src/lib/translation.functions.ts', 'utf8');
+    const h = api.slice(api.indexOf('export const translateWithInstance'));
+    expect(h).toContain("sameSession(data.expectedAtlasUserId, context.userId)");
+    expect(h).toContain("freshProvider: true");
+    expect(h).toContain("if (before.result !== 'verified')");
+    expect(h).toContain("if (after.result !== 'verified')");
+    expect(h).toContain('proveCurrentPublicTranslation');
+    expect(h).toContain('fedizenTranslateStatus(grant.access_token, data.statusId, data.target)');
+    expect(h).not.toContain('originUrl');
+    const ui = readFileSync('src/components/social/useTranslation.tsx', 'utf8');
+    expect(ui).toContain('instanceStatus: !!item.verifyStatusId && manual');
+    expect(ui).toContain("prefs.cloud !== 'instance' && cloudReady");
+    expect(ui).toContain('translationPayloadDigest(job.texts)');
+    const desktop = readFileSync('src/components/social/TranslationSettings.tsx', 'utf8');
+    const mobile = readFileSync('src/components/f7/TranslationSettings.tsx', 'utf8');
+    expect(desktop).toContain("'instance', 'deepl'");
+    expect(mobile).toContain("'instance', 'deepl'");
+    expect(desktop).toContain("prefs.cloud === 'instance' || !prefs.auto");
+    expect(mobile).toContain("prefs.cloud === 'instance' || !prefs.auto");
+  });
+});
