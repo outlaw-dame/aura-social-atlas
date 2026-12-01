@@ -3,10 +3,11 @@ import { useQuery } from '@tanstack/react-query';
 import { useServerFn } from '@tanstack/react-start';
 import { Languages } from 'lucide-react';
 import type { FedizenPost, PostArticle } from '@/lib/fedizen-feed';
-import { getTranslationKeys, translateWithDeepl } from '@/lib/translation.functions';
+import { getTranslationKeys, translateWithDeepl, verifyPublicTranslationPost } from '@/lib/translation.functions';
+import { translationPayloadDigest } from '@/lib/translation/public-proof';
 import { browserCode, deeplSource, deeplTarget, languageName, TARGET_LANGUAGES } from '@/lib/translation/languages';
 import { targetOf, useTranslationPrefs } from '@/lib/translation/prefs';
-import { engines, noEngine, offer, type Engine } from '@/lib/translation/plan';
+import { canLeaveDevice, engines, noEngine, offer, type Engine } from '@/lib/translation/plan';
 import { detectionText, previewDetectionText, textsJob, translationJob, type Mode } from '@/lib/translation/segments';
 import { canTranslateOnDevice, detectLanguage, onDeviceStatus, translateOnDevice } from '@/lib/translation/on-device';
 import { PROVIDERS } from '@/lib/intelligence/providers';
@@ -48,7 +49,11 @@ const PROBLEM: Record<string, string> = {
   'bad-key': 'The translation key was refused.', quota: 'Your DeepL allowance for this period is used up.', 'rate-limited': 'Too many translations just now. Try again shortly.',
   'too-long': 'This post is too long to translate in one go.', unsupported: 'This language pair can’t be translated.', 'no-key': 'Add a key in Settings → Intelligence to translate with it.',
   'no-ai': 'Turn on Intelligence with a key to translate with it.', 'device-off': 'Translating on this device is off. Turn it on, or choose a service, in Settings → Intelligence.',
-  private: 'Only public posts are sent to a translation service, and this browser can’t translate on the device.',
+  private: 'Followers-only and direct posts stay on your device. This browser has no built-in translator.',
+  'audience-unverified': 'Atlas could not verify this post is public. Refresh it and try again; private posts never go to a translation service.',
+  'post-changed': 'The post has changed since it was loaded. Refresh it before translating.',
+  'post-unavailable': 'Fedizen could not verify this post right now. Try again later.',
+  'not-connected': 'Connect your Fedizen account to verify this post before translating.',
   'not-configured': 'This Atlas server can’t keep keys.', failed: 'The browser couldn’t translate it.', unavailable: 'Translation isn’t available right now.',
 };
 
@@ -69,7 +74,7 @@ export function TranslationScope({ children }: { children: ReactNode }) {
 }
 
 /** Something to translate: a post, or a link preview. `like` stands in for its post in the plan (audience, words). */
-type Translatable = { id: string; version?: string; language?: string | null; detectText: string; like: FedizenPost; job: (mode: Mode) => { texts: string[] } };
+type Translatable = { id: string; version?: string; language?: string | null; detectText: string; like: FedizenPost; verifyStatusId?: string; job: (mode: Mode) => { texts: string[] } };
 
 function useTranslatable(item: Translatable) {
   const prefs = useTranslationPrefs();
@@ -77,7 +82,7 @@ function useTranslatable(item: Translatable) {
   const { user } = useAtlasAuth();
   const runner = useAiRunner();
   const ai = useIntelligence().data;
-  const keysFn = useServerFn(getTranslationKeys), deeplFn = useServerFn(translateWithDeepl);
+  const keysFn = useServerFn(getTranslationKeys), deeplFn = useServerFn(translateWithDeepl), verifyFn = useServerFn(verifyPublicTranslationPost);
   const keys = useQuery({ queryKey: ['translation-keys', user?.id], queryFn: () => keysFn(), enabled: !!user && prefs.enabled && prefs.cloud === 'deepl', staleTime: 5 * 60_000 });
   const cloudReady = prefs.cloud === 'deepl' ? !!keys.data?.deepl : prefs.cloud === 'ai' ? runner.ready : false;
   const via = (e: Engine) => (e === 'device' ? 'on this device' : e === 'deepl' ? 'with DeepL' : `with ${ai?.active ? PROVIDERS[ai.active.provider].product : 'your AI provider'}`);
@@ -162,8 +167,6 @@ function useTranslatable(item: Translatable) {
   /** `manual`: a tap (a download may start). `asked`: the reader asked for this scope. */
   const run = useCallback(async (manual: boolean, from = lang, asked = false) => {
     if (!from || !prefs.enabled) return;
-    const list = engines(like, prefs, { manual: manual || asked, device, cloudReady });
-    if (!list.length) { if (manual) setState({ problem: noEngine(like, prefs, { device, cloudReady }) }); return; }
     const key = JSON.stringify([identity, target, from]);
     // A manual correction selects a new language before React commits the
     // controlled <select>; fence older requests immediately.
@@ -178,6 +181,38 @@ function useTranslatable(item: Translatable) {
     if (!permitted()) return;
     const cached = made.get(key);
     if (cached) { setDone({ ...cached, key }); setOriginal(false); setState({}); return; }
+    let verifiedAudience = like;
+    // Only a manual tap may resolve missing public-audience metadata. A
+    // public URL, a group's GraphQL card or an authenticated read alone is
+    // not proof that it is safe to send these words to a cloud provider.
+    if (manual && !canLeaveDevice(like) && like.visibility === undefined &&
+        !device && prefs.cloud !== 'none' && cloudReady && item.verifyStatusId && user) {
+      setState({ busy: true });
+      let status: 'verified' | 'changed' | 'not-public' | 'unverified' | 'unavailable' | 'not-connected' = 'unavailable';
+      try {
+        const digest = await translationPayloadDigest(item.job('html').texts);
+        if (!digest) status = 'changed';
+        else status = (await verifyFn({ data: {
+          expectedAtlasUserId: user.id, statusId: item.verifyStatusId, digest,
+        } })).status;
+      } catch { /* No provider response, token or post body is logged. */ }
+      if (!permitted()) return;
+      if (status !== 'verified') {
+        setState({ problem: status === 'changed' ? 'post-changed'
+          : status === 'not-public' ? 'private'
+          : status === 'unverified' ? 'audience-unverified'
+          : status === 'not-connected' ? 'not-connected' : 'post-unavailable' });
+        return;
+      }
+      // Valid for this exact manual payload only; never persist an inferred
+      // visibility flag on a Feed card or another owner's post.
+      verifiedAudience = { ...like, visibility: 'public' };
+    }
+    const list = engines(verifiedAudience, prefs, { manual: manual || asked, device, cloudReady });
+    if (!list.length) {
+      if (manual) setState({ problem: noEngine(like, prefs, { device, cloudReady }) });
+      return;
+    }
     setState({ busy: true });
     let last = 'unavailable';
     for (const e of list) {
@@ -239,7 +274,7 @@ function useTranslatable(item: Translatable) {
     if (last === 'needs-download' && !manual) { pendingAutomatic.current = false; setState({ download: true, waiting: 'asked' }); return; }
     pendingAutomatic.current = false;
     setState({ problem: last });
-  }, [lang, like, item, prefs, device, cloudReady, id, identity, target, source, deeplFn, user, runner, authorization]);
+  }, [lang, like, item, prefs, device, cloudReady, id, identity, target, source, deeplFn, verifyFn, user, runner, authorization]);
 
   // Automatically once it's on screen: when the reader turned that on, or asked for the whole scope.
   const askedAll = !!scope?.all;
@@ -266,6 +301,7 @@ function useTranslatable(item: Translatable) {
 export function usePostTranslation(post: FedizenPost): PostTranslation {
   const item = useMemo<Translatable>(() => ({
     id: post.statusId ?? post.id,
+    ...(post.statusId || post.statusRef ? { verifyStatusId: post.statusId ?? post.statusRef } : {}),
     version: JSON.stringify([post.editedAt, post.cw, post.longform?.title, post.longform?.lede,
       post.alt, post.pollState?.options, post.rich]), language: post.language, detectText: detectionText(post), like: post,
     job: mode => translationJob(post, mode),
