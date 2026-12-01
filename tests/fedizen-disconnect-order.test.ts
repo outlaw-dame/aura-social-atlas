@@ -97,8 +97,18 @@ describe('Fedizen local-first disconnect / P0 #325', () => {
     expect(replacement).toBeLessThan(remote);
     expect(body).toContain(".select('user_id').eq('user_id', userId).limit(1).maybeSingle()");
     expect(body).toContain('return mayRevoke ? revokeFedizenToken(conn.access_token, apps) : false;');
-    expect(body).toContain('await issuingClientId(db, userId).catch(() => null)');
+    expect(body).toContain('await issuingClientId(db, userId).catch(() => undefined)');
     expect(body).toContain('await issuingApps(db, clientId).catch(() => [] as OAuthApp[])');
+    // An issuer SQL error, absent row or malformed client id is UNKNOWN,
+    // never verified legacy. A known-but-unregistered issuer must also
+    // avoid attempting another OAuth application's credentials.
+    expect(server).toContain("if (error || !rec) throw new Error('Fedizen issuer metadata unavailable')");
+    expect(server).toContain("if (value === null) return null;");
+    expect(server).toContain("if (clientId === undefined) return [];");
+    expect(server).toContain("if (clientId !== null) {");
+    expect(server).toContain("return error ? [] : parseApps(data);");
+    expect(server).toContain("range(0, MAX_REVOKE_APPS - 1)");
+
     // There may be no slow OAuth registration scan until after the exact
     // owner row has been atomically removed, even for a legacy registration.
     expect(body).toContain('p_grant_sha256: await grantSha256(conn.access_token)');
