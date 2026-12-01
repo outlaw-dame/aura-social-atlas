@@ -163,7 +163,7 @@ export function bodylessProviderDenial(value: unknown): 'expired' | 'needs-permi
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
   const record = value as Record<string, unknown>;
   if (record.error !== 'expired' && record.error !== 'needs-permission') return null;
-  for (const property of ['posts', 'notices', 'conversations', 'groups']) {
+  for (const property of ['posts', 'notices', 'conversations', 'groups', 'people', 'circles', 'audiences', 'tags']) {
     const items = record[property];
     if (Array.isArray(items) && items.length > 0) return null;
   }

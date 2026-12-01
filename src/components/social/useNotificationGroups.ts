@@ -6,6 +6,8 @@ import type { FedizenPost } from '@/lib/fedizen-feed';
 import { combineMultiPost, inFilter, isUnreadGroup, mergeNoticeGroups, newerId, type FedizenNoticeGroup, type NoticeFilter } from '@/lib/fedizen-feed';
 import { useAtlasAuth } from './AuthState';
 import { LIBRARY_PROBLEM } from './useFedizenLibrary';
+import { deviceCacheEpoch } from '@/lib/device-feed-cache';
+import { evictRefusedOwnerRead, ownerFeedAuthorizationRefused } from '@/lib/device-cache-policy';
 import { useFilteredOut, useFollowedAmong, usePostFilter } from './useIntelligence';
 import { LIVE_NOTICE_EVENT } from './LiveUpdates';
 
@@ -22,15 +24,29 @@ const markerKey = (uid: string | undefined) => ['fedizen-notification-marker', u
 export function useNotificationGroups(filter: NoticeFilter, enabled = true) {
   const { user } = useAtlasAuth();
   const read = useServerFn(getGroupedNotifications);
+  const qc = useQueryClient();
+  const uid = user?.id;
   const q = useInfiniteQuery({
     queryKey: groupsKey(user?.id, filter),
-    queryFn: ({ pageParam }) => read({ data: { expectedAtlasUserId: user!.id, filter: source(filter), ...(pageParam ? { max: pageParam } : {}) } }),
+    queryFn: async ({ pageParam }) => {
+      if (!uid) throw new Error('Not signed in.');
+      const epoch = deviceCacheEpoch(uid);
+      const result = await read({ data: { expectedAtlasUserId: uid, filter: source(filter), ...(pageParam ? { max: pageParam } : {}) } });
+      await evictRefusedOwnerRead(qc, uid, epoch, 'fedizen-notification-groups:' + source(filter), result);
+      // A rejected older page may not become a successful terminal page.
+      // Preserve the previous cursor for transient provider failures.
+      if (pageParam && result.error) throw new Error('Activity page unavailable');
+      return result;
+    },
     initialPageParam: null as string | null,
     getNextPageParam: last => last.next ?? null,
     enabled: !!user && enabled,
     staleTime: 30_000,
+    // A 429 or failed cursor must not automatically retry provider/SQL.
+    retry: false,
   });
-  const all = useMemo(() => combineMultiPost(mergeNoticeGroups((q.data?.pages ?? []).flatMap(p => p.groups))), [q.data]);
+  const all = useMemo(() => q.data?.pages[0]?.error
+    ? [] : combineMultiPost(mergeNoticeGroups((q.data?.pages ?? []).flatMap(p => p.groups))), [q.data]);
   const ids = useMemo(() => (filter === 'following' ? [...new Set(all.flatMap(g => g.people.flatMap(p => (p.id ? [p.id] : []))))].slice(0, 200) : []), [all, filter]);
   const followed = useFollowedAmong(ids);
   const groups = useMemo(() => all.filter(g => inFilter(g, filter, followed)), [all, filter, followed]);
@@ -39,7 +55,7 @@ export function useNotificationGroups(filter: NoticeFilter, enabled = true) {
     groups, loading: q.isLoading, refreshing: q.isRefetching,
     error: err && err !== 'not-connected' ? LIBRARY_PROBLEM[err] ?? LIBRARY_PROBLEM.unavailable : q.isError ? LIBRARY_PROBLEM.unavailable : null,
     /** Fedizen answered nothing usable for v2 (older servers): Activity falls back to single notifications. */
-    unsupported: !!err && err !== 'not-connected' && err !== 'expired',
+    unsupported: !!err && !ownerFeedAuthorizationRefused(err),
     more: q.hasNextPage ? () => void q.fetchNextPage() : null, loadingMore: q.isFetchingNextPage,
     refresh: () => q.refetch(),
   };

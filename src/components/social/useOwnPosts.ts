@@ -13,7 +13,8 @@ import {
 import type { FediPoll, FedizenPost } from '@/lib/fedizen-feed';
 import { recordSignal } from '@/lib/moderation-signals';
 import { revokeOriginReplies } from './originRepliesCache';
-import { revokeOwnerDeviceFeeds } from '@/lib/device-cache-policy';
+import { revokeOwnerDeviceFeeds, evictRefusedOwnerRead } from '@/lib/device-cache-policy';
+import { deviceCacheEpoch } from '@/lib/device-feed-cache';
 
 /** Every feed that can show a post: after an edit or delete they all read Fedizen again. */
 const FEEDS = ['fedizen-home', 'bonfire-native-home', 'fedizen-saved', 'fedizen-foryou', 'fedizen-tag-feed', 'fedizen-circle-feed', 'fedizen-search-posts'];
@@ -72,7 +73,15 @@ export function useEditPost(statusId: string | null) {
   const read = useServerFn(getFedizenPostSource), write = useServerFn(editFedizenPost);
   const source = useQuery({
     queryKey: ['fedizen-post-source', user?.id, statusId],
-    queryFn: () => read({ data: { expectedAtlasUserId: user!.id, statusId: statusId! } }),
+    queryFn: async () => {
+      const owner = user!.id;
+      const epoch = deviceCacheEpoch(owner);
+      const response = await read({ data: { expectedAtlasUserId: owner, statusId: statusId! } });
+      await evictRefusedOwnerRead(qc, owner, epoch, 'fedizen-post-source:' + statusId,
+        { error: response.ok ? undefined : response.error,
+          ...(response.ok ? { text: response.text } : {}) });
+      return response;
+    },
     enabled: !!user && !!statusId, staleTime: 0, gcTime: 0,
   });
   const [error, setError] = useState<string | null>(null);
@@ -132,7 +141,11 @@ export function useFollowRequests() {
   const read = useServerFn(getFollowRequests), answer = useServerFn(answerFollowRequest);
   const q = useQuery({
     queryKey: ['fedizen-follow-requests', user?.id],
-    queryFn: () => read({ data: { expectedAtlasUserId: user!.id } }),
+    queryFn: async () => {
+      const uid = user!.id;
+      const epoch = deviceCacheEpoch(uid);
+      return evictRefusedOwnerRead(qc, uid, epoch, 'fedizen-follow-requests', await read({ data: { expectedAtlasUserId: uid } }));
+    },
     enabled: !!user, staleTime: 30_000,
   });
   const [error, setError] = useState<string | null>(null);
@@ -164,12 +177,18 @@ export function useFollowRequests() {
 export function useSearchPosts(q: string) {
   const { user } = useAtlasAuth();
   const search = useServerFn(searchFedizenPosts);
+  const qc = useQueryClient();
   const runner = useAiRunner();
   const term = q.trim();
   const on = !!user && term.length >= 2;
   const plain = useQuery({
     queryKey: ['fedizen-search-posts', user?.id, term, []],
-    queryFn: () => search({ data: { expectedAtlasUserId: user!.id, q: term } }),
+    queryFn: async () => {
+      const owner = user!.id;
+      const epoch = deviceCacheEpoch(owner);
+      return evictRefusedOwnerRead(qc, owner, epoch, 'fedizen-search-posts:' + term + ':plain',
+        await search({ data: { expectedAtlasUserId: owner, q: term } }));
+    },
     enabled: on, staleTime: 60_000,
   });
   const wordings = useQuery({
@@ -180,7 +199,12 @@ export function useSearchPosts(q: string) {
   const related = runner.ready ? wordings.data ?? [] : [];
   const expanded = useQuery({
     queryKey: ['fedizen-search-posts', user?.id, term, related],
-    queryFn: () => search({ data: { expectedAtlasUserId: user!.id, q: term, related } }),
+    queryFn: async () => {
+      const owner = user!.id;
+      const epoch = deviceCacheEpoch(owner);
+      return evictRefusedOwnerRead(qc, owner, epoch, 'fedizen-search-posts:' + term + ':expanded:' + JSON.stringify(related),
+        await search({ data: { expectedAtlasUserId: owner, q: term, related } }));
+    },
     enabled: on && related.length > 0, staleTime: 60_000,
   });
   const r = related.length && expanded.data && !expanded.data.error ? expanded : plain;
@@ -198,7 +222,11 @@ export function useMutes(enabled = true) {
   const { user } = useAtlasAuth();
   const qc = useQueryClient();
   const read = useServerFn(getMutedAccounts), write = useServerFn(muteFedizenAccount);
-  const q = useQuery({ queryKey: ['fedizen-mutes', user?.id], queryFn: () => read({ data: { expectedAtlasUserId: user!.id } }), enabled: !!user && enabled, staleTime: 60_000 });
+  const q = useQuery({ queryKey: ['fedizen-mutes', user?.id], queryFn: async () => {
+    const uid = user!.id;
+    const epoch = deviceCacheEpoch(uid);
+    return evictRefusedOwnerRead(qc, uid, epoch, 'fedizen-mutes', await read({ data: { expectedAtlasUserId: uid } }));
+  }, enabled: !!user && enabled, staleTime: 60_000 });
   const [error, setError] = useState<string | null>(null);
   const m = useMutation({
     mutationFn: (v: { accountId?: string; acct?: string; on: boolean }) => write({ data: { expectedAtlasUserId: user!.id, ...v } }),
@@ -262,9 +290,15 @@ export function useReport() {
 export function useWhoReacted(statusId: string | null, kind: 'like' | 'boost') {
   const { user } = useAtlasAuth();
   const read = useServerFn(getWhoReacted);
+  const qc = useQueryClient();
   const q = useQuery({
     queryKey: ['fedizen-who-reacted', user?.id, statusId, kind],
-    queryFn: () => read({ data: { expectedAtlasUserId: user!.id, statusId: statusId!, kind } }),
+    queryFn: async () => {
+      const owner = user!.id;
+      const epoch = deviceCacheEpoch(owner);
+      return evictRefusedOwnerRead(qc, owner, epoch, 'fedizen-who-reacted:' + statusId + ':' + kind,
+        await read({ data: { expectedAtlasUserId: owner, statusId: statusId!, kind } }));
+    },
     enabled: !!user && !!statusId, staleTime: 30_000,
   });
   return { people: q.data?.people ?? [], loading: q.isLoading, error: q.data?.error ? problem(q.data.error) : q.isError ? problem('unavailable') : null };
@@ -274,7 +308,13 @@ export function useWhoReacted(statusId: string | null, kind: 'like' | 'boost') {
 export function useLikedPosts(enabled = true) {
   const { user } = useAtlasAuth();
   const read = useServerFn(getLikedPosts);
-  const q = useQuery({ queryKey: ['fedizen-liked', user?.id], queryFn: () => read({ data: { expectedAtlasUserId: user!.id } }), enabled: !!user && enabled, staleTime: 60_000 });
+  const qc = useQueryClient();
+  const q = useQuery({ queryKey: ['fedizen-liked', user?.id], queryFn: async () => {
+    const owner = user!.id;
+    const epoch = deviceCacheEpoch(owner);
+    return evictRefusedOwnerRead(qc, owner, epoch, 'fedizen-liked',
+      await read({ data: { expectedAtlasUserId: owner } }));
+  }, enabled: !!user && enabled, staleTime: 60_000 });
   return { posts: q.data?.posts ?? [], loading: q.isLoading, error: q.data?.error ? problem(q.data.error) : q.isError ? problem('unavailable') : null, signedIn: !!user };
 }
 

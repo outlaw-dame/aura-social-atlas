@@ -8,7 +8,8 @@ import {
 import { getFediCircles } from '@/lib/fedi-profile.functions';
 import type { FedizenPost } from '@/lib/fedizen-feed';
 import { revokeOriginReplies } from './originRepliesCache';
-import { revokeOwnerDeviceFeeds } from '@/lib/device-cache-policy';
+import { revokeOwnerDeviceFeeds, evictRefusedOwnerRead } from '@/lib/device-cache-policy';
+import { deviceCacheEpoch } from '@/lib/device-feed-cache';
 
 /**
  * Saved and Circles, read and written through the person's Fedizen connection:
@@ -28,11 +29,17 @@ export const LIBRARY_PROBLEM: Record<LibraryProblem, string> = {
 
 export function useFedizenSaved(enabled = true) {
   const { user } = useAtlasAuth();
+  const qc = useQueryClient();
   const read = useServerFn(getFedizenSaved);
   const id = user?.id;
   return useQuery({
     queryKey: ['fedizen-saved', id],
-    queryFn: () => { if (!id) throw new Error('Atlas user is not signed in.'); return read({ data: { expectedAtlasUserId: id } }); },
+    queryFn: async () => {
+      if (!id) throw new Error('Nothing to read.');
+      const epoch = deviceCacheEpoch(id);
+      return evictRefusedOwnerRead(qc, id, epoch, 'fedizen-saved',
+        await read({ data: { expectedAtlasUserId: id } }));
+    },
     enabled: !!id && enabled, staleTime: 30_000,
   });
 }
@@ -90,11 +97,17 @@ export function useSaveToggle() {
 
 export function useFedizenCircles(enabled = true) {
   const { user } = useAtlasAuth();
+  const qc = useQueryClient();
   const read = useServerFn(getFedizenCircles);
   const id = user?.id;
   return useQuery({
     queryKey: ['fedizen-circles', id],
-    queryFn: () => { if (!id) throw new Error('Atlas user is not signed in.'); return read({ data: { expectedAtlasUserId: id } }); },
+    queryFn: async () => {
+      if (!id) throw new Error('Nothing to read.');
+      const epoch = deviceCacheEpoch(id);
+      return evictRefusedOwnerRead(qc, id, epoch, 'fedizen-circles',
+        await read({ data: { expectedAtlasUserId: id } }));
+    },
     enabled: !!id && enabled, staleTime: 30_000,
   });
 }
@@ -102,11 +115,17 @@ export function useFedizenCircles(enabled = true) {
 /** Your saved audiences on Fedizen (named custom boundaries), offered as an audience in the composer. */
 export function useFedizenAudiences(enabled = true) {
   const { user } = useAtlasAuth();
+  const qc = useQueryClient();
   const read = useServerFn(getFedizenAudiences);
   const id = user?.id;
   return useQuery({
     queryKey: ['fedizen-audiences', id],
-    queryFn: () => { if (!id) throw new Error('Atlas user is not signed in.'); return read({ data: { expectedAtlasUserId: id } }); },
+    queryFn: async () => {
+      if (!id) throw new Error('Nothing to read.');
+      const epoch = deviceCacheEpoch(id);
+      return evictRefusedOwnerRead(qc, id, epoch, 'fedizen-audiences',
+        await read({ data: { expectedAtlasUserId: id } }));
+    },
     enabled: !!id && enabled, staleTime: 300_000,
   });
 }
@@ -125,11 +144,17 @@ export function useCirclesWith(who: { acct: string; actor: string } | null) {
 
 export function useCircleMembers(circleId: string | null) {
   const { user } = useAtlasAuth();
+  const qc = useQueryClient();
   const read = useServerFn(getFedizenCircleMembers);
   const id = user?.id;
   return useQuery({
     queryKey: ['fedizen-circle', id, circleId],
-    queryFn: () => { if (!id || !circleId) throw new Error('Nothing to read.'); return read({ data: { expectedAtlasUserId: id, id: circleId } }); },
+    queryFn: async () => {
+      if (!id || !circleId) throw new Error('Nothing to read.');
+      const epoch = deviceCacheEpoch(id);
+      return evictRefusedOwnerRead(qc, id, epoch, 'fedizen-circle:' + circleId,
+        await read({ data: { expectedAtlasUserId: id, id: circleId } }));
+    },
     enabled: !!id && !!circleId,
   });
 }
@@ -164,11 +189,17 @@ export function useCircleActions() {
 /** People you block on Fedizen (Settings → Moderation). */
 export function useFedizenBlocks(enabled = true) {
   const { user } = useAtlasAuth();
+  const qc = useQueryClient();
   const read = useServerFn(getFedizenBlocks);
   const id = user?.id;
   return useQuery({
     queryKey: ['fedizen-blocks', id],
-    queryFn: () => { if (!id) throw new Error('Atlas user is not signed in.'); return read({ data: { expectedAtlasUserId: id } }); },
+    queryFn: async () => {
+      if (!id) throw new Error('Nothing to read.');
+      const epoch = deviceCacheEpoch(id);
+      return evictRefusedOwnerRead(qc, id, epoch, 'fedizen-blocks',
+        await read({ data: { expectedAtlasUserId: id } }));
+    },
     enabled: !!id && enabled,
   });
 }

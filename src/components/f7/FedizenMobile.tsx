@@ -227,7 +227,7 @@ export function MessagesPopup({ opened, onClose }: { opened: boolean; onClose: (
   const list = m.data?.conversations ?? [];
   const body = !f.signedIn ? <Block strong inset>Sign in to Atlas to read your direct messages. <Link href="/auth" external>Sign in</Link></Block>
     : f.loading || m.loading ? <Block strong inset>Loading your messages…</Block>
-    : !f.data?.connected || f.data.error === 'expired' || f.data.error === 'needs-permission' || m.data?.error === 'expired' ? <Block strong inset>
+    : !f.data?.connected || f.data.error === 'expired' || f.data.error === 'needs-permission' || (m.data?.error === 'expired' || m.data?.error === 'not-connected') ? <Block strong inset>
       <p style={{ marginTop: 0 }}>{f.data?.connected ? 'Fedizen ended Atlas’s access. Connect again to read your messages.' : 'Connect your Fedizen account to read your direct messages here.'}</p>
       {f.embedded ? <Button fill round external target="_blank" href={`${window.location.origin}/app`}>Open Atlas in a new tab to connect</Button> : <Button fill round onClick={f.connect}>Connect Fedizen</Button>}
       {f.error && <p role="alert" style={{ color: 'var(--f7-theme-color)' }}>{f.error}</p>}
