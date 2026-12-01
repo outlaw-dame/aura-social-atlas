@@ -46,6 +46,21 @@ describe('Fedizen local-first disconnect / P0 #325', () => {
     expect(attemptedRemote).toBe(0);
   });
 
+  test('same-bearer new consent generation rejects stale disconnect without remote revoke', async () => {
+    const canonical = new Map([['alice', { token: 'same-bearer', generation: 'fresh' }]]);
+    let remoteCalls = 0;
+    await expect(withdrawThenRevoke(
+      async () => {
+        const current = canonical.get('alice');
+        if (current?.token !== 'same-bearer' || current.generation !== 'old') return false;
+        return canonical.delete('alice');
+      },
+      async () => { remoteCalls++; return true; },
+    )).rejects.toThrow('Fedizen connection changed during disconnect.');
+    expect(canonical.get('alice')).toEqual({ token: 'same-bearer', generation: 'fresh' });
+    expect(remoteCalls).toBe(0);
+  });
+
   test('missing/failed PostgreSQL CAS never calls the remote issuer', async () => {
     for (const action of [
       async () => false,
@@ -80,9 +95,9 @@ describe('Fedizen local-first disconnect / P0 #325', () => {
     const server = readFileSync('src/lib/fedizen.server.ts', 'utf8');
     const body = server.slice(server.indexOf('export async function disconnect('),
       server.indexOf('/** Server-side schema projection', server.indexOf('export async function disconnect(')));
-    const issuer = body.indexOf('await issuingClientId(db, userId)');
+    const issuer = body.indexOf(".select('access_token, client_id, cache_generation')");
     const coordinator = body.indexOf('withdrawThenRevoke(async () =>');
-    const localDelete = body.indexOf("await db.rpc('atlas_disconnect_fedizen_grant'");
+    const localDelete = body.indexOf("await db.rpc('atlas_disconnect_fedizen_grant_generation'");
     const localFence = body.indexOf('await forgetConnection(userId);', localDelete);
     const registry = body.indexOf('await issuingApps(db, clientId)');
     const remote = body.indexOf('return mayRevoke ? revokeFedizenToken(conn.access_token, apps) : false;');
@@ -97,13 +112,18 @@ describe('Fedizen local-first disconnect / P0 #325', () => {
     expect(replacement).toBeLessThan(remote);
     expect(body).toContain(".select('user_id').eq('user_id', userId).limit(1).maybeSingle()");
     expect(body).toContain('return mayRevoke ? revokeFedizenToken(conn.access_token, apps) : false;');
-    expect(body).toContain('await issuingClientId(db, userId).catch(() => undefined)');
+    expect(body).toContain(".select('access_token, client_id, cache_generation')");
+    expect(body).toContain('p_generation: generation,');
+    expect(body).toContain("if (readError) throw new Error('Could not read Fedizen connection.')");
+    expect(body).toContain("if (!conn) return { revoked: false };");
+    expect(body).toContain("const clientId = conn.client_id === null ? null :");
+    expect(body).not.toContain("await issuingClientId(db, userId)");
     expect(body).toContain('await issuingApps(db, clientId).catch(() => [] as OAuthApp[])');
     // An issuer SQL error, absent row or malformed client id is UNKNOWN,
     // never verified legacy. A known-but-unregistered issuer must also
     // avoid attempting another OAuth application's credentials.
-    expect(server).toContain("if (error || !rec) throw new Error('Fedizen issuer metadata unavailable')");
-    expect(server).toContain("if (value === null) return null;");
+    expect(server).toContain("const clientId = conn.client_id === null ? null :");
+    expect(body).toContain("throw new Error('Fedizen consent generation is unavailable.')");
     expect(server).toContain("if (clientId === undefined) return [];");
     expect(server).toContain("if (clientId !== null) {");
     expect(server).toContain("return error ? [] : parseApps(data);");
@@ -112,6 +132,8 @@ describe('Fedizen local-first disconnect / P0 #325', () => {
     // There may be no slow OAuth registration scan until after the exact
     // owner row has been atomically removed, even for a legacy registration.
     expect(body).toContain('p_grant_sha256: await grantSha256(conn.access_token)');
+    expect(body).toContain('p_generation: generation,');
+    expect(body).not.toContain("db.rpc('atlas_disconnect_fedizen_grant',");
     expect(body).toContain('if (data !== true) return false;');
     expect(body).not.toContain('await revokeFedizenToken(conn.access_token, await issuingApps(db, userId))');
     expect(body).not.toContain(".eq('access_token', conn.access_token)");
