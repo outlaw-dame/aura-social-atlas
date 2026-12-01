@@ -43,6 +43,10 @@ const FEED_KEYS = new Set([
   // A denied grant also invalidates private message summaries, notification
   // bodies, and pending follow requests on every tab for this owner.
   'fedizen-messages', 'fedizen-notification-groups', 'fedizen-follow-requests',
+  // Owner-only settings and membership are also private presentations.
+  'fedizen-circles', 'fedizen-circle', 'fedizen-circles-with',
+  'fedizen-audiences', 'fedizen-blocks', 'fedizen-mutes',
+  'fedizen-followed-tags',
   // After owner moderation, disconnect or grant rotation, previously
   // authorized conversations and external-origin replies contain body text
   // that must not remain in the same-owner in-memory query cache.

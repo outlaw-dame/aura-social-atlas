@@ -203,7 +203,11 @@ export function useMutes(enabled = true) {
   const { user } = useAtlasAuth();
   const qc = useQueryClient();
   const read = useServerFn(getMutedAccounts), write = useServerFn(muteFedizenAccount);
-  const q = useQuery({ queryKey: ['fedizen-mutes', user?.id], queryFn: () => read({ data: { expectedAtlasUserId: user!.id } }), enabled: !!user && enabled, staleTime: 60_000 });
+  const q = useQuery({ queryKey: ['fedizen-mutes', user?.id], queryFn: async () => {
+    const uid = user!.id;
+    const epoch = deviceCacheEpoch(uid);
+    return evictRefusedOwnerRead(qc, uid, epoch, await read({ data: { expectedAtlasUserId: uid } }));
+  }, enabled: !!user && enabled, staleTime: 60_000 });
   const [error, setError] = useState<string | null>(null);
   const m = useMutation({
     mutationFn: (v: { accountId?: string; acct?: string; on: boolean }) => write({ data: { expectedAtlasUserId: user!.id, ...v } }),

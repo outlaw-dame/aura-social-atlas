@@ -134,10 +134,16 @@ export function useTagFeed(tag: string | null) {
 export function useCircleFeed(circleId: string | null) {
   const { user } = useAtlasAuth();
   const read = useServerFn(getCircleFeed);
+  const qc = useQueryClient();
   const id = user?.id;
   return useQuery({
     queryKey: ['fedizen-circle-feed', id, circleId],
-    queryFn: () => { if (!id || !circleId) throw new Error('Nothing to read.'); return read({ data: { expectedAtlasUserId: id, id: circleId } }); },
+    queryFn: async () => {
+      if (!id || !circleId) throw new Error('Nothing to read.');
+      const epoch = deviceCacheEpoch(id);
+      return evictRefusedOwnerRead(qc, id, epoch,
+        await read({ data: { expectedAtlasUserId: id, id: circleId } }));
+    },
     enabled: !!id && !!circleId, staleTime: 60_000,
   });
 }

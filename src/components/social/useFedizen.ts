@@ -364,10 +364,16 @@ export function useFedizen() {
 export function useFedizenMessages(enabled = true) {
   const { user } = useAtlasAuth();
   const read = useServerFn(getFedizenMessages);
+  const qc = useQueryClient();
   const id = user?.id;
   const q = useQuery({
     queryKey: ['fedizen-messages', id],
-    queryFn: () => { if (!id) throw new Error('Atlas user is not signed in.'); return read({ data: { expectedAtlasUserId: id } }); },
+    queryFn: async () => {
+      if (!id) throw new Error('Atlas user is not signed in.');
+      const epoch = deviceCacheEpoch(id);
+      return evictRefusedOwnerRead(qc, id, epoch,
+        await read({ data: { expectedAtlasUserId: id } }));
+    },
     enabled: !!id && enabled, staleTime: 30_000,
   });
   return { data: q.data, loading: !!user && enabled && q.isLoading, queryError: q.isError, retry: () => { void q.refetch(); } };
