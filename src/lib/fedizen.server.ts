@@ -725,6 +725,7 @@ const instanceSchema = z.object({
       image_size_limit: z.number().positive().nullish().catch(null),
       video_size_limit: z.number().positive().nullish().catch(null),
     }).partial().nullish().catch(null),
+    translation: z.object({ enabled: z.boolean().nullish().catch(null) }).partial().nullish().catch(null),
   }).partial().nullish().catch(null),
 });
 const READS: { match: RegExp; schema: z.ZodType<unknown> ; single?: true }[] = [
@@ -1182,6 +1183,86 @@ const writeReply = z.object({
   expires_at: z.string().max(40).nullish().catch(null),
   multiple: z.boolean().nullish().catch(null),
 });
+
+/**
+ * Read-like POST for the Mastodon status-translation API (never a social
+ * mutation). This path is intentionally NOT in WRITES: translating must not
+ * invalidate Home/owner caches or gain write scopes.
+ *
+ * Fixed Fedizen host, fixed validated path, form target only, no redirects,
+ * 64 KiB bounded response, one attempt, per-owner queue plus shared instance
+ * request budget and Retry-After. Never forward the token to the original
+ * status' remote domain. No body, account or token in logs.
+ */
+export async function fedizenTranslateStatus(
+  token: string, statusId: string, lang: string,
+): Promise<{ status: number; data: unknown | null }> {
+  if (!/^[A-Za-z0-9_-]{1,64}$/.test(statusId) || !/^[a-z]{2,3}(?:-[A-Za-z]{2,8})?$/.test(lang))
+    throw new Error('Unsupported instance translation target.');
+  const account = await accountKey(token);
+  if (!isUsableAccountGrant(account)) return { status: 401, data: null };
+  const epoch = accountGrantEpoch(account);
+  const readEpoch = accountReadEpoch(account);
+  const valid = () => isUsableAccountGrant(account) &&
+    isCurrentGrantEpoch(account, epoch) && isCurrentReadEpoch(account, readEpoch);
+  if (!valid()) return { status: 401, data: null };
+  if (waitLeft(account) > 0 || fedizenInstanceBudget.isCoolingDown())
+    return { status: 429, data: null };
+
+  const answer = await fedizenReadBudget.schedule<{ status: number; data: unknown | null }>(
+    account, 'ordinary',
+    async () => {
+      const reservation = await fedizenInstanceBudget.reserve('ordinary');
+      if (!reservation) return { status: 429, data: null };
+      try {
+        if (!valid()) return { status: 401, data: null };
+        if (waitLeft(account) > 0 || fedizenInstanceBudget.isCoolingDown())
+          return { status: 429, data: null };
+        if (fedizenPaused()) return { status: 503, data: null };
+        reservation.commit();
+        let response: Response;
+        try {
+          response = await fetch(`${FEDIZEN}/api/v1/statuses/${statusId}/translate`, {
+            method: 'POST',
+            headers: {
+              authorization: `Bearer ${token}`,
+              accept: 'application/json',
+              'content-type': 'application/x-www-form-urlencoded',
+              'user-agent': FEDIZEN_USER_AGENT,
+            },
+            body: new URLSearchParams({ lang }),
+            signal: AbortSignal.timeout(10_000),
+            redirect: 'manual',
+            cache: 'no-store',
+          });
+        } catch {
+          return { status: 503, data: null };
+        }
+        if (response.status === 429)
+          fedizenInstanceBudget.noteLimited(noteRateLimited(account, response.headers.get('retry-after')));
+        if (!valid()) {
+          await response.body?.cancel().catch(() => {});
+          return { status: 401, data: null };
+        }
+        if (!response.ok) {
+          await response.body?.cancel().catch(() => {});
+          return { status: response.status, data: null };
+        }
+        try {
+          const body = await readBoundedFedizenJson(response, 65_536);
+          return valid() ? { status: 200, data: body } : { status: 401, data: null };
+        } catch {
+          return { status: 502, data: null };
+        }
+      } finally {
+        reservation.cancel();
+      }
+    },
+    () => ({ status: 503, data: null }),
+    valid,
+  );
+  return valid() ? answer : { status: 401, data: null };
+}
 
 export async function fedizenSend(token: string, method: 'POST' | 'PUT' | 'DELETE', path: string, body?: Record<string, unknown>): Promise<{ status: number; data: Record<string, unknown> | null }> {
   const route = WRITES.find(w => w.method === method && w.match.test(path));

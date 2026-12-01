@@ -1,6 +1,6 @@
 # Fedizen Mastodon-compatible REST API — deployment capability matrix
 
-**Last observed:** 2026-11-09 (UTC) · [read-only live probe run #42613913906](https://github.com/outlaw-dame/aura-social-atlas/actions/runs/42613913906) · [probe implementation](../scripts/probe-fedizen-mastodon-rest.mjs).
+**Last observed:** REST translation capability: 2026-12-01 02:03 UTC / November 30 Eastern ([anonymous live probe #46558139087](https://github.com/outlaw-dame/aura-social-atlas/actions/runs/46558139087)); broader REST baseline: 2026-11-09 ([run #42613913906](https://github.com/outlaw-dame/aura-social-atlas/actions/runs/42613913906)). See [bounded fixed-origin probe](../scripts/probe-fedizen-mastodon-rest.mjs).
 
 ## Scope and evidence labels
 
@@ -15,7 +15,8 @@ Mastodon REST has **no standard equivalent of GraphQL introspection**. An HTTP r
 
 | Priority | GET path | 2026-11-09 live | Evidence / use |
 | --- | --- | --- | --- |
-| P0 | `/api/v2/instance` | **200, instance response shape observed** | Public instance/discovery metadata only |
+| P0 | `/api/v2/instance` | **200; `configuration.translation.enabled === false` (Nov 30 2026 Eastern)** | [Live run #46558139087](https://github.com/outlaw-dame/aura-social-atlas/actions/runs/46558139087) explicitly reports `advertised-disabled`. This is an API capability declaration, not a test of the POST. |
+| P1 | `/api/v1/instance/translation_languages` | **HTTP 404 (Nov 30 2026 Eastern)** | Direct anonymous read-only GET in [run #46558139087](https://github.com/outlaw-dame/aura-social-atlas/actions/runs/46558139087); `route-unconfirmed` (not a proof of endpoint absence). |
 | P1 | `/api/v1/instance` | **401 anonymous** | Potential fallback for clients; requires authenticated test |
 | P1 | `/api/v1/custom_emojis` | **401 anonymous** | Composer/renderer emoji support, not verified yet |
 | P0 | `/api/v1/timelines/public?limit=1` | **401 anonymous** | Public Mastodon-style timeline may be restricted; use live-tested Bonfire GraphQL `local` public feed instead |
@@ -33,12 +34,19 @@ Mastodon REST has **no standard equivalent of GraphQL introspection**. An HTTP r
 | Home, notifications | Native Bonfire GraphQL `Me.myFeed`, `Me.notifications` | `GET /api/v1/timelines/home`, `/api/v1/notifications` fallback | Typed GraphQL implemented and gated; REST fallback implemented; owner grant not accepted live yet |
 | Account details and relationships | Bonfire GraphQL `user`, `Me.user` | `/api/v1/accounts/{id}`, `/api/v1/accounts/relationships`, `/api/v1/accounts/{id}/statuses` | Published upstream; Fedizen authenticated response/field mapping unverified |
 | Posts, conversations, threads | Bonfire GraphQL post/activity/context | `/api/v1/statuses/{id}`, `/api/v1/statuses/{id}/context`, `/api/v1/conversations` | Published upstream; no permissioned acceptance |
+| Post translation | Connected Bonfire/Fedizen instance *when it supports an authenticated route*; otherwise user-selected device, DeepL, AI | Mastodon `POST /api/v1/statuses/{id}/translate` and `GET /api/v1/instance/translation_languages` | Adapter in draft PR #352. Public metadata observation being added. Bonfire published route list has no translation POST; provider contract and consented live test tracked in #353. **Not deployed.** |
 | Lists, bookmarks, favorites | Bonfire authority | `/api/v1/lists`, `/api/v1/bookmarks`, `/api/v1/favourites` | Published upstream; not enabled as synced Atlas features |
 | Publishing/reactions/follows | Bonfire GraphQL mutations, verified permissions | `POST /api/v1/statuses`, status favorite/reblog endpoints, follow/unfollow | NO mutations tested or enabled; require disposable test accounts and no blind retries |
 | Media/emoji | Bonfire-authoritative media & rendering | `/api/v1/media/{id}`, `/api/v1/custom_emojis` | Emoji route restricted anonymously; media/upload support not confirmed |
 | Search, filters, markers, polls, push | Bonfire extensions when supported | `/api/v2/search`, filters, markers, polls, push endpoints | Upstream documentation lists these as coming soon; do not implement from Mastodon assumptions |
 | Notifications marker (Activity unread) | `GET`/`POST /api/v1/markers` (notifications only) | — | Present in Bonfire source ([`MarkersController`](https://github.com/bonfire-networks/bonfire_api_graphql/blob/main/lib/web/masto_markers_controller.ex), added 2026-02; `Bonfire.Social.Markers` keeps Seen edges in step). Not yet verified live on Fedizen: if the read fails, Activity shows no unread tint or badge and never marks |
 | Groups | Bonfire GraphQL groups/categories first | Proposed `/api/v1-bonfire/groups` extension | [Bonfire groups REST proposal](https://docs.bonfirenetworks.org/masto_groups_api.html) is a draft, NOT evidence of deployed availability; leave existing Groups PR isolated |
+
+## Translation capability observation (PR #352)
+
+**Live observation from workflow job `142338315729`:** `GET /api/v2/instance` returned 200 with `configuration.translation.enabled=false`; `GET /api/v1/instance/translation_languages` returned 404. This means Fedizen *advertises no Mastodon-compatible translation capability* as deployed. Do not present the instance as supporting translation or treat the unverified POST as operational. The initial version of the expanded probe's **offline self-test failed** because it addressed the Home route by array index after the new route was inserted; the follow-up replaces that with stable route-ID lookup. The live request job succeeded independently; re-run full exact-head CI before using the new self-test as evidence.
+
+The fixed-origin, anonymous REST probe now samples the public language-pairs endpoint and the `configuration.translation.enabled` flag in a bounded `/api/v2/instance` response. CI logs only fixed categories such as `advertised-enabled`, `advertised-disabled`, `not-advertised`, `response-observed`, `route-unconfirmed`, or `inconclusive`; no language lists, account identifiers, provider secrets, post bodies or bearer tokens. Its tests check supported/empty/malformed shape, no credentials and no data emitted. A successful **anonymous GET does not verify the authenticated POST**, provider translation backend, moderation correctness or audience revocation. This requires operator acceptance in [issue #353](https://github.com/outlaw-dame/aura-social-atlas/issues/353) before merging client PR #352.
 
 ## Next contract and safety gates
 
