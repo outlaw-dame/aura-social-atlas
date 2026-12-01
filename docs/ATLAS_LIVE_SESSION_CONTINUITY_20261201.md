@@ -30,7 +30,10 @@
   token, its subject and session ID strictly server-side. Continuation
   checks call the existing `confirmLiveSession` Auth check with the
   exact original token, never a newly refreshed token from the browser.
-  JWT expiry independently denies continuation.
+  JWT expiry independently denies continuation. Long-lived streaming
+  requires a nonempty signed Supabase `session_id` claim, so malformed or
+  legacy tokens cannot force a fresh Auth round-trip on every chunk;
+  ordinary one-shot API authentication retains its existing behavior.
 - Each direct SSE and retained HTTP reader rechecks its own captured
   Supabase Auth session before exposing new private bytes. A watcher
   checks idle connections every 15 seconds even without Fedizen events.
