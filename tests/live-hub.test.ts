@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
-import { _resetHubs, _sweep, hubDeps, hubFor, IDLE_MS, readerOpened, releaseOnEnd, readyHubFor, RENEW_MS, ROTATE_MS, STREAM_TTL_SECONDS, touchHub } from '../src/lib/live-hub.server';
+import { _resetHubs, _sweep, closeHubForOwner, hubDeps, hubFor, IDLE_MS, readerOpened, releaseOnEnd, readyHubFor, RENEW_MS, ROTATE_MS, STREAM_TTL_SECONDS, touchHub } from '../src/lib/live-hub.server';
 import type { FedizenPost } from '../src/lib/fedizen-feed';
 import type { Outgoing } from '../src/lib/live.server';
 import { hubUrl } from '../src/components/social/LiveUpdates';
@@ -51,6 +51,26 @@ describe('one live hub per person, on a Durable Stream', () => {
     expect(hubFor(cfg, 'u1').posts).toBe(true);
     // Another person: their own hub.
     expect(hubFor(cfg, 'u2').id).not.toBe(a.id);
+  });
+
+  test('a connection change immediately retires only that owner\'s hub, stream and upstream', async () => {
+    const first = hubFor(cfg, 'u1');
+    const other = hubFor(cfg, 'u2');
+    upstreams[0].out({ type: 'ready', posts: true });
+    upstreams[1].out({ type: 'ready', posts: true });
+    await tick();
+    expect(closeHubForOwner('u1')).toBe(true);
+    expect(closeHubForOwner('u1')).toBe(false);
+    expect(touchHub('u1', first.id)).toBe(false);
+    expect(touchHub('u2', other.id)).toBe(true);
+    expect(upstreams[0].closed).toBe(true);
+    expect(upstreams[1].closed).toBe(false);
+    await tick();
+    expect(streams[0].closed).toBe(true);
+    expect(streams[1].closed).toBe(false);
+    upstreams[0].out({ type: 'delete', id: 'late' });
+    await tick();
+    expect(streams[0].appended.some(e => e.type === 'delete')).toBe(false);
   });
 
   test('only its own person can read a hub', () => {
@@ -266,9 +286,9 @@ describe("Fedizen's side sends no posts: the hub checks Home itself", () => {
 
   test('the read route counts a reader until the read ends, however it ends', async () => {
     const route = readFileSync('src/routes/api/live-stream/$hubId.ts', 'utf8');
-    expect(route).toMatch(/const done = readerOpened\(userId, params\.hubId\);/);
+    expect(route).toContain('const done = readerOpened(userId, params.hubId, () => ownerAbort.abort());');
     expect(route).toMatch(/request\.signal\.addEventListener\("abort", done/);
-    expect(route).toMatch(/releaseOnEnd\(res\.body, done\)/);
+    expect(route).toContain('releaseOnEnd(res.body, done, ownerAbort.signal)');
     const chunk = new Uint8Array([1]);
     const ends: string[] = [];
     // Read to the end.
@@ -283,6 +303,39 @@ describe("Fedizen's side sends no posts: the hub checks Home itself", () => {
     await r3.read();
     await r3.cancel();
     expect(ends).toEqual(['end', 'error', 'cancel']);
+  });
+
+  test('hub withdrawal immediately ends an already-open proxied reader and isolates other owners', async () => {
+    const own = hubFor(cfg, 'u1');
+    const other = hubFor(cfg, 'u2');
+    const aborted = new AbortController();
+    const done = readerOpened('u1', own.id, () => aborted.abort());
+    let cancelled = 0;
+    const bytes = new Uint8Array([7]);
+    const upstream = new ReadableStream<Uint8Array>({
+      start(c) {
+        c.enqueue(bytes);
+        c.enqueue(new Uint8Array([8])); // must NOT drain after withdrawal
+      },
+      cancel() { cancelled++; },
+    });
+    const reader = releaseOnEnd(upstream, done, aborted.signal).getReader();
+    expect((await reader.read()).value).toEqual(bytes);
+    expect(closeHubForOwner('u1')).toBe(true);
+    expect(aborted.signal.aborted).toBe(true);
+    await expect(reader.read()).rejects.toThrow('Atlas live owner authorization withdrawn');
+    expect(cancelled).toBe(1);
+    expect(touchHub('u2', other.id)).toBe(true);
+    expect(upstreams[0].closed).toBe(true);
+    expect(upstreams[1].closed).toBe(false);
+  });
+
+  test('the live read route aborts its in-flight proxy and checked body on withdrawal', () => {
+    const route = readFileSync('src/routes/api/live-stream/$hubId.ts', 'utf8');
+    expect(route).toContain('readerOpened(userId, params.hubId, () => ownerAbort.abort())');
+    expect(route).toContain('AbortSignal.any([request.signal, ownerAbort.signal])');
+    expect(route).toContain('if (ownerAbort.signal.aborted)');
+    expect(route).toContain('releaseOnEnd(res.body, done, ownerAbort.signal)');
   });
 
   test('readers released by an error leave no phantom: polling stops with the last tab', async () => {
