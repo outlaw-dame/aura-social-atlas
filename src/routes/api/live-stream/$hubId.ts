@@ -17,13 +17,25 @@ export const Route = createFileRoute("/api/live-stream/$hubId")({
         const { touchHub, hubPath, readerOpened, releaseOnEnd } = await import("@/lib/live-hub.server");
         if (!touchHub(userId, params.hubId)) return new Response("Not found", { status: 404, headers: { "cache-control": "no-store" } });
         // While this read is open the hub knows a tab is reading (it checks Home on the server only then).
-        const done = readerOpened(userId, params.hubId);
+        const ownerAbort = new AbortController();
+        const done = readerOpened(userId, params.hubId, () => ownerAbort.abort());
         request.signal.addEventListener("abort", done, { once: true });
         try {
-          const res = await proxyStream(cfg, hubPath(params.hubId), request);
+          // A local owner withdrawal must cancel an in-flight upstream fetch,
+          // not just a response whose body was already returned by the proxy.
+          const proxyRequest = new Request(request, {
+            signal: AbortSignal.any([request.signal, ownerAbort.signal]),
+          });
+          const res = await proxyStream(cfg, hubPath(params.hubId), proxyRequest);
+          if (ownerAbort.signal.aborted) {
+            await res.body?.cancel().catch(() => undefined);
+            done();
+            return new Response("Not found", { status: 404, headers: { "cache-control": "no-store" } });
+          }
           if (!res.body) { done(); return res; }
-          // The reader is released however the read ends: finished, failed (the stream server dropped it) or cancelled.
-          const body = releaseOnEnd(res.body, done);
+          // Withdrawal aborts an active or buffered response without relying
+          // on the separate Durable Stream's asynchronous close succeeding.
+          const body = releaseOnEnd(res.body, done, ownerAbort.signal);
           return new Response(body, { status: res.status, headers: res.headers });
         } catch {
           done();

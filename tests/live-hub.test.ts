@@ -305,6 +305,36 @@ describe("Fedizen's side sends no posts: the hub checks Home itself", () => {
     expect(ends).toEqual(['end', 'error', 'cancel']);
   });
 
+  test('hub withdrawal immediately ends an already-open proxied reader and isolates other owners', async () => {
+    const own = hubFor(cfg, 'u1');
+    const other = hubFor(cfg, 'u2');
+    const aborted = new AbortController();
+    const done = readerOpened('u1', own.id, () => aborted.abort());
+    let cancelled = 0;
+    const bytes = new Uint8Array([7]);
+    const upstream = new ReadableStream<Uint8Array>({
+      start(c) { c.enqueue(bytes); },
+      cancel() { cancelled++; },
+    });
+    const reader = releaseOnEnd(upstream, done, aborted.signal).getReader();
+    expect((await reader.read()).value).toEqual(bytes);
+    expect(closeHubForOwner('u1')).toBe(true);
+    expect(aborted.signal.aborted).toBe(true);
+    expect((await reader.read()).done).toBe(true);
+    expect(cancelled).toBe(1);
+    expect(touchHub('u2', other.id)).toBe(true);
+    expect(upstreams[0].closed).toBe(true);
+    expect(upstreams[1].closed).toBe(false);
+  });
+
+  test('the live read route aborts its in-flight proxy and checked body on withdrawal', () => {
+    const route = readFileSync('src/routes/api/live-stream/$hubId.ts', 'utf8');
+    expect(route).toContain('readerOpened(userId, params.hubId, () => ownerAbort.abort())');
+    expect(route).toContain('AbortSignal.any([request.signal, ownerAbort.signal])');
+    expect(route).toContain('if (ownerAbort.signal.aborted)');
+    expect(route).toContain('releaseOnEnd(res.body, done, ownerAbort.signal)');
+  });
+
   test('readers released by an error leave no phantom: polling stops with the last tab', async () => {
     const { id } = hubFor(cfg, 'u1');
     upstreams[0].out({ type: 'ready', posts: false });

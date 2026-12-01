@@ -13,8 +13,8 @@ terminate already established WebSockets or SSE subscriptions.
 
 `openUpstream` now registers only a per-owner closure (never the bearer).
 `closeLiveUpstreamsForOwner` closes **this worker's** direct fallback and
-hub upstreams. `closeHubForOwner` invalidates the current owner hub ID, stops
-its timers, and closes its owned stream. Both live transport modules register with a tiny synchronous, server-only
+hub upstreams. `closeHubForOwner` invalidates the current owner hub ID, aborts active
+same-worker HTTP readers, stops its timers, and closes its owned stream. Both live transport modules register with a tiny synchronous, server-only
 owner-change notification bus. `beginConnectionChange` and `forgetConnection`
 notify the already-loaded transport subscribers without importing them, so a
 failed optional live-module load cannot block canonical PostgreSQL withdrawal.
@@ -25,7 +25,8 @@ are suppressed by the existing `closed` guard.
 ## Acceptance and exclusions
 
 - Tests: two owners, owner-isolated socket close, idempotent close, late
-  WebSocket event containment, per-owner hub eviction and stream close,
+  WebSocket event containment, per-owner hub eviction, active reader abort
+  before the backing stream closes,
   connection-change source contract. TypeScript, full Atlas/gateway, CodeQL,
   SSR/Node tests and Railway staging deployment must pass on the exact head.
 - **Not distributed**: a hub/socket on a different Railway process is not

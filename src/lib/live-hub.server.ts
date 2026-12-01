@@ -68,6 +68,8 @@ type Hub = {
   recent: Set<string>;
   /** Tabs reading the stream right now (the read route counts them). */
   readers: number;
+  /** Immediately abort proxied HTTP readers when this local hub is retired. */
+  readerWithdrawals: Set<() => void>;
   /** Checking Home on the server: while Fedizen's side sends no posts. */
   poll: { on: boolean; timer: ReturnType<typeof setTimeout> | null; delay: number; last: number; seen: string[] | null; running: boolean };
 };
@@ -126,6 +128,12 @@ function close(h: Hub, last?: Outgoing) {
   if (h.closed) return;
   if (last) append(h, last);
   h.closed = true;
+  // Closing the durable backing stream may be delayed or fail. Abort THIS
+  // process's active HTTP readers now so no retained events can be delivered.
+  for (const withdraw of [...h.readerWithdrawals]) {
+    try { withdraw(); } catch { /* one broken reader cannot retain the rest */ }
+  }
+  h.readerWithdrawals.clear();
   if (h.retry) clearTimeout(h.retry);
   stopPolling(h);
   for (const c of h.upstreams.values()) { try { c(); } catch { /* gone */ } }
@@ -217,9 +225,13 @@ async function pollOnce(h: Hub) {
 }
 
 /** A tab started reading the hub (the read route); call the returned function when it stops. */
-export function readerOpened(userId: string, id: string): () => void {
+export function readerOpened(userId: string, id: string, onWithdraw?: () => void): () => void {
   const h = byId.get(id);
-  if (!h || h.userId !== userId) return () => undefined;
+  if (!h || h.closed || h.userId !== userId) {
+    onWithdraw?.();
+    return () => undefined;
+  }
+  if (onWithdraw) h.readerWithdrawals.add(onWithdraw);
   h.readers++;
   h.lastRead = hubDeps.now();
   // Coming back to a hub that checks Home: check now if it's been a while, else carry on where it was.
@@ -228,6 +240,7 @@ export function readerOpened(userId: string, id: string): () => void {
   return () => {
     if (done) return;
     done = true;
+    if (onWithdraw) h.readerWithdrawals.delete(onWithdraw);
     h.readers = Math.max(0, h.readers - 1);
     h.lastRead = hubDeps.now();
     if (h.readers === 0 && h.poll.timer) { clearTimeout(h.poll.timer); h.poll.timer = null; }
@@ -235,16 +248,47 @@ export function readerOpened(userId: string, id: string): () => void {
 }
 
 /** `body`, calling `done` once however it ends: read to the end, failed partway, or cancelled by the reader. */
-export function releaseOnEnd(body: ReadableStream<Uint8Array>, done: () => void): ReadableStream<Uint8Array> {
+export function releaseOnEnd(
+  body: ReadableStream<Uint8Array>, done: () => void, ownerWithdrawal?: AbortSignal,
+): ReadableStream<Uint8Array> {
   const upstream = body.getReader();
+  let ended = false;
+  let downstream: ReadableStreamDefaultController<Uint8Array> | undefined;
+  const finish = () => {
+    if (ended) return false;
+    ended = true;
+    ownerWithdrawal?.removeEventListener('abort', withdraw);
+    done();
+    return true;
+  };
+  const withdraw = () => {
+    if (!finish()) return;
+    // Do not wait for the backing Durable Stream to acknowledge close.
+    void upstream.cancel().catch(() => undefined);
+    try { downstream?.close(); } catch { /* already delivered or cancelled */ }
+  };
   return new ReadableStream<Uint8Array>({
+    start(c) {
+      downstream = c;
+      ownerWithdrawal?.addEventListener('abort', withdraw, { once: true });
+      if (ownerWithdrawal?.aborted) withdraw();
+    },
     async pull(c) {
+      if (ended) return;
       try {
         const r = await upstream.read();
-        if (r.done) { done(); c.close(); } else c.enqueue(r.value);
-      } catch (e) { done(); c.error(e); }
+        if (ended) return; // withdrawal may race with the pending read
+        if (r.done) { finish(); c.close(); } else c.enqueue(r.value);
+      } catch (e) {
+        if (ended) return;
+        finish();
+        c.error(e);
+      }
     },
-    cancel(reason) { done(); return upstream.cancel(reason); },
+    cancel(reason) {
+      if (!finish()) return;
+      return upstream.cancel(reason);
+    },
   });
 }
 
@@ -327,7 +371,7 @@ export function hubFor(cfg: DurableConfig, userId: string): { id: string; stream
     h = {
       id, userId, lastRead: hubDeps.now(), createdAt: hubDeps.now(), stream, ready, upstreams: new Map(), gen: 0, connectedAt: 0,
       attempt: 0, retry: null, closed: false, posts: null, overlapUntil: 0, recent: new Set(),
-      readers: 0, poll: { on: false, timer: null, delay: POLL_MIN_MS, last: 0, seen: null, running: false },
+      readers: 0, readerWithdrawals: new Set(), poll: { on: false, timer: null, delay: POLL_MIN_MS, last: 0, seen: null, running: false },
     };
     const hub = h;
     // A stream that can't be made: the hub is closed and the browser falls back to /api/live.
