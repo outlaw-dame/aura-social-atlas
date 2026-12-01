@@ -114,7 +114,8 @@ export function ensureLiveOwnerGrantSignal(): void {
   starting = true;
   const mine = ++serial;
   void ownerSignalDeps.client().then(provider => {
-    if (serial !== mine || !ownerSignalDeps.enabled()) return;
+    if (serial !== mine) return;
+    if (!ownerSignalDeps.enabled()) { starting = false; return; }
     client = provider;
     const next = provider.channel('atlas-server-owner-grant-changes', {
       config: { private: true },
