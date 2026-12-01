@@ -94,13 +94,17 @@ export function openUpstream(
   // required per personal event; do not allow a hostile upstream to accumulate
   // unbounded promises while that request is slow.
   let queue = Promise.resolve();
-  let queued = 0;
+  let queued = 0, queuedBytes = 0;
   const MAX_PENDING_LIVE_EVENTS = 64;
-  const emit = (e: LiveEvent | null) => {
+  const MAX_PENDING_LIVE_BYTES = 2 * 1024 * 1024;
+  const emit = (e: LiveEvent | null, bytes = 0) => {
     if (!e || closed) return queue;
-    if (queued >= MAX_PENDING_LIVE_EVENTS) { finish(); return queue; }
-    queued++;
-    queue = queue.then(() => send(e)).catch(() => {}).finally(() => { queued--; });
+    if (queued >= MAX_PENDING_LIVE_EVENTS ||
+        queuedBytes + bytes > MAX_PENDING_LIVE_BYTES) { finish(); return queue; }
+    queued++; queuedBytes += bytes;
+    queue = queue.then(() => send(e)).catch(() => {}).finally(() => {
+      queued--; queuedBytes -= bytes;
+    });
     return queue;
   };
   const send = async (e: LiveEvent) => {
@@ -120,7 +124,10 @@ export function openUpstream(
     }
     out(e as Outgoing);
   };
-  const onFrame = (ev: { data?: unknown }) => { if (typeof ev.data === 'string' && ev.data.length < 1_000_000) void emit(fromMastoFrame(ev.data)); };
+  const onFrame = (ev: { data?: unknown }) => {
+    if (typeof ev.data === 'string' && ev.data.length < 1_000_000)
+      void emit(fromMastoFrame(ev.data), ev.data.length);
+  };
 
   const start = async () => {
     const { tokenFor, liveStatus } = await liveDeps.server();
