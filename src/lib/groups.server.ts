@@ -11,6 +11,7 @@ import { groupFromBonfire, groupsFromBonfire, membershipFrom, problemFromStatus,
 import { hasScope } from './fedizen-feed';
 import { beginOwnerReadBatch, type OwnerConnection, type OwnerReadBatch } from './fedizen-owner-batch-witness.server';
 import { ownerWriteGuard } from './owner-write-guard.server';
+import { accountKey } from './fedizen-rate-limit';
 
 const GRAPHQL = `${FEDIZEN}/api/graphql`;
 const GROUP_FIELDS = 'id name summary type membersCount isDisabled parentCategoryId boundaries{key slug} character{username canonicalUri} profile{name summary icon image}';
@@ -187,6 +188,9 @@ async function allGroups(): Promise<{ groups: Group[]; complete: boolean } | nul
    too, for less time: not keeping it meant every load walked the directory again, and on a busy minute each walk was
    cut short again (fedizen-instance-budget.ts), so it never finished and took the posts' share of the minute. */
 const joinedCache = new Map<string, { at: number; ttl: number; value: { groups: Group[]; complete: boolean } }>();
+// Opaque consent identity only, never a token or positive authorization result.
+// A reconsent / new Fedizen account must not reuse older joined-group cache.
+const joinedGrantIdentity = new Map<string, string>();
 const JOINED_TTL = 5 * 60_000, PARTIAL_TTL = 2 * 60_000, JOINED_MAX = 500;
 /** Walks under way, so two loads at once share one. */
 const walking = new Map<string, Promise<{ groups: Group[]; complete: boolean } | null>>();
@@ -205,13 +209,36 @@ const BATCH = 40;
  * directory or of the membership checks couldn't be read; null when none of it could.
  */
 export async function joinedGroups(userId: string): Promise<{ groups: Group[]; complete: boolean } | null> {
+  // Do NOT serve a previously cached joined list before an owner/grant check.
+  // Fast tab/navigation paths must be fenced just like uncached reads.
+  const connection = await (membershipNet.token ?? (await fz()).tokenFor)(userId).catch(() => null);
+  if (!connection) { forgetJoinedGroups(userId); return null; }
+  const authority = await ownerBatch(userId, connection).catch(() => null);
+  if (!authority) { forgetJoinedGroups(userId); return null; }
+  const grantId = connection.cache_generation ?? await accountKey(connection.access_token).catch(() => '');
+  if (!grantId) { forgetJoinedGroups(userId); return null; }
+  const prior = joinedGrantIdentity.get(userId);
+  if (prior && prior !== grantId) forgetJoinedGroups(userId);
+  if (!joinedGrantIdentity.has(userId) && joinedGrantIdentity.size >= JOINED_MAX)
+    forgetJoinedGroups(joinedGrantIdentity.keys().next().value as string);
+  joinedGrantIdentity.set(userId, grantId);
+  const mayPublish = async () => {
+    const valid = await authority.mayPublish().catch(() => false);
+    if (!valid) forgetJoinedGroups(userId);
+    return valid;
+  };
+
   const hit = joinedCache.get(userId);
-  if (hit && Date.now() - hit.at < hit.ttl) return hit.value;
+  if (hit && Date.now() - hit.at < hit.ttl) return (await mayPublish()) ? hit.value : null;
   const running = walking.get(userId);
-  if (running) return running;
+  if (running) {
+    const result = await running.catch(() => null);
+    return (await mayPublish()) ? result : null;
+  }
   const walk = walkMemberships(userId).finally(() => walking.delete(userId));
   walking.set(userId, walk);
-  return walk;
+  const result = await walk.catch(() => null);
+  return (await mayPublish()) ? result : null;
 }
 
 async function walkMemberships(userId: string): Promise<{ groups: Group[]; complete: boolean } | null> {
@@ -253,7 +280,7 @@ async function walkMemberships(userId: string): Promise<{ groups: Group[]; compl
   return value;
 }
 /** Forget cached memberships (after joining or leaving a group, and in tests). */
-export function forgetJoinedGroups(userId?: string) { if (userId) { joinedCache.delete(userId); walking.delete(userId); known.delete(userId); } else { joinedCache.clear(); walking.clear(); known.clear(); directory = null; } }
+export function forgetJoinedGroups(userId?: string) { if (userId) { joinedCache.delete(userId); walking.delete(userId); known.delete(userId); joinedGrantIdentity.delete(userId); } else { joinedCache.clear(); walking.clear(); known.clear(); joinedGrantIdentity.clear(); directory = null; } }
 
 /** The latest posts across every group Fedizen knows (Bonfire's "All known groups" feed). */
 export async function latestInGroups(): Promise<GroupPost[] | null> {
