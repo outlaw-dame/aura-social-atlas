@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { requestBonfireGraphQL } from './bonfire-graphql.server';
+import type { OwnerWriteGuard } from './owner-write-guard.server';
 import { MY_PROFILE_DOCUMENT, UPDATE_MY_PROFILE_DOCUMENT, UPDATE_MY_PROFILE_IMAGES_DOCUMENT } from './bonfire/graphql/operations';
 import { fromBonfireProfile, profileImageProblem, type FedizenProfile, type ProfileImageKind } from './fedizen-profile';
 
@@ -23,11 +24,11 @@ export async function readMyFedizenProfile(accessToken: string, expectedUserId: 
 }
 
 /** Sends exactly the four fields Bonfire's `profile_input` takes. Never retried (a mutation). */
-export async function updateMyFedizenProfile(accessToken: string, expectedUserId: string, profile: FedizenProfile): Promise<FedizenProfile | null> {
+export async function updateMyFedizenProfile(accessToken: string, expectedUserId: string, profile: FedizenProfile, ownerPermit: OwnerWriteGuard): Promise<FedizenProfile | null> {
   return requestBonfireGraphQL({
     operation: 'mutation',
     document: UPDATE_MY_PROFILE_DOCUMENT,
-    accessToken,
+    accessToken, authorizeMutation: ownerPermit,
     variables: { profile: { name: profile.name, summary: profile.bio, website: profile.website, location: profile.location } },
     validate: data => ownProfile(z.object({ updateUser: z.object({ user: userWithProfile }).nullable() }).parse(data).updateUser?.user ?? null, expectedUserId),
   });
@@ -39,13 +40,13 @@ const imageUrl = z.string().max(2048).refine(u => /^https:\/\//i.test(u)).nullis
  * Replaces the verified account's profile picture or banner with one image (multipart `updateUser(images:)`; never
  * retried). Answers the new image's address, or null when Bonfire answered for someone else or without it.
  */
-export async function updateMyFedizenProfileImage(accessToken: string, expectedUserId: string, kind: ProfileImageKind, file: Blob, name: string): Promise<string | null> {
+export async function updateMyFedizenProfileImage(accessToken: string, expectedUserId: string, kind: ProfileImageKind, file: Blob, name: string, ownerPermit: OwnerWriteGuard): Promise<string | null> {
   if (profileImageProblem(file)) throw new Error('Unsupported profile image.');
   const field = kind === 'avatar' ? 'icon' : 'image';
   return requestBonfireGraphQL({
     operation: 'mutation',
     document: UPDATE_MY_PROFILE_IMAGES_DOCUMENT,
-    accessToken,
+    accessToken, authorizeMutation: ownerPermit,
     variables: { images: { [field]: field } },
     files: { [field]: { blob: file, name: name.replace(/[^\w.-]+/g, '_').slice(0, 100) || field } },
     validate: data => {

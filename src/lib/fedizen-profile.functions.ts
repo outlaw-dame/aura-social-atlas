@@ -53,7 +53,7 @@ export const saveMyFedizenProfile = createServerFn({ method: 'POST' }).middlewar
       // Confirm canonical consent immediately before the non-repeatable write.
       if (!(await c.ownerBatch.mayWrite()))
         return { ok: false, error: 'authorization-required' };
-      const saved = await updateMyFedizenProfile(c.accessToken, c.identity.user!.id, data.profile);
+      const saved = await updateMyFedizenProfile(c.accessToken, c.identity.user!.id, data.profile, c.ownerBatch.mayWrite);
       // The GraphQL mutation invalidates read epochs itself; the grant epoch
       // is stable through legitimate writes, but rotates on disconnect.
       if (!(await c.ownerBatch.mayWrite()))
@@ -89,7 +89,7 @@ export const saveMyFedizenProfileImage = createServerFn({ method: 'POST' }).midd
       if (!hasScope(c.scope, 'write')) return { ok: false, error: 'needs-permission' };
       if (!(await c.ownerBatch.mayWrite()))
         return { ok: false, error: 'authorization-required' };
-      const url = await updateMyFedizenProfileImage(c.accessToken, c.identity.user!.id, data.kind, data.file, data.name);
+      const url = await updateMyFedizenProfileImage(c.accessToken, c.identity.user!.id, data.kind, data.file, data.name, c.ownerBatch.mayWrite);
       if (!(await c.ownerBatch.mayWrite()))
         return { ok: false, error: 'authorization-required' };
       return { ok: true, url };
@@ -121,7 +121,7 @@ export const blockFedizenServer = createServerFn({ method: 'POST' }).middleware(
       if (!server) return { ok: false, error: 'not-found' };
       if (!(await c.ownerBatch.mayWrite()))
         return { ok: false, error: 'authorization-required' };
-      const outcome = await blockServer(c.accessToken, server);
+      const outcome = await blockServer(c.accessToken, server, c.ownerBatch.mayWrite);
       (await import('./moderation-cache.server')).forgetModeration(context.userId);
       if (!(await c.ownerBatch.mayWrite()))
         return { ok: false, error: 'authorization-required' };
