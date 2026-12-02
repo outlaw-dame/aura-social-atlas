@@ -15,10 +15,12 @@ export function readMyCircles(accessToken: string): Promise<FedizenCircleInfo[]>
 }
 
 /** Creates a circle, or renames it and sets its description (always both: see UPDATE_CIRCLE_DOCUMENT). Never retried. */
-export function saveCircle(accessToken: string, input: { id?: string; title: string; summary: string }): Promise<FedizenCircleInfo> {
+export function saveCircle(accessToken: string, input: { id?: string; title: string; summary: string },
+  authorizeMutation?: import('./owner-write-guard.server').OwnerWriteGuard,
+): Promise<FedizenCircleInfo> {
   const circle = { name: input.title, summary: input.summary };
   return requestBonfireGraphQL({
-    operation: 'mutation', accessToken,
+    operation: 'mutation', accessToken, authorizeMutation,
     document: input.id ? UPDATE_CIRCLE_DOCUMENT : CREATE_CIRCLE_DOCUMENT,
     variables: input.id ? { id: input.id, circle } : { circle },
     validate: d => {
