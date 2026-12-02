@@ -25,7 +25,7 @@ export const getMyFedizenProfile = createServerFn({ method: 'GET' }).middleware(
       ]);
       const c = await verifiedNativeBonfireConnection(data.expectedAtlasUserId, context.userId);
       if (c.status !== 'available') return { profile: null, canWrite: false, error: problemOf(c.status) };
-      const profile = await readMyFedizenProfile(c.accessToken, c.identity.user!.id);
+      const profile = await c.read(() => readMyFedizenProfile(c.accessToken, c.identity.user!.id));
       if (!(await c.ownerBatch.mayPublish()))
         return { profile: null, canWrite: false, error: 'authorization-required' };
       return profile ? { profile, canWrite: hasScope(c.scope, 'write') } : { profile: null, canWrite: false, error: 'unavailable' };

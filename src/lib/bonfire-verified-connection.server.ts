@@ -43,7 +43,13 @@ export async function verifiedNativeBonfireConnection(
   const ownerBatch = await beginOwnerBatch(authenticatedAtlasUserId, connection);
   if (!ownerBatch) return { status: 'authorization-required' as const };
 
-  const identity = await dependencies.readMe(connection.access_token);
+  const { withOwnerReadDispatch } = await import('./owner-read-dispatch.server');
+  // Use the same captured grant for the Me request and subsequent read batches.
+  // The closure creates a fresh bounded scope for each invocation, not an
+  // authorization decision reusable by another request.
+  const read = <T>(perform: () => Promise<T>) =>
+    withOwnerReadDispatch(authenticatedAtlasUserId, connection, ownerBatch, perform);
+  const identity = await read(() => dependencies.readMe(connection.access_token));
   if (!identity?.user) return { status: 'authorization-required' as const };
   if (!matchesLinkedFedizenHandle(connection.account_handle, identity.user.character?.username)) {
     return { status: 'identity-unverified' as const };
@@ -55,6 +61,7 @@ export async function verifiedNativeBonfireConnection(
   return {
     status: 'available' as const,
     ownerBatch,
+    read,
     accessToken: connection.access_token,
     accountHandle: connection.account_handle,
     /** The grant's scopes, to tell whether it may write. */
