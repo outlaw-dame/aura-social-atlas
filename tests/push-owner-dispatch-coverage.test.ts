@@ -17,20 +17,20 @@ describe('P0 push subscription owner-grant mutation fences', () => {
   test('authenticated notification handlers capture canonical owner grant from session', () => {
     expect(functions).toContain('beginOwnerReadBatch(userId, connection)');
     expect((functions.match(/pushOwnerPermit\(context\.userId, t\)/g) ?? []).length).toBeGreaterThanOrEqual(2);
-    expect(functions).toContain('removeDevice(context.userId, t?.access_token ?? null, data.endpoint, mayWrite)');
+    expect(functions).toContain('removeDevice(context.userId, data.endpoint)');
     expect(functions).toContain('assertFedizenSessionIntent(data.expectedAtlasUserId, context.userId)');
   });
-  test('all three remote subscription methods delegate permit to REST transport', () => {
+  test('remote subscription writes delegate the exact relay permit; withdrawal is SQL-only', () => {
     const register = extract(relay, 'addDevice', 'removeDevice');
     const remove = extract(relay, 'removeDevice', 'setChoice');
     const choice = extract(relay, 'setChoice', 'pushState');
-    expect(register).toContain('}, mayWrite).catch(');
-    expect(remove).toContain("'DELETE', '/api/v1/push/subscription', undefined, ownerPermit)");
+    expect(register).toContain('}, mayWrite)');
+    expect(register).toContain('dispatchPermit(row, ownerPermit, enrollment)');
     expect(choice).toContain("'PUT', '/api/v1/push/subscription', { data: { alerts, policy } }, mayWrite)");
-    expect(register).toContain('ownerPermit: OwnerWriteGuard');
-    expect(remove).toContain('ownerPermit: OwnerWriteGuard');
-    expect(choice).toContain('ownerPermit: OwnerWriteGuard');
-    // Local revocation precedes the potentially long / failed remote DELETE.
-    expect(remove.indexOf("db.from('atlas_push_relays').delete()")).toBeLessThan(remove.indexOf("relayDeps.send(token, 'DELETE'"));
+    expect(choice).toContain('dispatchPermit(row, ownerPermit)');
+    expect(remove).toContain("db.rpc('atlas_push_remove'");
+    expect(remove).not.toContain('relayDeps.send');
+    expect(relay).toContain("db.rpc('atlas_push_current_relay'");
+    expect(relay).toContain("db.rpc('atlas_push_finish'");
   });
 });

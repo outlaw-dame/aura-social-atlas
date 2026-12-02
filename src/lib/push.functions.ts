@@ -64,20 +64,16 @@ export const enablePush = createServerFn({ method: 'POST' }).middleware([require
     const mayWrite = await pushOwnerPermit(context.userId, t);
     if (!(await mayWrite())) return { ok: false, error: 'unavailable' };
     const { addDevice } = await import('./push/relay.server');
-    return addDevice(context.userId, t.access_token, origin, data.device, data.alerts && data.policy ? { alerts: data.alerts, policy: data.policy } : undefined, mayWrite);
+    return addDevice(context.userId, t.access_token, origin, data.device, data.alerts && data.policy ? { alerts: data.alerts, policy: data.policy } : undefined, mayWrite, t.cache_generation);
   });
 
 export const disablePush = createServerFn({ method: 'POST' }).middleware([requireSupabaseAuth])
   .inputValidator(d => me.extend({ endpoint: z.string().url().max(1024).nullable() }).parse(d))
   .handler(async ({ data, context }) => {
     assertFedizenSessionIntent(data.expectedAtlasUserId, context.userId);
-    const { tokenFor } = await import('./fedizen.server');
     const { removeDevice } = await import('./push/relay.server');
-    // A stale/absent connection must never prevent this owner from locally
-    // unsubscribing their browser. Remote OAuth revocation is best effort.
-    const t = await tokenFor(context.userId).catch(() => null);
-    const mayWrite = t ? await pushOwnerPermit(context.userId, t) : async () => false;
-    return removeDevice(context.userId, t?.access_token ?? null, data.endpoint, mayWrite);
+    // Local withdrawal does not depend on a live provider grant or remote I/O.
+    return removeDevice(context.userId, data.endpoint);
   });
 
 export const setPushChoice = createServerFn({ method: 'POST' }).middleware([requireSupabaseAuth])
@@ -90,5 +86,5 @@ export const setPushChoice = createServerFn({ method: 'POST' }).middleware([requ
     if (!hasScope(t.scope, 'write')) return { ok: false };
     const mayWrite = await pushOwnerPermit(context.userId, t);
     const { setChoice } = await import('./push/relay.server');
-    return { ok: await setChoice(context.userId, t.access_token, data.alerts, data.policy, mayWrite) };
+    return { ok: await setChoice(context.userId, t.access_token, data.alerts, data.policy, mayWrite, t.cache_generation) };
   });
