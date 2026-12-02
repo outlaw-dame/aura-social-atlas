@@ -46,6 +46,8 @@ export const getOriginReplies = createServerFn({ method: 'GET' }).middleware([re
     const { tokenFor, fedizenGet } = await import('./fedizen.server');
     const t = await tokenFor(context.userId);
     if (!t) return { replies: [] };
+    const { ownerPersonalRead } = await import('./owner-personal-read.server');
+    const authorized = await ownerPersonalRead(context.userId, t, async () => {
     const replies = await readOrigin(data.host, data.id);
     if (!replies.length) return { replies: [] };
 
@@ -106,4 +108,6 @@ export const getOriginReplies = createServerFn({ method: 'GET' }).middleware([re
     // blocks/mutes or disconnects Fedizen. Do not return a pre-change result.
     if (!mc.isCurrentModeration(uid, rest)) return { replies: [] };
     return { replies: withFedizenIds(visibleOriginReplies(replies, moderation, checks), ids) };
+    });
+    return authorized.ok ? authorized.value : { replies: [] };
   });

@@ -52,6 +52,8 @@ export const getFediFollow = createServerFn({ method: 'GET' }).middleware([requi
     const { tokenFor, fedizenGet } = await import('./fedizen.server');
     const t = await tokenFor(context.userId);
     if (!t) return { canWrite: false, error: 'not-connected' };
+    const { ownerPersonalRead } = await import('./owner-personal-read.server');
+    const authorized = await ownerPersonalRead<{ state?: FollowState; canWrite: boolean; error?: Problem }>(context.userId, t, async () => {
     const canWrite = hasScope(t.scope, 'write');
     const who = await findOnFedizen(t.access_token, data.acct, data.actor);
     if ('error' in who) return { canWrite, error: who.error };
@@ -59,6 +61,8 @@ export const getFediFollow = createServerFn({ method: 'GET' }).middleware([requi
     const rel = r.status === 200 ? (r.data as { id: string; following?: boolean | null; requested?: boolean | null }[]).find(x => x.id === who.id) : undefined;
     if (r.status !== 200) return { canWrite, error: problem(r.status) };
     return { canWrite, state: rel?.following ? 'following' : rel?.requested ? 'requested' : 'none' };
+    });
+    return authorized.ok ? authorized.value : { canWrite: false, error: 'unavailable' };
   });
 
 /** Follow or unfollow them from your Fedizen account. */
@@ -70,9 +74,18 @@ export const setFediFollow = createServerFn({ method: 'POST' }).middleware([requ
     const t = await tokenFor(context.userId);
     if (!t) return { ok: false, error: 'not-connected' };
     if (!hasScope(t.scope, 'write')) return { ok: false, error: 'needs-permission' };
+    const { beginOwnerReadBatch } = await import('./fedizen-owner-batch-witness.server');
+    const authority = await beginOwnerReadBatch(context.userId, t);
+    if (!authority) return { ok: false, error: 'unavailable' };
     const who = await findOnFedizen(t.access_token, data.acct, data.actor);
     if ('error' in who) return { ok: false, error: who.error };
+    // A remote disconnect can finish while WebFinger/account lookup waits.
+    // A second canonical check fences the write BEFORE non-repeatable egress.
+    if (!(await authority.mayWrite())) return { ok: false, error: 'unavailable' };
     const r = await fedizenSend(t.access_token, 'POST', `/api/v1/accounts/${who.id}/${data.on ? 'follow' : 'unfollow'}`);
+    // Provider may already have committed; do not acknowledge a success
+    // to a newer/withdrawn owner grant or retry a possibly committed Follow.
+    if (!(await authority.mayWrite())) return { ok: false, error: 'unavailable' };
     if (r.status < 200 || r.status >= 300) return { ok: false, error: problem(r.status) };
     // Who they follow changed: Voices to know and the relay count read it again.
     (await import('./fedibuzz-follows.server')).forgetRelayFollows(context.userId);
@@ -92,10 +105,14 @@ export const getFediCircles = createServerFn({ method: 'GET' }).middleware([requ
     const { fromLists } = await import('./fedizen-feed');
     const t = await tokenFor(context.userId);
     if (!t) return { ids: [], error: 'not-connected' };
+    const { ownerPersonalRead } = await import('./owner-personal-read.server');
+    const authorized = await ownerPersonalRead(context.userId, t, async () => {
     const who = await findOnFedizen(t.access_token, data.acct, data.actor);
     if ('error' in who) return { ids: [], error: who.error };
     const r = await fedizenGet(t.access_token, `/api/v1/accounts/${who.id}/lists`);
     return r.status === 200 ? { accountId: who.id, ids: fromLists(r.data as never).map(l => l.id) } : { accountId: who.id, ids: [], error: problem(r.status) };
+    });
+    return authorized.ok ? authorized.value : { ids: [], error: 'unavailable' };
   });
 
 /**
@@ -151,6 +168,8 @@ export const getProfilePosts = createServerFn({ method: 'GET' }).middleware([req
     const [{ tokenFor, fedizenGet, PAGE_CURSOR }, { fromStatuses }, { withArticleAuthors }] = await Promise.all([import('./fedizen.server'), import('./fedizen-feed'), import('./feed-enrich.server')]);
     const t = await tokenFor(context.userId);
     if (!t) return { posts: [], error: 'not-connected' };
+    const { ownerPersonalRead } = await import('./owner-personal-read.server');
+    const authorized = await ownerPersonalRead<{ posts: FedizenPost[]; accountId?: string; next?: string; error?: Problem }>(context.userId, t, async () => {
     let id = data.accountId;
     if (!id) {
       const who = await findOnFedizen(t.access_token, data.acct, data.actor).catch(() => ({ error: 'unavailable' as const }));
@@ -160,10 +179,12 @@ export const getProfilePosts = createServerFn({ method: 'GET' }).middleware([req
     // The cursor is Fedizen's own (from its Link header), sent back exactly as the home timeline's is.
     const cursor = data.max ? encodeURIComponent(data.max) : undefined;
     if (cursor && !PAGE_CURSOR.test(cursor)) return { posts: [], accountId: id, error: 'unavailable' };
-    const r = await fedizenGet(t.access_token, `/api/v1/accounts/${encodeURIComponent(id)}/statuses?limit=20${cursor ? `&max_id=${cursor}` : ''}`).catch(() => null);
+    const r = await fedizenGet(t.access_token, `/api/v1/accounts/${encodeURIComponent(id)}/statuses?limit=20${cursor ? `&max_id=${cursor}` : ''}`, { freshProvider: true }).catch(() => null);
     if (!r || r.status !== 200) return { posts: [], accountId: id, error: r ? problem(r.status) : 'unavailable' };
     // Link previews' creators within a short budget: a profile shouldn't wait on other servers.
     return { posts: await withArticleAuthors(fromStatuses(r.data as never), 800, t.access_token), accountId: id, ...(r.next ? { next: r.next } : {}) };
+    });
+    return authorized.ok ? authorized.value : { posts: [], error: 'unavailable' };
   });
 
 /**
