@@ -74,9 +74,18 @@ export const setFediFollow = createServerFn({ method: 'POST' }).middleware([requ
     const t = await tokenFor(context.userId);
     if (!t) return { ok: false, error: 'not-connected' };
     if (!hasScope(t.scope, 'write')) return { ok: false, error: 'needs-permission' };
+    const { beginOwnerReadBatch } = await import('./fedizen-owner-batch-witness.server');
+    const authority = await beginOwnerReadBatch(context.userId, t);
+    if (!authority) return { ok: false, error: 'unavailable' };
     const who = await findOnFedizen(t.access_token, data.acct, data.actor);
     if ('error' in who) return { ok: false, error: who.error };
+    // A remote disconnect can finish while WebFinger/account lookup waits.
+    // A second canonical check fences the write BEFORE non-repeatable egress.
+    if (!(await authority.mayWrite())) return { ok: false, error: 'unavailable' };
     const r = await fedizenSend(t.access_token, 'POST', `/api/v1/accounts/${who.id}/${data.on ? 'follow' : 'unfollow'}`);
+    // Provider may already have committed; do not acknowledge a success
+    // to a newer/withdrawn owner grant or retry a possibly committed Follow.
+    if (!(await authority.mayWrite())) return { ok: false, error: 'unavailable' };
     if (r.status < 200 || r.status >= 300) return { ok: false, error: problem(r.status) };
     // Who they follow changed: Voices to know and the relay count read it again.
     (await import('./fedibuzz-follows.server')).forgetRelayFollows(context.userId);
