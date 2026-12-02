@@ -200,7 +200,21 @@ const joinedStates = new Map<string, JoinedState>();
 const JOINED_TTL = 5 * 60_000, PARTIAL_TTL = 2 * 60_000, JOINED_MAX = 500;
 const BATCH = 40;
 
-/** The groups this person has joined, with bounded background relationship batches. */
+/**
+ * Whether this Fedizen's following list holds the groups people joined. Bonfire's Mastodon `accounts/:id/following`
+ * lists every followed object (Follows.list_followed without a type), and members follow their groups, so it should;
+ * Atlas doesn't take that on trust. `true` once a person's list held a group of the directory; `false` for good once
+ * a walk found a joined group missing from a person's complete list. While it is `true`, a complete list is the answer
+ * (groups not in it aren't joined) and no relationships are read; otherwise the list only adds what it holds.
+ */
+let listHoldsGroups: boolean | null = null;
+
+/**
+ * The groups this person has joined. Bonfire's groups index has no member filter, so a walk first reads the person's
+ * following list (shared with Voices to know, kept 10 min) and keeps the directory's groups in it; where that list is
+ * known to hold groups (listHoldsGroups) and was read whole, that is the answer. Otherwise it asks relationships about
+ * the rest in bounded background batches.
+ */
 export async function joinedGroups(userId: string): Promise<JoinedValue | null> {
   const observed = joinedStates.get(userId);
   const forgetObserved = () => {
@@ -243,7 +257,7 @@ export async function joinedGroups(userId: string): Promise<JoinedValue | null> 
   return (await mayPublish()) ? result : null;
 }
 
-async function walkMemberships(userId: string, state: JoinedState, connection: OwnerConnection,
+async function walkMemberships(userId: string, state: JoinedState, connection: OwnerConnection & { account_handle?: string | null },
   mayPublish: () => Promise<boolean>,
 ): Promise<JoinedValue | null> {
   const dir = await allGroups();
@@ -252,6 +266,35 @@ async function walkMemberships(userId: string, state: JoinedState, connection: O
   // previous result or publish partial work before its original grant check.
   const mine = new Map(state.known);
   const started = Date.now();
+  const publish = async (value: JoinedValue): Promise<JoinedValue | null> => {
+    if (!(await mayPublish()) || joinedStates.get(userId) !== state) return null;
+    state.known = mine;
+    state.cached = { at: Date.now(), ttl: value.complete ? JOINED_TTL : PARTIAL_TTL, value };
+    return value;
+  };
+  // The following list first: a group in it is joined (a member follows it; membershipFrom). Read with the same
+  // captured bearer and publication witness as the relationship batches.
+  const list = await followingOf(userId, connection, mayPublish);
+  if (joinedStates.get(userId) !== state) return null;
+  const listed = new Set(list?.ids ?? []);
+  const inList = dir.groups.filter(g => listed.has(g.id));
+  for (const g of inList) mine.set(g.id, { member: true, at: started });
+  if (inList.length && listHoldsGroups === null) listHoldsGroups = true;
+  if (list?.complete && listHoldsGroups === true) {
+    // Trusted, but checked: one relationships request (40 groups not in the list, checked longest ago first) per walk.
+    // A joined group among them means this Fedizen's lists don't hold every kind of group (a followed announcement
+    // channel can prove `true` while joined groups aren't listed): lists stop being trusted and the walk goes on.
+    const unlisted = dir.groups.map((g, i) => ({ g, i, at: mine.get(g.id)?.at ?? 0 })).filter(x => !listed.has(x.g.id))
+      .sort((a, b) => a.at - b.at || a.i - b.i).slice(0, BATCH).map(x => x.g);
+    const spot = unlisted.length ? await readMemberships(connection, unlisted.map(g => g.id), { background: true }, mayPublish).catch(() => null) : null;
+    if (joinedStates.get(userId) !== state) return null;
+    if (spot?.ok) for (const g of unlisted) mine.set(g.id, { member: spot.memberships[g.id] === 'member', at: started });
+    if (!unlisted.some(g => spot?.ok && spot.memberships[g.id] === 'member')) {
+      for (const g of dir.groups) if (!listed.has(g.id) && !(spot?.ok && unlisted.includes(g))) mine.set(g.id, { member: false, at: started });
+      return publish({ groups: inList, complete: dir.complete });
+    }
+    listHoldsGroups = false;
+  }
   const order = dir.groups.map((g, i) => ({ g, i, at: mine.get(g.id)?.at ?? 0 }))
     .sort((a, b) => a.at - b.at || a.i - b.i).map(x => x.g);
   const batches: Group[][] = [];
@@ -269,20 +312,33 @@ async function walkMemberships(userId: string, state: JoinedState, connection: O
       for (const g of batches[i + k]!) mine.set(g.id, { member: m.memberships[g.id] === 'member', at: started });
     });
   }
+  // A joined group missing from a complete following list: this Fedizen's list doesn't hold groups.
+  if (list?.complete && dir.groups.some(g => mine.get(g.id)?.member && mine.get(g.id)!.at === started && !listed.has(g.id))) listHoldsGroups = false;
   const inDir = new Set(dir.groups.map(g => g.id));
   for (const id of mine.keys()) if (!inDir.has(id)) mine.delete(id);
   const anyKnown = dir.groups.some(g => mine.has(g.id));
   if (batches.length && !anyKnown) return null;
-  const value = { groups: dir.groups.filter(g => mine.get(g.id)?.member), complete: dir.complete && !failed };
-  if (!(await mayPublish()) || joinedStates.get(userId) !== state) return null;
-  state.known = mine;
-  state.cached = { at: Date.now(), ttl: value.complete ? JOINED_TTL : PARTIAL_TTL, value };
-  return value;
+  return publish({ groups: dir.groups.filter(g => mine.get(g.id)?.member), complete: dir.complete && !failed });
+}
+
+/**
+ * The person's following list (ids), or null without a handle, or when the original grant no longer stands after the
+ * read; never throws. Background work, as the relationship checks are (fedizen-instance-budget.ts).
+ */
+async function followingOf(userId: string, connection: OwnerConnection & { account_handle?: string | null },
+  mayPublish: () => Promise<boolean>,
+): Promise<{ ids: string[]; complete: boolean } | null> {
+  try {
+    if (!connection.account_handle) return null;
+    const read = membershipNet.following ?? (await import('./fedibuzz-follows.server')).following;
+    const list = await read(userId, connection.access_token, connection.account_handle, { background: true });
+    return (await mayPublish()) ? list : null;
+  } catch { return null; }
 }
 /** Invalidate the whole flight identity, not just the currently cached list. */
 export function forgetJoinedGroups(userId?: string) {
   if (userId) joinedStates.delete(userId);
-  else { joinedStates.clear(); directory = null; }
+  else { joinedStates.clear(); directory = null; listHoldsGroups = null; }
 }
 
 /** The latest posts across every group Fedizen knows (Bonfire's "All known groups" feed). */
@@ -293,7 +349,7 @@ export async function latestInGroups(): Promise<GroupPost[] | null> {
 
 /* ── Membership through the person's Fedizen connection ─────────────────────────────────────────── */
 
-type Conn = (OwnerConnection & { scope?: string | null }) | null;
+type Conn = (OwnerConnection & { scope?: string | null; account_handle?: string | null }) | null;
 // Test seam only. Production uses the canonical PostgreSQL-backed witness;
 // never trust a browser-supplied user or infer consent from a bearer alone.
 export const membershipNet: {
@@ -301,6 +357,7 @@ export const membershipNet: {
   send?: typeof import('./fedizen.server').fedizenSend;
   get?: typeof import('./fedizen.server').fedizenGet;
   begin?: typeof beginOwnerReadBatch;
+  following?: (userId: string, token: string, handle: string, opts: { background?: boolean }) => Promise<{ ids: string[]; complete: boolean }>;
 } = {};
 const ownerBatch = (userId: string, connection: OwnerConnection): Promise<OwnerReadBatch | null> =>
   (membershipNet.begin ?? beginOwnerReadBatch)(userId, connection);
@@ -353,6 +410,8 @@ export async function setMembership(userId: string, id: string, action: GroupAct
   // a potentially committed remote mutation is never blindly repeated.
   if (!(await mayWrite())) return { ok: false, reason: 'failed' };
   forgetJoinedGroups(userId);
+  // The following list holds the group now (or no longer).
+  void import('./fedibuzz-follows.server').then(m => m.forgetRelayFollows(userId)).catch(() => {});
   if (r.status < 200 || r.status >= 300) return { ok: false, reason: problemFromStatus(r.status) };
   return { ok: true, membership: membershipFrom(r.data) };
 }
