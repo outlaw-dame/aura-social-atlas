@@ -22,8 +22,8 @@ describe('P0 owner-grant write-path drift protection',()=>{
     const fn=api.slice(start,end);
     expect(fn).toContain('beginOwnerReadBatch(userId, t)');
     expect(fn).toContain('ownerWriteGuard(batch)');
-    expect(fn).toContain('if (!(await mayWrite())) return denyWrite()');
-    expect(fn).toContain('fedizenSend(t.access_token, method, path, body)');
+    expect(fn).toContain('fedizenSend(t.access_token, method, path, body, mayWrite)');
+    expect(fn).toContain('ownerWriteGuard(batch)');
     expect(fn).toContain('(await mayWrite()) ? r : denyWrite()');
     expect(fn).not.toContain('setTimeout(');
     expect(fn).not.toContain('retryFedizenSend(');
@@ -34,7 +34,7 @@ describe('P0 owner-grant write-path drift protection',()=>{
       const s=route(name);
       const mutation=s.indexOf("operation: 'mutation'");
       expect(mutation).toBeGreaterThan(0);
-      expect(s.indexOf('c.mayWrite()')).toBeLessThan(mutation);
+      expect(s).toContain('authorizeMutation: c.mayWrite');
       expect(s.lastIndexOf('c.mayWrite()')).toBeGreaterThan(mutation);
       expect((s.match(/c\.mayWrite\(\)/g)??[]).length).toBeGreaterThanOrEqual(2);
       expect(s).not.toContain('retryBonfireMutation(');
@@ -42,6 +42,7 @@ describe('P0 owner-grant write-path drift protection',()=>{
     const circle=route('createCirclePostOnFedizen');
     expect((circle.match(/c\.mayWrite\(\)/g)??[]).length).toBeGreaterThanOrEqual(4);
     expect(circle.indexOf('if (!(await c.mayWrite()))',circle.indexOf('const grants ='))).toBeGreaterThan(-1);
+    expect(circle).toContain('authorizeMutation: c.mayWrite');
   });
 
   test('GraphQL circle edits and both media uploads guard before side effects and after results',()=>{
@@ -69,6 +70,7 @@ describe('P0 owner-grant write-path drift protection',()=>{
     expect(relay).toContain('followSpellings(userId: string, token: string, tag: string, mayWrite: OwnerWriteGuard)');
     expect(relay).toContain('followRelay(token, relay, true, mayWrite)');
     expect(relay).toContain('followRelay(token, relay, false, mayWrite)');
+    expect(relay).toContain('undefined, mayWrite).catch(() => null)');
     expect(relay).toContain('if (!(await mayWrite())) return');
   });
 
