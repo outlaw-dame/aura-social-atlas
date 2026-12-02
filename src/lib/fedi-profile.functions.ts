@@ -53,7 +53,7 @@ export const getFediFollow = createServerFn({ method: 'GET' }).middleware([requi
     const t = await tokenFor(context.userId);
     if (!t) return { canWrite: false, error: 'not-connected' };
     const { ownerPersonalRead } = await import('./owner-personal-read.server');
-    const authorized = await ownerPersonalRead(context.userId, t, async () => {
+    const authorized = await ownerPersonalRead<{ state?: FollowState; canWrite: boolean; error?: Problem }>(context.userId, t, async () => {
     const canWrite = hasScope(t.scope, 'write');
     const who = await findOnFedizen(t.access_token, data.acct, data.actor);
     if ('error' in who) return { canWrite, error: who.error };
@@ -160,7 +160,7 @@ export const getProfilePosts = createServerFn({ method: 'GET' }).middleware([req
     const t = await tokenFor(context.userId);
     if (!t) return { posts: [], error: 'not-connected' };
     const { ownerPersonalRead } = await import('./owner-personal-read.server');
-    const authorized = await ownerPersonalRead(context.userId, t, async () => {
+    const authorized = await ownerPersonalRead<{ posts: FedizenPost[]; accountId?: string; next?: string; error?: Problem }>(context.userId, t, async () => {
     let id = data.accountId;
     if (!id) {
       const who = await findOnFedizen(t.access_token, data.acct, data.actor).catch(() => ({ error: 'unavailable' as const }));
