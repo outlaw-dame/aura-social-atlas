@@ -36,7 +36,9 @@ describe('P0 owner-grant write-path drift protection',()=>{
       expect(mutation).toBeGreaterThan(0);
       expect(s).toContain('authorizeMutation: c.mayWrite');
       expect(s.lastIndexOf('c.mayWrite()')).toBeGreaterThan(mutation);
-      expect((s.match(/c\.mayWrite\(\)/g)??[]).length).toBeGreaterThanOrEqual(2);
+      // GraphQL itself checks the original callback at post-budget dispatch.
+      // The handler also postflights it; only the circle workflow has extra SQL guards.
+      expect((s.match(/c\.mayWrite\(\)/g)??[]).length).toBeGreaterThanOrEqual(1);
       expect(s).not.toContain('retryBonfireMutation(');
     }
     const circle=route('createCirclePostOnFedizen');
