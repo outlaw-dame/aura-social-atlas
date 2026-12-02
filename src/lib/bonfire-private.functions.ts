@@ -192,7 +192,7 @@ const STATUS_IDS = z.array(z.string().regex(/^[A-Za-z0-9_-]{1,64}$/)).min(1).max
 export const getNativeHomeDetails = createServerFn({ method: 'POST' })
   .middleware([requireSupabaseAuth])
   .inputValidator(input => z.object({ expectedAtlasUserId: z.string().uuid(), statusIds: STATUS_IDS }).strict().parse(input))
-  .handler(async ({ data, context }): Promise<{ status: NativeBonfireSnapshot['status']; posts: Record<string, FedizenPost> }> => {
+  .handler(async ({ data, context }): Promise<{ status: NativeBonfireSnapshot['status']; posts: Record<string, FedizenPost>; deniedStatusIds?: string[] }> => {
     assertFedizenSessionIntent(data.expectedAtlasUserId, context.userId);
     if (!nativeBonfireReadEnabled(process.env['ATLAS_BONFIRE_NATIVE_GRAPHQL_READS'])) return { status: 'disabled', posts: {} };
     try {
@@ -202,15 +202,17 @@ export const getNativeHomeDetails = createServerFn({ method: 'POST' })
       ]);
       const connection = await verifiedNativeBonfireConnection(data.expectedAtlasUserId, context.userId);
       if (connection.status !== 'available') return { status: connection.status, posts: {} };
+      const denied = new Set<string>();
       const found = await connection.read(() => native.readStatuses(data.statusIds, async id => {
-        const r = await fedizenGet(connection.accessToken, `/api/v1/statuses/${id}`).catch(() => null);
+        const r = await fedizenGet(connection.accessToken, `/api/v1/statuses/${id}`, { freshProvider: true }).catch(() => null);
+        if (r && (r.status === 401 || r.status === 403 || r.status === 404)) denied.add(id);
         return r?.status === 200 ? fromStatuses(r.data as never)[0] : undefined;
       }, 8000));
       const ids = [...found.keys()];
       const enriched = await connection.read(() => withArticleAuthors(ids.map(id => found.get(id)!), 2000, connection.accessToken));
       if (!(await connection.ownerBatch.mayPublish()))
         return { status: 'authorization-required', posts: {} };
-      return { status: 'available', posts: Object.fromEntries(ids.map((id, i) => [id, enriched[i]])) };
+      return { status: 'available', posts: Object.fromEntries(ids.map((id, i) => [id, enriched[i]])), deniedStatusIds: [...denied] };
     } catch {
       return { status: 'unavailable', posts: {} };
     }
