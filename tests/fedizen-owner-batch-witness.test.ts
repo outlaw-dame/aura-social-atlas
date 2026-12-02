@@ -144,7 +144,10 @@ describe('owner-bound SQL witness for private provider batches', () => {
       expect(section).toContain('beginOwnerReadBatch(context.userId, t)');
       expect(section).toContain('ownerBatch.mayPublish()');
     }
-    expect(server.match(/beginOwnerReadBatch\(context.userId, t\)/g)?.length).toBe(5);
+    // Five private feed readers plus syncTagRelays' newly guarded write admission.
+    expect(server.match(/beginOwnerReadBatch\(context.userId, t\)/g)?.length).toBe(6);
+    const relaySync = server.slice(server.indexOf('export const syncTagRelays ='), server.indexOf('export const getFedizenTagFeed ='));
+    expect(relaySync).toContain('ownerWriteGuard(batch)');
     // The conversation reader has one pre-dispatch witness and two guarded
     // return branches (fresh post-only and fresh full context), not one.
     const thread = server.slice(server.indexOf('export const getFedizenThread ='),
