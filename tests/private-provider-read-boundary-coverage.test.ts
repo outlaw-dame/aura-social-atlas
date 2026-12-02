@@ -22,7 +22,7 @@ const confidential = {
   'src/lib/fedi-profile.functions.ts': [
     'getFediFollow','getFediCircles','getProfilePosts',
   ],
-  'src/lib/spotlight.functions.ts': ['getViewerSpotlight'],
+  'src/lib/spotlight.functions.ts': ['getViewerSpotlight','getHiddenAccounts'],
   'src/lib/origin-replies.functions.ts': ['getOriginReplies'],
   'src/lib/translation.functions.ts': [
     'verifyPublicTranslationPost','getInstanceTranslationSupport','translateWithInstance',

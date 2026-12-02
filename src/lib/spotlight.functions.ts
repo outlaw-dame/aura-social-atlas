@@ -2,7 +2,7 @@ import { createServerFn } from '@tanstack/react-start';
 import { z } from 'zod';
 import { requireSupabaseAuth } from '@/integrations/supabase/auth-middleware';
 import { assertFedizenSessionIntent } from './fedizen-feed';
-import { allowedSpotlightItem, verifiedBonfireArticleSource, type SpotlightModeration } from './spotlight-curation';
+import { allowedSpotlightItem, hiddenAccountsOf, verifiedBonfireArticleSource, type SpotlightModeration } from './spotlight-curation';
 import {
   bonfireAuthor, combineSpotlight, fromFederatedLinkCards, fromFederatedVideos, fromMastodonLinks, type SpotlightItem,
 } from './spotlight';
@@ -59,6 +59,38 @@ export const getSpotlightTrends = createServerFn({ method: 'GET' }).handler(asyn
   }
   return { items: links };
 });
+
+export type HiddenAccounts =
+  | { state: 'ready'; accounts: string[] }
+  | { state: 'not-connected' }
+  | { state: 'unavailable' };
+
+/**
+ * Everyone you block or mute on Fedizen, as normalized accounts (user@host), for lists Atlas shows that Fedizen didn't
+ * filter (Voices to know, articles, relay discovery). The COMPLETE lists, every page, read exactly as Spotlight reads
+ * them and shared with it for 3 minutes (moderation-cache.server.ts): an incomplete read is `unavailable`, never a
+ * shorter list, so callers fail closed. A block or mute made through Atlas forgets the cached copy at once.
+ */
+export const getHiddenAccounts = createServerFn({ method: 'POST' })
+  .middleware([requireSupabaseAuth])
+  .inputValidator(data => z.object({ expectedAtlasUserId: z.string().uuid() }).strict().parse(data))
+  .handler(async ({ data, context }): Promise<HiddenAccounts> => {
+    assertFedizenSessionIntent(data.expectedAtlasUserId, context.userId);
+    const { tokenFor, fedizenGet } = await import('./fedizen.server');
+    const connected = await tokenFor(context.userId);
+    if (!connected) return { state: 'not-connected' };
+    const { ownerPersonalRead } = await import('./owner-personal-read.server');
+    const authorized = await ownerPersonalRead<HiddenAccounts>(context.userId, connected, async () => {
+    const mc = await import('./moderation-cache.server');
+    const scope = await mc.moderationScope(context.userId, connected.access_token);
+    const { readSpotlightModeration } = await import('./spotlight-moderation.server');
+    const policy = await mc.cachedModeration(scope, () => readSpotlightModeration(path => fedizenGet(connected.access_token, path, { requireCompleteModeration: true })));
+    // A block or mute made while this was read: the old lists are not answered with.
+    if (!policy || !mc.isCurrentModeration(scope, policy)) return { state: 'unavailable' };
+    return { state: 'ready', accounts: hiddenAccountsOf(policy) };
+    });
+    return authorized.ok ? authorized.value : { state: 'unavailable' };
+  });
 
 /** Fedizen's federated-public REST timeline currently returns 401 anonymously.
  * This is an OWNER-BOUND *read* using this Atlas user's separate delegated

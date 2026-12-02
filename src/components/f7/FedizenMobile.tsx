@@ -48,13 +48,15 @@ export function MobileRecentArticles({ full = false }: { full?: boolean }) {
     <BlockTitle><span className="atlas-blocktitle-icon"><Icon ios="f7:book" md="material:menu_book" /> {full ? 'Articles' : 'Recent articles'}</span></BlockTitle>
     {a$.isLoading ? <Block strong inset>Loading articles from Fedizen…</Block>
       : a$.failed ? <Block strong inset>Fedizen couldn’t be reached right now. <Link onClick={() => a$.retry()}>Try again</Link></Block>
+      : a$.moderation === 'checking' ? <Block strong inset>Checking who you block and mute…</Block>
+      : a$.moderation === 'unavailable' ? <Block strong inset>Atlas couldn’t read your complete block and mute lists, so articles are paused. <Link onClick={() => a$.retryModeration()}>Try again</Link></Block>
       : !list.length ? <Block strong inset>{a$.hidden ? 'Your filters hide every article Fedizen sent.' : 'No articles on Fedizen yet.'}</Block>
       : list.map(a => <div key={a.id} role="button" tabIndex={0} onClick={() => setOpen(a)} onKeyDown={e => e.key === 'Enter' && setOpen(a)} style={{ cursor: 'pointer' }}><Card outline>
         {a.image && <img src={a.image} alt="" loading="lazy" style={{ width: '100%', aspectRatio: '16/9', objectFit: 'cover', display: 'block' }} />}
         <CardContent><div style={{ fontFamily: 'Instrument Serif, serif', fontSize: 22, lineHeight: 1.2 }}>{a.title}</div>{a.summary && <p style={{ opacity: .7, fontSize: 14, marginBottom: 0 }}>{a.summary.slice(0, 140)}</p>}</CardContent>
         <CardFooter><span style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12 }}>{a.avatar && <img src={a.avatar} alt="" width={20} height={20} referrerPolicy="no-referrer" loading="lazy" onError={e => { e.currentTarget.style.display = 'none'; }} className="atlas-avatar" style={{ objectFit: 'cover' }} />}{a.author} · {when(a.date)}</span></CardFooter>
       </Card></div>)}
-    {full && !a$.isLoading && !a$.failed && list.length > 0 && <Block style={{ textAlign: 'center' }}>
+    {full && !a$.isLoading && !a$.failed && a$.moderation === 'ready' && (list.length > 0 || a$.hidden > 0) && <Block style={{ textAlign: 'center' }}>
       {a$.more ? <Button round outline disabled={a$.loadingMore} onClick={() => a$.more?.()}>{a$.loadingMore ? 'Loading…' : 'More articles'}</Button>
         : a$.moreFailed ? <span>Fedizen couldn’t send more articles right now. <Link onClick={() => a$.retry()}>Try again</Link></span>
         : a$.end ? <span style={{ opacity: .6 }}>That’s every article Fedizen knows of.</span> : null}

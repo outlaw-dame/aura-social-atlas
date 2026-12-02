@@ -1,37 +1,95 @@
 import { describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
-import { hiddenAccounts, keepItem } from '../src/components/social/useVisibleItems';
+import { hiddenFrom, keepItem } from '../src/components/social/useVisibleItems';
+import { hiddenAccountsOf } from '../src/lib/spotlight-curation';
+import { readSpotlightModeration } from '../src/lib/spotlight-moderation.server';
 
 const src = (f: string) => readFileSync(f, 'utf8');
+const account = (n: number, host = 'example.social') => ({ id: `a${n}`, acct: `user${n}@${host}` });
 
-describe('lists from outside the timelines read as posts do', () => {
-  test('blocked and muted people are matched however the handle is written', () => {
-    const people = hiddenAccounts(['@ann', 'Bob@Example.social', '@carol@fedizen.net', 'not a handle']);
-    expect([...people].sort()).toEqual(['ann@fedizen.net', 'bob@example.social', 'carol@fedizen.net']);
-    expect(keepItem({ id: 'v1', paragraphs: ['x'], handle: 'ann@fedizen.net' }, new Set(), people)).toBe(false);
+describe('everyone you block or mute: the complete lists', () => {
+  test('more than 80 blocks and mutes: every page is read, all of them hide', async () => {
+    const blocks = Array.from({ length: 205 }, (_, i) => account(i));
+    const mutes = Array.from({ length: 90 }, (_, i) => account(1000 + i, 'fedizen.net'));
+    const pageOf = (all: typeof blocks, path: string) => {
+      const from = Number(/max_id=a?(\d+)/.exec(path)?.[1] ?? -1) + 1;
+      const start = all.findIndex(a => Number(a.id.slice(1)) >= from);
+      const data = all.slice(start < 0 ? all.length : start, (start < 0 ? all.length : start) + 80);
+      const last = data[data.length - 1];
+      return { status: 200, data, ...(last && last !== all[all.length - 1] ? { next: last.id } : {}) };
+    };
+    const policy = await readSpotlightModeration(async path => pageOf(path.includes('/blocks') ? blocks : mutes, path));
+    expect(policy).not.toBeNull();
+    const hidden = hiddenAccountsOf(policy!);
+    expect(hidden).toHaveLength(295);
+    expect(hidden).toContain('user204@example.social'); // on the third page
+    expect(hidden).toContain('user1089@fedizen.net');
+  });
+
+  test('a list that can’t be read to the end is no list: callers fail closed', async () => {
+    const policy = await readSpotlightModeration(async path => (path.includes('max_id') ? { status: 429, data: [] } : { status: 200, data: [account(1)], next: 'a1' }));
+    expect(policy).toBeNull();
+  });
+
+  test('handles compare however they’re written; repeats removed', () => {
+    expect(hiddenAccountsOf({ blockedHandles: ['ann', '@Bob@Example.social', 'not a handle'], mutedHandles: ['ann@fedizen.net'] }))
+      .toEqual(['ann@fedizen.net', 'bob@example.social']);
+  });
+});
+
+describe('what a list shows while the lists are read', () => {
+  test('signed out or without Fedizen: no one to hide; otherwise nothing until known', () => {
+    expect(hiddenFrom(false, undefined, false).status).toBe('ready');
+    expect(hiddenFrom(true, { state: 'not-connected' }, false).status).toBe('ready');
+    expect(hiddenFrom(true, undefined, false).status).toBe('checking');
+    expect(hiddenFrom(true, { state: 'unavailable' }, false).status).toBe('unavailable');
+    expect(hiddenFrom(true, { state: 'ready', accounts: ['a@b.c'] }, true).status).toBe('unavailable');
+    expect([...hiddenFrom(true, { state: 'ready', accounts: ['a@b.c'] }, false).people]).toEqual(['a@b.c']);
+  });
+
+  test('blocked or muted authors and filtered items are left out', () => {
+    const people = new Set(['ann@fedizen.net', 'bob@example.social']);
+    expect(keepItem({ id: 'v1', paragraphs: ['x'], handle: '@ann' }, new Set(), people)).toBe(false);
     expect(keepItem({ id: 'v2', paragraphs: ['x'], handle: '@BOB@example.social' }, new Set(), people)).toBe(false);
     expect(keepItem({ id: 'v3', paragraphs: ['x'], handle: '@dan@example.social' }, new Set(), people)).toBe(true);
     expect(keepItem({ id: 'v4', paragraphs: ['x'] }, new Set(), people)).toBe(true);
+    expect(keepItem({ id: 'v5', paragraphs: ['x'], handle: '@dan@example.social' }, new Set(['v5']), people)).toBe(false);
+  });
+});
+
+describe('wiring', () => {
+  test('the server reads the lists as Spotlight does, shared with it, and never answers with superseded ones', () => {
+    const f = src('src/lib/spotlight.functions.ts');
+    const at = f.indexOf('export const getHiddenAccounts');
+    const route = f.slice(at, f.indexOf('\n  });', at));
+    expect(route).toContain('mc.cachedModeration(scope, () => readSpotlightModeration(');
+    expect(route).toContain('requireCompleteModeration: true');
+    expect(route).toContain("if (!policy || !mc.isCurrentModeration(scope, policy)) return { state: 'unavailable' };");
+    expect(src('device-lab/src/server/handlers.ts')).toContain('getHiddenAccounts:');
   });
 
-  test('anything a hiding or warning filter (or a blocked server) matched is left out', () => {
-    expect(keepItem({ id: 'voice:1', paragraphs: ['x'], handle: '@dan@example.social' }, new Set(['voice:1']), new Set())).toBe(false);
+  test('every block or mute through Atlas drops the lists read before it; so does disconnecting Fedizen', () => {
+    const cache = src('src/components/social/originRepliesCache.ts');
+    expect(cache).toContain('await revokeHiddenAccounts(qc, userId);');
+    for (const f of ['useFedizenLibrary.ts', 'useOwnPosts.ts', 'useBlockedServers.ts', 'useServerBlock.ts'])
+      expect(src(`src/components/social/${f}`)).toContain('revokeOriginReplies(qc,');
+    expect(src('src/components/social/useFedizen.ts')).toContain("['fedizen-hidden-accounts', id]");
   });
 
-  test('Voices to know, Articles (desktop and phone) and relay discovery go through it', () => {
+  test('Voices to know, Articles (desktop and phone) and relay discovery go through it and wait for the lists', () => {
     const voices = src('src/components/social/VoicesToKnow.tsx');
-    expect(voices).toContain('const all = useVisibleItems(eligible, voiceSubject);');
-    expect(voices).toContain('paragraphs: [v.name, v.topic, v.bio]');
+    expect(voices).toContain('const moderation = useVisibleItems(eligible, voiceSubject);');
+    expect(voices).toContain("moderation.status !== 'ready' || eligibleInCategory");
+    expect(src('src/components/f7/Discover.tsx')).toContain("v.moderationStatus === 'unavailable'");
     const articles = src('src/components/social/RecentArticles.tsx');
-    expect(articles).toContain('const all = useVisibleItems(loaded, articleSubject);');
+    expect(articles).toContain('const visible = useVisibleItems(loaded, articleSubject);');
     expect(articles).toContain('paragraphs: [a.title, a.summary, ...a.paragraphs]');
-    expect(src('src/components/f7/FedizenMobile.tsx')).toContain("useArticles } from '@/components/social/RecentArticles'");
+    expect(src('src/components/f7/FedizenMobile.tsx')).toContain("a$.moderation === 'unavailable'");
     const relay = src('src/components/social/GatewayDiscovery.tsx');
-    expect(relay).toContain('const shown = useVisibleItems(items, relaySubject);');
+    expect(relay).toContain('const visible = useVisibleItems(items, relaySubject);');
     expect(relay).toContain('{shown.map(item => {');
     const hook = src('src/components/social/useVisibleItems.ts');
-    expect(hook).toContain('useFilteredOut(subjects, place)');
-    expect(hook).toContain('useFedizenBlocks()');
-    expect(hook).toContain('useMutes()');
+    expect(hook).toContain("if (hidden.status !== 'ready') return [] as T[];");
+    expect(hook).not.toContain('useFedizenBlocks');
   });
 });

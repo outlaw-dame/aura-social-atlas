@@ -27,7 +27,8 @@ export function GatewayDiscovery() {
   const [revision, setRevision] = useState(0);
   const generation = useRef(0);
   // Your filters, blocked servers, and the people you block or mute on Fedizen apply to relay posts too.
-  const shown = useVisibleItems(items, relaySubject);
+  const visible = useVisibleItems(items, relaySubject);
+  const shown = visible.shown;
 
   useEffect(() => {
     if (!configured) return;
@@ -84,7 +85,9 @@ export function GatewayDiscovery() {
     {loading && items.length === 0 && <p role="status" className="mt-4 text-sm text-muted-foreground">Loading public posts…</p>}
     {!loading && !error && items.length === 0 && <p role="status" className="mt-5 text-sm text-muted-foreground">No public posts found yet. Sources must be subscribed and deliver posts before anything appears here.</p>}
     {items.length > 0 && <div className="mt-5 space-y-3">
-      {items.length > shown.length && <p className="text-xs text-muted-foreground">{items.length - shown.length} hidden by your filters.</p>}
+      {visible.status === 'checking' && <p role="status" className="text-xs text-muted-foreground">Checking who you block and mute…</p>}
+      {visible.status === 'unavailable' && <p className="text-xs text-muted-foreground">Atlas couldn’t read your complete block and mute lists, so these posts are paused. <Button size="sm" variant="link" className="px-1" onClick={visible.retry}>Retry</Button></p>}
+      {visible.hidden > 0 && <p className="text-xs text-muted-foreground">{visible.hidden} hidden by your filters and blocks.</p>}
       {shown.map(item => {
         const link = safeExternalUrl(item.url);
         return <article key={item.id} className="rounded-xl border border-border bg-background/60 p-4">

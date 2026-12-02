@@ -24,6 +24,12 @@ export function normalizedAccount(raw: string): string | null {
   if (!/^[a-z0-9.-]+$/.test(host) || !host.includes('.') || host.startsWith('.') || host.endsWith('.')) return null;
   return `${parts[0]}@${host}`;
 }
+/** Everyone a moderation snapshot blocks or mutes, normalized (user@host), sorted and without repeats. */
+export function hiddenAccountsOf(m: Pick<SpotlightModeration, 'blockedHandles' | 'mutedHandles'>): string[] {
+  const out = new Set<string>();
+  for (const h of [...m.blockedHandles, ...m.mutedHandles]) { const n = normalizedAccount(h); if (n) out.add(n); }
+  return [...out].sort();
+}
 export function accountHost(raw: string): string | null {
   const account = normalizedAccount(raw);
   return account ? account.slice(account.lastIndexOf('@') + 1) : null;
