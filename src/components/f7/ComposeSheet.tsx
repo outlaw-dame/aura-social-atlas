@@ -99,6 +99,7 @@ export function ComposeSheet({ opened, onClose, replyTo, onClosed }: {
         <Block><p style={{ margin: 0, fontSize: 13, opacity: 0.6 }}>{p.connected ? 'Reconnect Fedizen so Atlas can post for you.' : 'Connect Fedizen to post. Until then this is a private draft.'}</p></Block>
       </> : <>
         {p.replyTo && <ReplyContext post={p.replyTo} phone />}
+        {p.checkingAudience && <p className="px-4 text-xs text-muted-foreground" role="status">Checking who can see this post…</p>}
         {p.cwOn && <List strong inset className="atlas-compose-cw">
           <ListInput type="text" label="Content warning" placeholder="What it’s about" value={p.cw} maxlength={MAX_CW} onInput={(e: { target: HTMLInputElement }) => p.setCw(e.target.value)} clearButton />
         </List>}

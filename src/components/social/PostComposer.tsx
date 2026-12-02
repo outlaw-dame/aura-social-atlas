@@ -43,6 +43,7 @@ export function PostComposer({ publish, onPosted, inputRef }: { publish: ReturnT
   return <div className="flex max-h-[calc(100dvh-12rem)] flex-col">
     <div className="min-h-0 flex-1 space-y-3 overflow-y-auto p-4">
       {p.replyTo && <ReplyContext post={p.replyTo} />}
+      {p.checkingAudience && <p className="px-1 text-xs text-muted-foreground" role="status">Checking who can see this post…</p>}
       {p.cwOn && <label className="block">
         <span className="sr-only">Content warning</span>
         <input value={p.cw} onChange={e => p.setCw(e.target.value)} maxLength={MAX_CW} placeholder="Content warning: what it’s about" autoFocus
