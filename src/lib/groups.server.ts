@@ -9,6 +9,9 @@ import { FEDIZEN } from './fedizen-feed';
 import { fromBonfirePosts, type BonfireActivityNode } from './spotlight';
 import { groupFromBonfire, groupsFromBonfire, membershipFrom, problemFromStatus, type Group, type GroupAction, type GroupPost, type Membership, type MembershipProblem } from './groups';
 import { hasScope } from './fedizen-feed';
+import { beginOwnerReadBatch, type OwnerConnection, type OwnerReadBatch } from './fedizen-owner-batch-witness.server';
+import { ownerWriteGuard } from './owner-write-guard.server';
+import { accountKey } from './fedizen-rate-limit';
 
 const GRAPHQL = `${FEDIZEN}/api/graphql`;
 const GROUP_FIELDS = 'id name summary type membersCount isDisabled parentCategoryId boundaries{key slug} character{username canonicalUri} profile{name summary icon image}';
@@ -185,6 +188,9 @@ async function allGroups(): Promise<{ groups: Group[]; complete: boolean } | nul
    too, for less time: not keeping it meant every load walked the directory again, and on a busy minute each walk was
    cut short again (fedizen-instance-budget.ts), so it never finished and took the posts' share of the minute. */
 const joinedCache = new Map<string, { at: number; ttl: number; value: { groups: Group[]; complete: boolean } }>();
+// Opaque consent identity only, never a token or positive authorization result.
+// A reconsent / new Fedizen account must not reuse older joined-group cache.
+const joinedGrantIdentity = new Map<string, string>();
 const JOINED_TTL = 5 * 60_000, PARTIAL_TTL = 2 * 60_000, JOINED_MAX = 500;
 /** Walks under way, so two loads at once share one. */
 const walking = new Map<string, Promise<{ groups: Group[]; complete: boolean } | null>>();
@@ -203,18 +209,42 @@ const BATCH = 40;
  * directory or of the membership checks couldn't be read; null when none of it could.
  */
 export async function joinedGroups(userId: string): Promise<{ groups: Group[]; complete: boolean } | null> {
+  // Do NOT serve a previously cached joined list before an owner/grant check.
+  // Fast tab/navigation paths must be fenced just like uncached reads.
+  const connection = await (membershipNet.token ?? (await fz()).tokenFor)(userId).catch(() => null);
+  if (!connection) { forgetJoinedGroups(userId); return null; }
+  const authority = await ownerBatch(userId, connection).catch(() => null);
+  if (!authority) { forgetJoinedGroups(userId); return null; }
+  const grantId = connection.cache_generation ?? await accountKey(connection.access_token).catch(() => '');
+  if (!grantId) { forgetJoinedGroups(userId); return null; }
+  const prior = joinedGrantIdentity.get(userId);
+  if (prior && prior !== grantId) forgetJoinedGroups(userId);
+  if (!joinedGrantIdentity.has(userId) && joinedGrantIdentity.size >= JOINED_MAX)
+    forgetJoinedGroups(joinedGrantIdentity.keys().next().value as string);
+  joinedGrantIdentity.set(userId, grantId);
+  const mayPublish = async () => {
+    const valid = joinedGrantIdentity.get(userId) === grantId &&
+      (await authority.mayPublish().catch(() => false));
+    if (!valid) forgetJoinedGroups(userId);
+    return valid;
+  };
+
   const hit = joinedCache.get(userId);
-  if (hit && Date.now() - hit.at < hit.ttl) return hit.value;
+  if (hit && Date.now() - hit.at < hit.ttl) return (await mayPublish()) ? hit.value : null;
   const running = walking.get(userId);
-  if (running) return running;
-  const walk = walkMemberships(userId).finally(() => walking.delete(userId));
+  if (running) {
+    const result = await running.catch(() => null);
+    return (await mayPublish()) ? result : null;
+  }
+  const walk = walkMemberships(userId, grantId).finally(() => walking.delete(userId));
   walking.set(userId, walk);
-  return walk;
+  const result = await walk.catch(() => null);
+  return (await mayPublish()) ? result : null;
 }
 
-async function walkMemberships(userId: string): Promise<{ groups: Group[]; complete: boolean } | null> {
+async function walkMemberships(userId: string, grantId: string): Promise<{ groups: Group[]; complete: boolean } | null> {
   const dir = await allGroups();
-  if (!dir) return null;
+  if (!dir || joinedGrantIdentity.get(userId) !== grantId) return null;
   let mine = known.get(userId);
   if (!mine) {
     if (known.size >= JOINED_MAX) known.delete(known.keys().next().value as string);
@@ -235,6 +265,9 @@ async function walkMemberships(userId: string): Promise<{ groups: Group[]; compl
       for (const g of batches[i + k]!) mine!.set(g.id, { member: m.memberships[g.id] === 'member', at: started });
     });
   }
+  // A reconsent could finish while many background pages were loading.
+  // Old walks must not write their results into a different grant's cache.
+  if (joinedGrantIdentity.get(userId) !== grantId) return null;
   // Groups no longer in the directory are forgotten.
   const inDir = new Set(dir.groups.map(g => g.id));
   for (const id of mine.keys()) if (!inDir.has(id)) mine.delete(id);
@@ -251,7 +284,7 @@ async function walkMemberships(userId: string): Promise<{ groups: Group[]; compl
   return value;
 }
 /** Forget cached memberships (after joining or leaving a group, and in tests). */
-export function forgetJoinedGroups(userId?: string) { if (userId) { joinedCache.delete(userId); walking.delete(userId); known.delete(userId); } else { joinedCache.clear(); walking.clear(); known.clear(); directory = null; } }
+export function forgetJoinedGroups(userId?: string) { if (userId) { joinedCache.delete(userId); walking.delete(userId); known.delete(userId); joinedGrantIdentity.delete(userId); } else { joinedCache.clear(); walking.clear(); known.clear(); joinedGrantIdentity.clear(); directory = null; } }
 
 /** The latest posts across every group Fedizen knows (Bonfire's "All known groups" feed). */
 export async function latestInGroups(): Promise<GroupPost[] | null> {
@@ -261,19 +294,33 @@ export async function latestInGroups(): Promise<GroupPost[] | null> {
 
 /* ── Membership through the person's Fedizen connection ─────────────────────────────────────────── */
 
-type Conn = { access_token: string; scope?: string | null } | null;
-export const membershipNet: { token?: (userId: string) => Promise<Conn>; send?: typeof import('./fedizen.server').fedizenSend; get?: typeof import('./fedizen.server').fedizenGet } = {};
+type Conn = (OwnerConnection & { scope?: string | null }) | null;
+// Test seam only. Production uses the canonical PostgreSQL-backed witness;
+// never trust a browser-supplied user or infer consent from a bearer alone.
+export const membershipNet: {
+  token?: (userId: string) => Promise<Conn>;
+  send?: typeof import('./fedizen.server').fedizenSend;
+  get?: typeof import('./fedizen.server').fedizenGet;
+  begin?: typeof beginOwnerReadBatch;
+} = {};
+const ownerBatch = (userId: string, connection: OwnerConnection): Promise<OwnerReadBatch | null> =>
+  (membershipNet.begin ?? beginOwnerReadBatch)(userId, connection);
 const fz = () => import('./fedizen.server');
 
 /** Your membership of each group, from Fedizen's relationships (members follow their groups). */
 export async function memberships(userId: string, ids: string[], opts: { background?: boolean } = {}): Promise<{ ok: true; memberships: Record<string, Membership> } | { ok: false; reason: MembershipProblem }> {
   const t = await (membershipNet.token ?? (await fz()).tokenFor)(userId);
   if (!t) return { ok: false, reason: 'not-connected' };
+  // A cached bearer is not cross-replica consent. One SQL preflight per
+  // bounded relationship batch, and one postflight before releasing the body.
+  const authority = await ownerBatch(userId, t).catch(() => null);
+  if (!authority) return { ok: false, reason: 'failed' };
   const q = ids.map(id => `id%5B%5D=${encodeURIComponent(id)}`).join('&');
   const r = await (membershipNet.get ?? (await fz()).fedizenGet)(t.access_token, `/api/v1/accounts/relationships?${q}`, opts.background ? { background: true } : {});
   if (r.status !== 200) return { ok: false, reason: problemFromStatus(r.status) };
   const out: Record<string, Membership> = {};
   for (const rel of r.data) if (rel && typeof rel === 'object' && typeof (rel as { id?: unknown }).id === 'string') out[(rel as { id: string }).id] = membershipFrom(rel);
+  if (!(await authority.mayPublish().catch(() => false))) return { ok: false, reason: 'failed' };
   return { ok: true, memberships: out };
 }
 
@@ -282,10 +329,19 @@ export async function setMembership(userId: string, id: string, action: GroupAct
   const t = await (membershipNet.token ?? (await fz()).tokenFor)(userId);
   if (!t) return { ok: false, reason: 'not-connected' };
   if (!hasScope(t.scope, 'write')) return { ok: false, reason: 'needs-permission' };
+  const authority = await ownerBatch(userId, t).catch(() => null);
+  if (!authority) return { ok: false, reason: 'failed' };
+  const mayWrite = ownerWriteGuard(authority);
+  if (!(await mayWrite())) return { ok: false, reason: 'failed' };
   const path = action === 'follow'
     ? `/api/v1/accounts/${encodeURIComponent(id)}/${on ? 'follow' : 'unfollow'}`
     : `/api/v1-bonfire/groups/${encodeURIComponent(id)}/${on ? 'join' : 'leave'}`;
-  const r = await (membershipNet.send ?? (await fz()).fedizenSend)(t.access_token, 'POST', path);
+  // Transport checks ORIGINAL owner/generation after any shared budget wait.
+  // A stale grant must cause zero mutation egress and never be auto-retried.
+  const r = await (membershipNet.send ?? (await fz()).fedizenSend)(t.access_token, 'POST', path, undefined, mayWrite);
+  // Withhold acknowledgement if another replica withdrew consent in-flight;
+  // a potentially committed remote mutation is never blindly repeated.
+  if (!(await mayWrite())) return { ok: false, reason: 'failed' };
   forgetJoinedGroups(userId);
   if (r.status < 200 || r.status >= 300) return { ok: false, reason: problemFromStatus(r.status) };
   return { ok: true, membership: membershipFrom(r.data) };
