@@ -23,6 +23,13 @@ export type NativeBonfireSnapshot = {
   notificationHasNextPage: boolean;
 };
 
+/** Native Home's allowance for reading its posts' details on the first load (hydrateNativeBonfireHome's default). */
+const HYDRATION_MS = 2500;
+/** At most this long for the REST Home read that answers most of the newest page at once. */
+const HOME_PREFETCH_MS = 1500;
+/** What single-post reads always get, however long the REST Home read took. */
+const HYDRATION_MIN_MS = 1000;
+
 /** Native Home posts with REST details and the same enrichment as the REST feeds; server only. */
 async function hydratedHome(
   native: typeof import('./bonfire-private.server'),
@@ -38,18 +45,25 @@ async function hydratedHome(
   // its audience included (Bonfire batch-loads every status's boundaries for a timeline page:
   // SocialMastoAdapter batch_load_supplementary → BatchLoaders visibility_by_object), where reading them one by one
   // spends a request per post of the instance's minute. Posts it doesn't have are read one by one, as before.
+  // It shares the page's 2.5 s hydration allowance: a slow REST Home never holds the first page (the GraphQL cards are
+  // already there); past HOME_PREFETCH_MS it is ignored and posts are read one by one in what's left.
+  const started = Date.now();
   let fromHome = new Map<string, FedizenPost>();
   if (first) {
-    const r = await fedizenGet(accessToken, '/api/v1/timelines/home?limit=40', { freshProvider: true }).catch(() => null);
+    const r = await Promise.race([
+      fedizenGet(accessToken, '/api/v1/timelines/home?limit=40', { freshProvider: true }).catch(() => null),
+      new Promise<null>(done => setTimeout(() => done(null), HOME_PREFETCH_MS)),
+    ]);
     if (r?.status === 200) fromHome = native.restHomeByStatus(fromStatuses(r.data as never));
   }
+  const budgetMs = Math.max(HYDRATION_MIN_MS, HYDRATION_MS - (Date.now() - started));
   const posts = await native.hydrateNativeBonfireHome(page, async statusId => {
     const known = fromHome.get(statusId);
     if (known) return known;
     const r = await fedizenGet(accessToken, `/api/v1/statuses/${statusId}`, { freshProvider: true }).catch(() => null);
     if (r && (r.status === 401 || r.status === 403 || r.status === 404)) return native.NATIVE_STATUS_DENIED;
     return r?.status === 200 ? fromStatuses(r.data as never)[0] : undefined;
-  }, undefined, undefined, async missing => {
+  }, budgetMs, undefined, async missing => {
     const out = new Map<string, FedizenPost | null>();
     for (let i = 0; i < missing.length && i < 3 * STATUS_BATCH_MAX; i += STATUS_BATCH_MAX) {
       const ids = missing.slice(i, i + STATUS_BATCH_MAX);

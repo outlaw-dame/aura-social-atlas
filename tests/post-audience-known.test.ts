@@ -32,6 +32,14 @@ describe('who may see a post: known, as Mastodon apps know it', () => {
     expect(f).toContain("if (first) {");
     expect(f).toContain("'/api/v1/timelines/home?limit=40', { freshProvider: true }");
     expect(f).toContain('hydratedHome(native, home, connection.accessToken, connection.accountHandle, !data.homeAfter)');
+    // Bounded within the page's hydration allowance: never holds the first page past it.
+    expect(f).toContain('const HYDRATION_MS = 2500;');
+    expect(f).toContain('const HOME_PREFETCH_MS = 1500;');
+    expect(f).toContain('const HYDRATION_MIN_MS = 1000;');
+    expect(f).toContain('new Promise<null>(done => setTimeout(() => done(null), HOME_PREFETCH_MS))');
+    expect(f).toContain('}, budgetMs, undefined, async missing => {');
+    // The Device Lab answers the new phone-facing read.
+    expect(src('device-lab/src/server/handlers.ts')).toContain('getFedizenPostAudience:');
     // Continuation pages keep reading post by post.
     expect(f.match(/hydratedHome\(native, home, connection\.accessToken, connection\.accountHandle\)/g)).toHaveLength(1);
   });
