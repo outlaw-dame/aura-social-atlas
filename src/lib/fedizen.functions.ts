@@ -442,9 +442,13 @@ export const getFedizenSaved = createServerFn({ method: 'GET' }).middleware([req
     assertFedizenSessionIntent(data.expectedAtlasUserId, context.userId);
     const c = await connection(context.userId);
     if ('error' in c) return { posts: [], error: c.error };
+    const { ownerPersonalRead } = await import('./owner-personal-read.server');
+    const authorized = await ownerPersonalRead(context.userId, c.grant, async () => {
     const { fedizenGet } = await import('./fedizen.server');
-    const r = await fedizenGet(c.token, '/api/v1/bookmarks?limit=40');
+    const r = await fedizenGet(c.token, '/api/v1/bookmarks?limit=40', { freshProvider: true });
     return r.status === 200 ? { posts: await withArticleAuthors(fromStatuses(r.data as never).map(p => ({ ...p, bookmarked: true })), 2000, c.token) } : { posts: [], error: problem(r.status) };
+    });
+    return authorized.ok ? authorized.value : { posts: [], error: 'unavailable' };
   });
 
 /** Bookmark or unbookmark a Fedizen post. */
@@ -502,6 +506,8 @@ export const getFedizenCircles = createServerFn({ method: 'GET' }).middleware([r
     const { tokenFor, fedizenGet } = await import('./fedizen.server');
     const t = await tokenFor(context.userId);
     if (!t) return { circles: [], canWrite: false, describable: false, error: 'not-connected' };
+    const { ownerPersonalRead } = await import('./owner-personal-read.server');
+    const authorized = await ownerPersonalRead(context.userId, t, async () => {
     const canWrite = hasScope(t.scope, 'write');
     try {
       const { readMyCircles } = await import('./fedizen-circles.server');
@@ -509,6 +515,8 @@ export const getFedizenCircles = createServerFn({ method: 'GET' }).middleware([r
     } catch { /* GraphQL couldn't answer: names from REST */ }
     const r = await fedizenGet(t.access_token, '/api/v1/lists');
     return r.status === 200 ? { circles: fromLists(r.data as never), canWrite, describable: false } : { circles: [], canWrite, describable: false, error: problem(r.status) };
+    });
+    return authorized.ok ? authorized.value : { circles: [], canWrite: false, describable: false, error: 'unavailable' };
   });
 
 /**
@@ -542,12 +550,16 @@ export const getFedizenAudiences = createServerFn({ method: 'GET' }).middleware(
     assertFedizenSessionIntent(data.expectedAtlasUserId, context.userId);
     const c = await connection(context.userId);
     if ('error' in c) return { audiences: [], error: c.error };
+    const { ownerPersonalRead } = await import('./owner-personal-read.server');
+    const authorized = await ownerPersonalRead(context.userId, c.grant, async () => {
     try {
       const { readMyAudiences } = await import('./fedizen-circles.server');
       return { audiences: await readMyAudiences(c.token) };
     } catch {
       return { audiences: [], error: 'unavailable' };
     }
+    });
+    return authorized.ok ? authorized.value : { audiences: [], error: 'unavailable' };
   });
 
 /**
@@ -562,6 +574,8 @@ export const getFedizenCircleMembers = createServerFn({ method: 'GET' }).middlew
     assertFedizenSessionIntent(data.expectedAtlasUserId, context.userId);
     const c = await connection(context.userId);
     if ('error' in c) return { people: [], followsYou: null, error: c.error };
+    const { ownerPersonalRead } = await import('./owner-personal-read.server');
+    const authorized = await ownerPersonalRead(context.userId, c.grant, async () => {
     const { fedizenGet } = await import('./fedizen.server');
     const r = await fedizenGet(c.token, `/api/v1/lists/${data.id}/accounts?limit=80`);
     if (r.status !== 200) return { people: [], followsYou: null, error: problem(r.status) };
@@ -572,6 +586,8 @@ export const getFedizenCircleMembers = createServerFn({ method: 'GET' }).middlew
     const answers = await Promise.all(chunks.map(chunk => fedizenGet(c.token, `/api/v1/accounts/relationships?${chunk.map(id => `id%5B%5D=${id}`).join('&')}`).catch(() => null)));
     const followsYou = answers.every(a => a?.status === 200) ? answers.flatMap((a, i) => followersAmong(a!.data, chunks[i])) : null;
     return { people, followsYou };
+    });
+    return authorized.ok ? authorized.value : { people: [], followsYou: null, error: 'unavailable' };
   });
 
 /** Create, rename or delete a circle. */
@@ -627,9 +643,13 @@ export const getFedizenBlocks = createServerFn({ method: 'GET' }).middleware([re
     const { tokenFor, fedizenGet } = await import('./fedizen.server');
     const t = await tokenFor(context.userId);
     if (!t) return { people: [], canWrite: false, error: 'not-connected' };
-    const r = await fedizenGet(t.access_token, '/api/v1/blocks?limit=80');
+    const { ownerPersonalRead } = await import('./owner-personal-read.server');
+    const authorized = await ownerPersonalRead(context.userId, t, async () => {
+    const r = await fedizenGet(t.access_token, '/api/v1/blocks?limit=80', { freshProvider: true });
     const canWrite = hasScope(t.scope, 'write');
     return r.status === 200 ? { people: fromAccounts(r.data as never), canWrite } : { people: [], canWrite, error: problem(r.status) };
+    });
+    return authorized.ok ? authorized.value : { people: [], canWrite: false, error: 'unavailable' };
   });
 
 /** Block someone by handle (looked up on Fedizen), or unblock them by account id. */
@@ -671,6 +691,8 @@ export const getForYou = createServerFn({ method: 'GET' }).middleware([requireSu
     assertFedizenSessionIntent(data.expectedAtlasUserId, context.userId);
     const c = await connection(context.userId);
     if ('error' in c) return { posts: [], tags: [], groups: [], missing: [], error: c.error };
+    const { ownerPersonalRead } = await import('./owner-personal-read.server');
+    const authorized = await ownerPersonalRead(context.userId, c.grant, async () => {
     if (data.older) return olderForYou(c.token, data.older);
     const [{ fedizenGet }, { joinedGroups, popularInGroups }, { rankForYou, fromGroupPost }] = await Promise.all([import('./fedizen.server'), import('./groups.server'), import('./feed-types')]);
     const missing: ('following' | 'tags' | 'groups')[] = [];
@@ -737,6 +759,8 @@ export const getForYou = createServerFn({ method: 'GET' }).middleware([requireSu
     });
     const next = forYouNext(home.status === 200 ? home.next : undefined, tagFeeds);
     return { posts: withAuthors as ForYouPost[], tags, groups: (joined?.groups ?? []).map(g => g.name), missing, ...(next ? { next } : {}) };
+    });
+    return authorized.ok ? authorized.value : { posts: [], tags: [], groups: [], missing: [], error: 'unavailable' };
   });
 
 /** Where For You's sources continue: Home's cursor and each followed hashtag's (Fedizen's Link headers). */
@@ -1208,6 +1232,8 @@ export const getFedizenPostSource = createServerFn({ method: 'GET' }).middleware
     assertFedizenSessionIntent(data.expectedAtlasUserId, context.userId);
     const c = await connection(context.userId, true);
     if ('error' in c) return { ok: false, error: c.error };
+    const { ownerPersonalRead } = await import('./owner-personal-read.server');
+    const authorized = await ownerPersonalRead(context.userId, c.grant, async () => {
     const { fedizenGet } = await import('./fedizen.server');
     const { htmlToParagraphs } = await import('./spotlight');
     const r = await fedizenGet(c.token, `/api/v1/statuses/${data.statusId}/source`).catch(() => null);
@@ -1216,6 +1242,8 @@ export const getFedizenPostSource = createServerFn({ method: 'GET' }).middleware
     const raw = src.text ?? '';
     const text = /<[a-z][^>]*>/i.test(raw) ? htmlToParagraphs(raw).join('\n\n') : raw;
     return { ok: true, text, cw: (src.spoiler_text ?? '').trim() };
+    });
+    return authorized.ok ? authorized.value : { ok: false, error: 'unavailable' };
   });
 
 /** Edits the text and content warning of one of your own posts (Mastodon PUT /statuses/:id; Bonfire update_status). */
@@ -1329,10 +1357,12 @@ export const getFollowRequests = createServerFn({ method: 'GET' }).middleware([r
     assertFedizenSessionIntent(data.expectedAtlasUserId, context.userId);
     const c = await connection(context.userId);
     if ('error' in c) return { people: [], error: c.error };
+    const { ownerPersonalRead } = await import('./owner-personal-read.server');
+    const authorized = await ownerPersonalRead(context.userId, c.grant, async () => {
     const { fedizenGet } = await import('./fedizen.server');
     const { fullAcct } = await import('./fedizen-feed');
     const { isPublicHttpsUrl } = await import('./article-author');
-    const r = await fedizenGet(c.token, '/api/v1/follow_requests?limit=40').catch(() => null);
+    const r = await fedizenGet(c.token, '/api/v1/follow_requests?limit=40', { freshProvider: true }).catch(() => null);
     // The status and kind of failure go back with the error (no content), so a failing read can be told apart from the page.
     if (!r || r.status !== 200) return { people: [], error: r ? problem(r.status) : 'unavailable', ...(r ? { detail: { status: r.status, failure: r.failure, ...(r.issues ? { issues: r.issues } : {}) } } : {}) };
     // Bonfire answers with every pending request; Atlas shows the first 40 and says how many there are.
@@ -1341,6 +1371,8 @@ export const getFollowRequests = createServerFn({ method: 'GET' }).middleware([r
       const acct = fullAcct(raw[i]?.acct), actor = [raw[i]?.uri, raw[i]?.url].find(u => isPublicHttpsUrl(u ?? undefined)) ?? undefined;
       return { ...p, ...(acct ? { acct } : {}), ...(actor ? { actor } : {}) };
     }) };
+    });
+    return authorized.ok ? authorized.value : { people: [], error: 'unavailable' };
   });
 
 /** Accepts or declines someone's request to follow you. */
@@ -1366,6 +1398,8 @@ export const searchFedizenPosts = createServerFn({ method: 'GET' }).middleware([
     assertFedizenSessionIntent(data.expectedAtlasUserId, context.userId);
     const c = await connection(context.userId);
     if ('error' in c) return { posts: [], error: c.error };
+    const { ownerPersonalRead } = await import('./owner-personal-read.server');
+    const authorized = await ownerPersonalRead(context.userId, c.grant, async () => {
     const { fedizenGet } = await import('./fedizen.server');
     const seen = new Set([data.q.toLowerCase()]);
     const related = data.related.filter(t => { const k = t.toLowerCase(); if (seen.has(k)) return false; seen.add(k); return true; });
@@ -1385,6 +1419,8 @@ export const searchFedizenPosts = createServerFn({ method: 'GET' }).middleware([
     });
     const ranked = [...score.values()].sort((a, b) => Number(b.exact) - Number(a.exact) || b.hits - a.hits || b.at - a.at).slice(0, 30).map(x => x.status);
     return { posts: await withArticleAuthors(fromStatuses(ranked as never), 1500, c.token), ...(related.length ? { related } : {}) };
+    });
+    return authorized.ok ? authorized.value : { posts: [], error: 'unavailable' };
   });
 
 /* ── Mute, report, who reacted, liked posts, hashtag suggestions ──────────────────────────────────── */
@@ -1426,16 +1462,20 @@ export const getMutedAccounts = createServerFn({ method: 'GET' }).middleware([re
     assertFedizenSessionIntent(data.expectedAtlasUserId, context.userId);
     const c = await connection(context.userId);
     if ('error' in c) return { people: [], error: c.error };
+    const { ownerPersonalRead } = await import('./owner-personal-read.server');
+    const authorized = await ownerPersonalRead(context.userId, c.grant, async () => {
     const { fedizenGet } = await import('./fedizen.server');
     // Bonfire lists everyone it silences as muted, and a block silences too (BoundariesApiGraphQL.list_muted_users), so
     // people you block are left out here: they're in Blocked people. Instances are never in either list.
     const [r, blocked] = await Promise.all([
-      fedizenGet(c.token, '/api/v1/mutes?limit=80').catch(() => null),
-      fedizenGet(c.token, '/api/v1/blocks?limit=80').catch(() => null),
+      fedizenGet(c.token, '/api/v1/mutes?limit=80', { freshProvider: true }).catch(() => null),
+      fedizenGet(c.token, '/api/v1/blocks?limit=80', { freshProvider: true }).catch(() => null),
     ]);
     if (r?.status !== 200) return { people: [], error: r ? problem(r.status) : 'unavailable' };
     const skip = new Set(blocked?.status === 200 ? fromAccounts(blocked.data as never).map(p => p.id) : []);
     return { people: fromAccounts(r.data as never).filter(p => !skip.has(p.id)) };
+    });
+    return authorized.ok ? authorized.value : { people: [], error: 'unavailable' };
   });
 
 /** Reports an account, and optionally some of its posts, to Fedizen's moderators (Mastodon's report categories). */
@@ -1466,6 +1506,8 @@ export const getWhoReacted = createServerFn({ method: 'GET' }).middleware([requi
     assertFedizenSessionIntent(data.expectedAtlasUserId, context.userId);
     const c = await connection(context.userId);
     if ('error' in c) return { people: [], error: c.error };
+    const { ownerPersonalRead } = await import('./owner-personal-read.server');
+    const authorized = await ownerPersonalRead(context.userId, c.grant, async () => {
     const { fedizenGet } = await import('./fedizen.server');
     const { fullAcct } = await import('./fedizen-feed');
     const { isPublicHttpsUrl } = await import('./article-author');
@@ -1476,6 +1518,8 @@ export const getWhoReacted = createServerFn({ method: 'GET' }).middleware([requi
       const acct = fullAcct(raw[i]?.acct), actor = [raw[i]?.uri, raw[i]?.url].find(u => isPublicHttpsUrl(u ?? undefined)) ?? undefined;
       return { ...p, ...(acct ? { acct } : {}), ...(actor ? { actor } : {}) };
     }) };
+    });
+    return authorized.ok ? authorized.value : { people: [], error: 'unavailable' };
   });
 
 /** Posts you liked, newest first (Mastodon /favourites). */
@@ -1485,9 +1529,13 @@ export const getLikedPosts = createServerFn({ method: 'GET' }).middleware([requi
     assertFedizenSessionIntent(data.expectedAtlasUserId, context.userId);
     const c = await connection(context.userId);
     if ('error' in c) return { posts: [], error: c.error };
+    const { ownerPersonalRead } = await import('./owner-personal-read.server');
+    const authorized = await ownerPersonalRead(context.userId, c.grant, async () => {
     const { fedizenGet } = await import('./fedizen.server');
-    const r = await fedizenGet(c.token, '/api/v1/favourites?limit=40').catch(() => null);
+    const r = await fedizenGet(c.token, '/api/v1/favourites?limit=40', { freshProvider: true }).catch(() => null);
     return r?.status === 200 ? { posts: await withArticleAuthors(fromStatuses(r.data as never).map(p => ({ ...p, liked: true })), 2000, c.token) } : { posts: [], error: r ? problem(r.status) : 'unavailable' };
+    });
+    return authorized.ok ? authorized.value : { posts: [], error: 'unavailable' };
   });
 
 /** Hashtags starting with what's typed after "#" (Mastodon v2 search, hashtags), for the composer. */
@@ -1499,6 +1547,8 @@ export const getRecentHashtags = createServerFn({ method: 'GET' }).middleware([r
     const { tokenFor, fedizenGet } = await import('./fedizen.server');
     const t = await tokenFor(context.userId);
     if (!t?.account_handle) return { tags: [] };
+    const { ownerPersonalRead } = await import('./owner-personal-read.server');
+    const authorized = await ownerPersonalRead(context.userId, t, async () => {
     const id = await accountIdFor(t.access_token, { acct: t.account_handle });
     if (typeof id !== 'string') return { tags: [] };
     const r = await fedizenGet(t.access_token, `/api/v1/accounts/${id}/statuses?limit=40&exclude_reblogs=true`).catch(() => null);
@@ -1509,6 +1559,8 @@ export const getRecentHashtags = createServerFn({ method: 'GET' }).middleware([r
       if (!seen.has(k) && /^[\p{L}\p{N}_]{1,100}$/u.test(tag.name)) seen.set(k, tag.name);
     }
     return { tags: [...seen.values()].slice(0, 20) };
+    });
+    return authorized.ok ? authorized.value : { tags: [] };
   });
 
 export const suggestHashtags = createServerFn({ method: 'GET' }).middleware([requireSupabaseAuth])
