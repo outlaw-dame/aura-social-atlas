@@ -55,7 +55,10 @@ const SWEEP_MS = 60_000;
 export const POLL_MIN_MS = 30_000, POLL_MAX_MS = 120_000;
 const SEEN_KEEP = 100;
 /** Watching open conversations: soonest after a change, slowest while nothing changes; a tab's lease; how many. */
-export const WATCH_MIN_MS = 20_000, WATCH_MAX_MS = 120_000, WATCH_LEASE_MS = 90_000, WATCH_MAX = 8;
+// Each check is one of Fedizen's 60 requests a minute, shared by every reader (fedizen-instance-budget.ts): at most 4
+// conversations per person, no more often than the hub's own Home check (POLL_MIN_MS), so a person with every slot in
+// use and every conversation busy costs 8 a minute, against 2.7 a minute per conversation per tab before.
+export const WATCH_MIN_MS = 30_000, WATCH_MAX_MS = 120_000, WATCH_LEASE_MS = 90_000, WATCH_MAX = 4;
 const BACKOFF_MS = [2_000, 5_000, 15_000, 30_000, 60_000];
 
 type Hub = {
@@ -351,6 +354,9 @@ async function checkConversation(h: Hub, statusId: string) {
   w.last = hubDeps.now();
   let changed = false;
   try {
+    // Before reading as the owner: their grant must still stand (as after the read, and for every other event).
+    if (h.authority && !(await liveMayPublish(h.authority))) { close(h); return; }
+    if (h.closed || h.watched.get(statusId) !== w) return;
     const sig = await hubDeps.context(h.userId, statusId).catch(() => null);
     if (h.closed || h.watched.get(statusId) !== w) return;
     // As every other event this hub appends: only while the owner's grant still stands (#371).

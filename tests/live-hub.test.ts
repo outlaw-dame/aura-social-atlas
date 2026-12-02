@@ -511,6 +511,17 @@ describe('open conversations are watched by the hub, once for all tabs', () => {
     done();
   });
 
+  test("a withdrawn grant stops the next check before it reads anything", async () => {
+    let allowed = true;
+    const { id } = hubFor(cfg, 'u1', { generation: 'g1', fingerprint: 'f1', mayPublish: async () => allowed });
+    const done = readerOpened('u1', id);
+    allowed = false;
+    watchConversation('u1', id, 's1', true, TAB, 'a');
+    await wait(40);
+    expect(reads).toEqual([]);
+    done();
+  });
+
   test("a change found after the owner's grant went is never published: the hub closes instead", async () => {
     let allowed = true;
     const { id } = hubFor(cfg, 'u1', { generation: 'g1', fingerprint: 'f1', mayPublish: async () => allowed });
