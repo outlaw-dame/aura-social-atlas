@@ -14,7 +14,12 @@ export function useMyActivity(enabled: boolean, filter: ActivityFilter | 'media'
   const id = user?.id;
   const q = useInfiniteQuery({
     queryKey: ['fedizen-my-activity', id],
-    queryFn: ({ pageParam }) => read({ data: { expectedAtlasUserId: id!, ...(pageParam ?? {}) } }),
+    queryFn: async ({ pageParam }) => {
+      const r = await read({ data: { expectedAtlasUserId: id!, ...(pageParam ?? {}) } });
+      // An older page that fails is thrown, not kept as a page: the cursor stays, so "Try again" asks for it again.
+      if (pageParam && r.error) throw new Error(r.error);
+      return r;
+    },
     initialPageParam: undefined as { accountId: string; max: string } | undefined,
     getNextPageParam: last => (last.accountId && last.next && !last.error ? { accountId: last.accountId, max: last.next } : undefined),
     enabled: enabled && !!id, staleTime: 60_000, retry: false,
@@ -28,8 +33,8 @@ export function useMyActivity(enabled: boolean, filter: ActivityFilter | 'media'
   const { hasNextPage, isFetchingNextPage, fetchNextPage } = q;
   const loadMore = useCallback(() => { if (hasNextPage && !isFetchingNextPage) void fetchNextPage(); }, [hasNextPage, isFetchingNextPage, fetchNextPage]);
   return {
-    posts, loading: q.isLoading, error: pages[0]?.error ?? (q.isError ? 'unavailable' as const : undefined),
-    hasMore: !!hasNextPage, loadingMore: isFetchingNextPage, moreFailed: pages.length > 1 && !!pages[pages.length - 1]?.error,
+    posts, loading: q.isLoading, error: pages[0]?.error ?? (q.isError && !pages.length ? 'unavailable' as const : undefined),
+    hasMore: !!hasNextPage, loadingMore: isFetchingNextPage, moreFailed: q.isFetchNextPageError,
     loadMore, retry: () => void q.refetch(),
   };
 }

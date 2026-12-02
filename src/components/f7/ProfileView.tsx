@@ -211,7 +211,8 @@ function MyActivityList({ filter, empty }: { filter: ActivityFilter | 'media'; e
   if (a.error && !a.posts.length) return <Block><p>{FEED_PROBLEM[a.error as keyof typeof FEED_PROBLEM] ?? FEED_PROBLEM.unavailable}</p><Button small onClick={a.retry}>Try again</Button></Block>;
   return <>
     {a.posts.length ? a.posts.map(p => <div key={p.id} data-post-id={p.id}><MobilePostCard post={p} actions={actions} /></div>) : !a.hasMore && empty}
-    {a.hasMore && <Block><Button small round tonal onClick={a.loadMore} disabled={a.loadingMore}>{a.loadingMore ? 'Loading…' : a.moreFailed ? 'Try again' : 'Show older posts'}</Button></Block>}
+    {a.hasMore && <Block>{a.moreFailed && <p>Older posts couldn’t be loaded.</p>}<Button small round tonal onClick={a.loadMore} disabled={a.loadingMore}>{a.loadingMore ? 'Loading…' : a.moreFailed ? 'Try again' : 'Show older posts'}</Button></Block>}
+    {actions.sheet}
   </>;
 }
 
