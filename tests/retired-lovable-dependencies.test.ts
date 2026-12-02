@@ -10,6 +10,12 @@ describe('the retired Lovable SDKs cannot re-enter the Atlas runtime', () => {
     // transitive package once the retired Vite wrapper is pruned.
     expect(manifest.devDependencies.ws).toBe('8.22.0');
     expect(existsSync('src/integrations/lovable/index.ts')).toBe(false);
+    expect(existsSync('src/integrations/supabase/previewAuthStorage.ts')).toBe(false);
+    expect(existsSync('src/lib/ai-gateway.server.ts')).toBe(false);
+    const browserAuth = readFileSync('src/integrations/supabase/client.ts','utf8');
+    expect(browserAuth).not.toContain('brokeredPreviewStorage');
+    expect(browserAuth).toContain('persistSession: true');
+    expect(browserAuth).toContain('autoRefreshToken: true');
     expect(readFileSync('vite.config.ts','utf8'))
       .toContain("export { default } from './vite.opensource.config';");
   });
