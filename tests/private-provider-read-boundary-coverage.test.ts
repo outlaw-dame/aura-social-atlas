@@ -26,11 +26,12 @@ const confidential = {
   'src/lib/translation.functions.ts': [
     'verifyPublicTranslationPost','getInstanceTranslationSupport','translateWithInstance',
   ],
+  'src/lib/intelligence.functions.ts': ['followingAmong'],
 };
 const noBrowserIntent = new Set([
   'getFedizenViewer','getFedizenStatus','getInstanceTranslationSupport',
 ]);
-const translationRoutes = new Set(['verifyPublicTranslationPost','translateWithInstance']);
+const sessionBoundRoutes = new Set(['verifyPublicTranslationPost','translateWithInstance','followingAmong']);
 
 function routeOf(source: string, name: string): string {
   const begin = source.indexOf('export const ' + name + ' =');
@@ -50,7 +51,7 @@ describe('owner-private endpoint drift prevention', () => {
         expect(section).toContain('requireSupabaseAuth');
         if (!noBrowserIntent.has(name)) {
           expect(section).toContain(
-            translationRoutes.has(name)
+            sessionBoundRoutes.has(name)
               ? 'sameSession(data.expectedAtlasUserId, context.userId)'
               : 'assertFedizenSessionIntent(data.expectedAtlasUserId, context.userId)'
           );
@@ -61,6 +62,18 @@ describe('owner-private endpoint drift prevention', () => {
       });
     }
   }
+  test('profile Follow/Unfollow fences the original owner grant before and after non-repeatable egress', () => {
+    const source=readFileSync('src/lib/fedi-profile.functions.ts','utf8');
+    const section=routeOf(source,'setFediFollow');
+    expect(section).toContain('beginOwnerReadBatch(context.userId, t)');
+    expect(section.match(/authority.mayWrite\(\)/g)).toHaveLength(2);
+    const dispatch=section.indexOf("const r = await fedizenSend(t.access_token");
+    expect(section.indexOf('beginOwnerReadBatch')).toBeLessThan(dispatch);
+    expect(section.indexOf('authority.mayWrite()')).toBeLessThan(dispatch);
+    expect(section.lastIndexOf('authority.mayWrite()')).toBeGreaterThan(dispatch);
+    expect(section).not.toContain('retryFedizenSend');
+  });
+
   test('mutating Fedizen handlers share the canonical grant preflight; no retry on failed admission', () => {
     const src=readFileSync('src/lib/fedizen.functions.ts','utf8');
     const beginning=src.slice(
