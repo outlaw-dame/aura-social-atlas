@@ -26,9 +26,20 @@ const devices = (s,u,g,h,r) => s.unsafe('SELECT * FROM public.atlas_push_current
 const generation = async(s,u) => (await s.unsafe('SELECT cache_generation FROM public.fedizen_connections WHERE user_id=$1::uuid',[u]))[0].cache_generation;
 
 try {
-  for (const file of ['20261117020000_push_relay.sql','20261202033000_atlas_push_relay_consent.sql']) {
-    await a.unsafe(readFileSync(new URL('../supabase/migrations/'+file,import.meta.url),'utf8'));
+  const ddl = file => readFileSync(new URL('../supabase/migrations/'+file,import.meta.url),'utf8');
+  await a.unsafe(ddl('20261117020000_push_relay.sql'));
+  const legacy = randomUUID();
+  await a.unsafe('INSERT INTO auth.users(id) VALUES ($1::uuid)',[legacy]);
+  await a.unsafe("INSERT INTO public.atlas_push_relays(user_id,relay_id,sealed_private,iv,public_key,auth_secret) VALUES ($1::uuid,$2,'sealed','iv','pub','auth')",[legacy,'l'.repeat(32)]);
+  const migration = ddl('20261202033000_atlas_push_relay_consent.sql');
+  try {
+    await assert.rejects(a.unsafe(migration), /ATLAS_PUSH_LEGACY_STATE_REQUIRES_REVIEW/);
+  } finally {
+    await a.unsafe('ROLLBACK');
   }
+  assert.equal((await b.unsafe('SELECT relay_id FROM public.atlas_push_relays WHERE user_id=$1::uuid',[legacy])).length,1);
+  await a.unsafe('DELETE FROM auth.users WHERE id=$1::uuid',[legacy]);
+  await a.unsafe(migration);
   for (const signature of [
     'atlas_push_reserve(uuid,uuid,text,jsonb,jsonb,uuid)',
     'atlas_push_finish(uuid,uuid,text,text,text,jsonb,text,jsonb,uuid)',
