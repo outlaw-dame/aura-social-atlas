@@ -45,7 +45,11 @@ export function FedizenFeed() {
   const nativeNew = useNativeNewPosts(nativeSource, nativeShown, f.refreshNative, list);
   // Home as shown is kept on this device, so a refresh opens on it (lib/home-snapshot).
   const shownHome = f.data && selectBonfireHome(f.data, f.native);
-  useKeepHome(f.userId, f.data, shownHome?.source ?? 'rest', restSource ? tl.posts : shownHome?.posts ?? [], !!shownHome,
+  const nativeKeepable = useMemo(() => {
+    const skip = new Set(f.restoredUnchecked);
+    return (shownHome?.posts ?? []).filter(p => !skip.has(p.id));
+  }, [shownHome?.posts, f.restoredUnchecked]);
+  useKeepHome(f.userId, f.data, shownHome?.source ?? 'rest', restSource ? tl.keepable : nativeKeepable, !!shownHome,
     shownHome?.source === 'native' ? (shownHome.profile as Record<string, unknown> | null) : undefined);
   // One pill for either source: what's new above the feed, and how to show it.
   const fresh = restSource ? { count: tl.newCount, gap: tl.gap, faces: tl.faces, reveal: tl.reveal } : nativeSource

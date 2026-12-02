@@ -3,7 +3,7 @@ import { useServerFn } from '@tanstack/react-start';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { clearKeptFeeds } from '@/lib/kept-feeds';
 import { clearHomeCache } from '@/lib/home-timeline';
-import { clearHomeSnapshot, readHomeSnapshot, verifyView, type HomeSnapshot } from '@/lib/home-snapshot';
+import { clearHomeSnapshot, readHomeSnapshot, VERIFY_PAGES, verifyView, type HomeSnapshot } from '@/lib/home-snapshot';
 import { useAtlasAuth } from './AuthState';
 import { disconnectFedizen, getFedizenHome, getFedizenMessages, startFedizenConnect, type FedizenHome } from '@/lib/fedizen.functions';
 import { getNativeBonfireSnapshot, getNativeBonfireHomeContinuation, getNativeHomeDetails, type NativeBonfireSnapshot } from '@/lib/bonfire-private.functions';
@@ -140,8 +140,13 @@ export function useFedizen() {
     nativeReadEnabled: restored.source === 'native', restored: true,
   } : undefined;
   const keptNative = restored?.source === 'native' ? restored : null;
+  // Kept native posts older than what Fedizen has answered for: the next pages are read to check them (VERIFY_PAGES at
+  // most); after that many answered pages, any still not sent are taken as gone.
+  const [nativeChecks, setNativeChecks] = useState(0);
+  useEffect(() => { setNativeChecks(0); }, [id, restored]);
+  const nativeSettled = nativeChecks >= VERIFY_PAGES && !nativeQuery.isFetching && !nativeQuery.isFetchNextPageError;
   const nativeView = keptNative && freshNative?.status === 'available'
-    ? verifyView(keptNative.posts, freshNative.posts, { complete: !freshNative.homeHasNextPage })
+    ? verifyView(keptNative.posts, freshNative.posts, { complete: !freshNative.homeHasNextPage || nativeSettled })
     : null;
   // Native: a kept copy is shown as native Home until Fedizen's native pages arrive, then checked against them.
   const native: NativeBonfireSnapshot | undefined = keptNative && !freshNative ? {
@@ -149,15 +154,12 @@ export function useFedizen() {
     restAccountHandle: keptNative.account, posts: keptNative.posts, notices: [],
     homeEndCursor: null, homeHasNextPage: false, notificationEndCursor: null, notificationHasNextPage: false,
   } : freshNative && nativeView ? { ...freshNative, posts: nativeView.posts } : freshNative;
-  // Kept native posts older than what Fedizen has answered for: read the next pages (two at most) to check them.
-  const checkedNative = useRef(0);
-  useEffect(() => { checkedNative.current = 0; }, [id, restored]);
   const nativeUnchecked = nativeView?.unchecked ?? 0;
   useEffect(() => {
-    if (!nativeUnchecked || checkedNative.current >= 2 || !nativeQuery.hasNextPage || nativeQuery.isFetching) return;
-    checkedNative.current += 1;
+    if (!nativeUnchecked || nativeChecks >= VERIFY_PAGES || !nativeQuery.hasNextPage || nativeQuery.isFetching || nativeQuery.isFetchNextPageError) return;
+    setNativeChecks(c => c + 1);
     void nativeQuery.fetchNextPage();
-  }, [nativeUnchecked, nativeQuery.hasNextPage, nativeQuery.isFetching]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [nativeUnchecked, nativeChecks, nativeQuery.hasNextPage, nativeQuery.isFetching, nativeQuery.isFetchNextPageError]); // eslint-disable-line react-hooks/exhaustive-deps
 
   return {
     signedIn: !!id,
@@ -173,6 +175,8 @@ export function useFedizen() {
     /** Native: Fedizen's posts newer than the kept copy, waiting behind "N new posts". */
     restoredHeld: nativeView?.held ?? [],
     restoredGap: !!nativeView?.gap,
+    /** Native kept posts Fedizen hasn't answered for yet: shown, but not kept on the device again. */
+    restoredUnchecked: nativeView?.uncheckedIds ?? (keptNative && !freshNative ? keptNative.posts.map(p => p.id) : []),
     /** Stop showing the kept copy (the person asked for what's new). */
     dropRestored,
     /** Reads native Home again from its first page (after new posts were found). */

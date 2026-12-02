@@ -10,7 +10,7 @@ import { useShownPosts } from './useIntelligence';
 import { newPostFaces } from '@/lib/new-post-faces';
 import { LIVE_NOTICE_EVENT, LIVE_POST_EVENT, livePosts } from './LiveUpdates';
 import { useLoadMoreSentinel, useOlderPages } from './useOlderPages';
-import { verifyView, type HomeSnapshot } from '@/lib/home-snapshot';
+import { VERIFY_PAGES, verifyView, type HomeSnapshot } from '@/lib/home-snapshot';
 
 const NO_POSTS: FedizenPost[] = [];
 
@@ -49,19 +49,28 @@ export function useHomeTimeline(data: FedizenHome | undefined, enabled: boolean,
   const loadOlder = older.loadMore;
   // Home kept on this device (lib/home-snapshot): shown as it was, then checked against each page Fedizen sends.
   const keptPosts = kept?.restored?.posts;
+  // Kept posts below what Fedizen has answered for: older pages are read to check them (VERIFY_PAGES at most); after
+  // that many answered pages, any still not sent are taken as gone, so nothing old lingers.
+  const [olderChecks, setOlderChecks] = useState(0);
+  useEffect(() => { setOlderChecks(0); }, [keptPosts]);
+  const freshReady = !!data && !data.restored;
+  const settled = olderChecks >= VERIFY_PAGES && !older.loading && !older.failed;
   const view = useMemo(() => (keptPosts
-    ? verifyView(keptPosts, data && !data.restored ? fresh : NO_POSTS, { complete: !!data && !data.restored && !older.hasMore })
-    : null), [keptPosts, data, fresh, older.hasMore]);
+    ? verifyView(keptPosts, freshReady ? fresh : NO_POSTS, { complete: freshReady && (!older.hasMore || settled) })
+    : null), [keptPosts, freshReady, fresh, older.hasMore, settled]);
   const posts = view ? view.posts : fresh;
-  // Kept posts below what Fedizen has answered for: read the next older pages (two at most) to check them.
-  const checkedOlder = useRef(0);
-  useEffect(() => { checkedOlder.current = 0; }, [keptPosts]);
-  const unchecked = view && data && !data.restored ? view.unchecked : 0;
+  const unchecked = view && freshReady ? view.unchecked : 0;
   useEffect(() => {
-    if (!unchecked || checkedOlder.current >= 2 || !older.hasMore || older.loading || older.failed) return;
-    checkedOlder.current += 1;
+    if (!unchecked || olderChecks >= VERIFY_PAGES || !older.hasMore || older.loading || older.failed) return;
+    setOlderChecks(c => c + 1);
     void loadOlder();
-  }, [unchecked, older.hasMore, older.loading, older.failed, loadOlder]);
+  }, [unchecked, olderChecks, older.hasMore, older.loading, older.failed, loadOlder]);
+  // What may be kept on the device again: not kept posts Fedizen hasn't answered for yet.
+  const keepable = useMemo(() => {
+    if (!view?.uncheckedIds.length) return posts;
+    const skip = new Set(view.uncheckedIds);
+    return posts.filter(p => !skip.has(p.id));
+  }, [view, posts]);
 
   // New posts waiting behind the pill.
   const [pending, setPending] = useState<{ posts: FedizenPost[]; gap: boolean; next?: string }>({ posts: [], gap: false });
@@ -185,7 +194,7 @@ export function useHomeTimeline(data: FedizenHome | undefined, enabled: boolean,
   const sentinel = useLoadMoreSentinel(enabled && older.hasMore && !older.failed, loadOlder);
 
   return {
-    posts, newCount: shown, gap: pending.gap || !!view?.gap, faces, reveal,
+    posts, keepable, newCount: shown, gap: pending.gap || !!view?.gap, faces, reveal,
     sentinel, hasOlder: older.hasMore, loadingOlder: older.loading, olderFailed: older.failed, loadOlder,
   };
 }

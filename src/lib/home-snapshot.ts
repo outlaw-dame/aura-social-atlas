@@ -79,6 +79,8 @@ export type VerifiedView = {
   held: FedizenPost[];
   /** Kept posts below what Fedizen has answered for so far (still to be checked by an older page). */
   unchecked: number;
+  /** Their ids: shown, but not kept again until Fedizen has answered for them. */
+  uncheckedIds: string[];
   /** None of Fedizen's posts overlap the kept ones: what's in between wasn't read. */
   gap: boolean;
 };
@@ -88,7 +90,8 @@ export type VerifiedView = {
  * `complete`: Fedizen has no older page, so every kept post has been answered for.
  */
 export function verifyView(kept: readonly FedizenPost[], fresh: readonly FedizenPost[], o: { complete: boolean }): VerifiedView {
-  if (!fresh.length) return { posts: [...kept], held: [], unchecked: o.complete ? 0 : kept.length, gap: false };
+  // Fedizen answered for all of Home and sent nothing: none of the kept posts is there any more.
+  if (!fresh.length) return o.complete ? { posts: [], held: [], unchecked: 0, uncheckedIds: [], gap: false } : { posts: [...kept], held: [], unchecked: kept.length, uncheckedIds: kept.map(p => p.id), gap: false };
   const freshAt = new Map(fresh.map((p, i) => [p.id, i]));
   const keptIds = new Set(kept.map(p => p.id));
   // The newest of Fedizen's posts that the kept list also has: everything Fedizen sent above it is newer.
@@ -97,16 +100,16 @@ export function verifyView(kept: readonly FedizenPost[], fresh: readonly Fedizen
     // No overlap: either the kept list is older than one page of Home, or all of it is gone. When Fedizen has sent
     // everything it has (complete), none of it is there any more.
     return o.complete
-      ? { posts: [], held: [...fresh], unchecked: 0, gap: false }
-      : { posts: [...kept], held: [...fresh], unchecked: kept.length, gap: true };
+      ? { posts: [], held: [...fresh], unchecked: 0, uncheckedIds: [], gap: false }
+      : { posts: [...kept], held: [...fresh], unchecked: kept.length, uncheckedIds: kept.map(p => p.id), gap: true };
   }
   const held = fresh.slice(0, firstShared);
   // How far down the kept list Fedizen has answered for: up to its last kept post that Fedizen also sent.
   let covered = -1;
   for (let i = kept.length - 1; i >= 0; i--) if (freshAt.has(kept[i]!.id)) { covered = i; break; }
-  // Fedizen's pages go on past the last kept post it sent: the rest of the kept list falls inside what it answered for
-  // (both lists are in Fedizen's order), so kept posts there that it didn't send are gone too.
-  if (o.complete || (covered >= 0 && freshAt.get(kept[covered]!.id)! < fresh.length - 1)) covered = kept.length - 1;
+  // Only a kept post Fedizen sent again proves how far it answered: a post of its own below that one doesn't (it may
+  // belong between two kept ones). The rest is checked by the next page, or settled when Home has no more pages.
+  if (o.complete) covered = kept.length - 1;
   const out: FedizenPost[] = [];
   for (let i = 0; i < kept.length; i++) {
     const p = kept[i]!;
@@ -125,5 +128,10 @@ export function verifyView(kept: readonly FedizenPost[], fresh: readonly Fedizen
     if (at >= 0) { out.splice(at + 1, 0, p); placed.add(p.id); }
     else if (covered >= kept.length - 1) { out.push(p); placed.add(p.id); }
   }
-  return { posts: out, held, unchecked: Math.max(0, kept.length - 1 - covered), gap: false };
+  const uncheckedIds = kept.slice(covered + 1).map(p => p.id);
+  return { posts: out, held, unchecked: uncheckedIds.length, uncheckedIds, gap: false };
 }
+
+/** Older pages read to check a kept list (60 posts are three of Fedizen's pages; one more for posts in between). After
+ *  that many answered pages, kept posts Fedizen still hasn't sent are taken as gone, so nothing old lingers. */
+export const VERIFY_PAGES = 4;

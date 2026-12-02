@@ -92,7 +92,7 @@ export function MobileFedizenFeed() {
   // Opens where the reader left Home, on this device or another (Fedizen's marker); keeps where they are.
   useReadingPosition(f.userId, 'home', tl.posts, list, live, { has: tl.hasOlder, loading: tl.loadingOlder, load: tl.loadOlder });
   // Home as shown is kept on this device, so a refresh opens on it (lib/home-snapshot).
-  useKeepHome(f.userId, f.data, 'rest', tl.posts, live);
+  useKeepHome(f.userId, f.data, 'rest', tl.keepable, live);
   // No heading: the Following tab already names this feed.
   return <>
     {actions.error && <Block strong inset><p role="alert" style={{ margin: 0 }}>{actions.error}</p></Block>}

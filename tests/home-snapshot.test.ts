@@ -71,11 +71,26 @@ describe('verifyView: the kept list checked against Fedizen without moving what 
     expect(v.gap).toBe(false);
   });
 
-  test('the next page answers for the rest', () => {
-    const fresh = [post('9'), post('8'), post('7'), post('6'), post('5'), post('3')];
-    const v = verifyView(kept, fresh, { complete: false });
-    expect(ids(v.posts)).toEqual(['9', '8', '7', '6', '5', '3']); // 4 gone; 3 placed after 5, where Fedizen has it
-    expect(v.unchecked).toBe(0);
+  test('only a kept post Fedizen sent again proves how far it answered', () => {
+    // Fedizen's own post after the last shared one may sit between kept ones: 4 stays until a page answers for it.
+    const partial = verifyView(kept, [post('9'), post('8'), post('7'), post('6'), post('5'), post('3')], { complete: false });
+    expect(ids(partial.posts)).toEqual(['9', '8', '7', '6', '5', '3', '4']);
+    expect(partial.unchecked).toBe(1);
+    // Codex's example: a page [9, 8, X] leaves 7, 6, 5, 4 to the next page.
+    const short = verifyView(kept, [post('9'), post('8'), post('X')], { complete: false });
+    expect(ids(short.posts)).toEqual(['9', '8', 'X', '7', '6', '5', '4']);
+    expect(short.unchecked).toBe(4);
+    // The next page answers for them.
+    const next = verifyView(kept, [post('9'), post('8'), post('X'), post('7'), post('6'), post('5'), post('3')], { complete: false });
+    expect(next.unchecked).toBe(1);
+    const end = verifyView(kept, [post('9'), post('8'), post('X'), post('7'), post('6'), post('5'), post('3')], { complete: true });
+    expect(ids(end.posts)).toEqual(['9', '8', 'X', '7', '6', '5', '3']); // 4 gone
+    expect(end.unchecked).toBe(0);
+  });
+
+  test('an empty Home with no older page: the kept list is gone', () => {
+    expect(verifyView(kept, [], { complete: true })).toEqual({ posts: [], held: [], unchecked: 0, uncheckedIds: [], gap: false });
+    expect(verifyView(kept, [], { complete: false }).posts).toHaveLength(6); // not answered yet
   });
 
   test('a post Fedizen has between kept ones is placed where Fedizen has it', () => {
@@ -107,7 +122,10 @@ describe('wiring', () => {
     expect(h).toContain('data: safeHome ?? restoredHome');
     expect(h).not.toContain('clearHomeCache(id); clearKeptFeeds(id);\n  }, [id]);');
     expect(src('src/components/social/FedizenFeed.tsx')).toContain('useKeepHome(f.userId, f.data,');
-    expect(src('src/components/f7/FedizenMobile.tsx')).toContain("useKeepHome(f.userId, f.data, 'rest', tl.posts, live);");
+    expect(src('src/components/f7/FedizenMobile.tsx')).toContain("useKeepHome(f.userId, f.data, 'rest', tl.keepable, live);");
+    // Unchecked kept posts are not saved again, and a kept list is settled after VERIFY_PAGES answered pages.
+    expect(src('src/components/social/useHomeTimeline.ts')).toContain('complete: freshReady && (!older.hasMore || settled)');
+    expect(h).toContain('complete: !freshNative.homeHasNextPage || nativeSettled');
     expect(src('src/components/social/useKeepHome.ts')).toContain('!home.restored');
   });
 });
