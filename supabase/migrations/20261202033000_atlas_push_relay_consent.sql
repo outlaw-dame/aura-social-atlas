@@ -16,10 +16,15 @@ BEGIN
   END IF;
 END;
 $guard$;
+ALTER TABLE public.fedizen_connections
+  ADD CONSTRAINT atlas_push_grant_owner_generation_unique UNIQUE (user_id, cache_generation);
 ALTER TABLE public.atlas_push_relays
   ADD COLUMN grant_generation uuid NOT NULL,
   ADD COLUMN grant_sha256 text NOT NULL CHECK (grant_sha256 ~ '^[0-9a-f]{64}$'),
-  ADD CONSTRAINT atlas_push_relay_owner_id_unique UNIQUE (user_id, relay_id);
+  ADD CONSTRAINT atlas_push_relay_owner_id_unique UNIQUE (user_id, relay_id),
+  ADD CONSTRAINT atlas_push_relay_grant_fk FOREIGN KEY (user_id, grant_generation)
+    REFERENCES public.fedizen_connections(user_id, cache_generation)
+    ON DELETE CASCADE DEFERRABLE INITIALLY DEFERRED;
 ALTER TABLE public.atlas_push_devices
   ADD COLUMN relay_id text NOT NULL,
   ADD COLUMN enrollment_id uuid NOT NULL,
@@ -30,13 +35,14 @@ ALTER TABLE public.atlas_push_devices
 
 -- Existing grant-generation rotation runs BEFORE UPDATE. AFTER observes its
 -- final value, and the owning grant row serializes reserve/finalize with revoke.
+-- DELETE uses the foreign-key cascade, including restricted auth-admin account
+-- deletion; no invoker trigger needs push-table permission on that path.
+-- The deferred generation FK allows AFTER UPDATE to retire rather than rebind.
 CREATE FUNCTION public.atlas_push_retire_grant()
 RETURNS trigger LANGUAGE plpgsql SECURITY INVOKER SET search_path = ''
 AS $fn$
 BEGIN
-  IF TG_OP = 'DELETE' THEN
-    DELETE FROM public.atlas_push_relays WHERE user_id = OLD.user_id;
-  ELSIF NEW.cache_generation IS DISTINCT FROM OLD.cache_generation
+  IF NEW.cache_generation IS DISTINCT FROM OLD.cache_generation
      OR NEW.access_token IS DISTINCT FROM OLD.access_token THEN
     DELETE FROM public.atlas_push_relays WHERE user_id = OLD.user_id;
   END IF;
@@ -44,7 +50,7 @@ BEGIN
 END;
 $fn$;
 CREATE TRIGGER atlas_push_retire_grant
-AFTER UPDATE OR DELETE ON public.fedizen_connections
+AFTER UPDATE ON public.fedizen_connections
 FOR EACH ROW EXECUTE FUNCTION public.atlas_push_retire_grant();
 
 -- All writers lock grant first, then relay. No transaction spans provider I/O.
