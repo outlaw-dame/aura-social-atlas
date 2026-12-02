@@ -571,7 +571,10 @@ export const saveFedizenCircle = createServerFn({ method: 'POST' }).middleware([
     const { saveCircle } = await import('./fedizen-circles.server');
     const { BonfireGraphQLError } = await import('./bonfire-graphql.server');
     try {
-      return { ok: true, circle: await saveCircle(c.token, { ...(data.id ? { id: data.id } : {}), title: data.title, summary: data.summary }) };
+      if (!(await c.mayWrite())) return { ok: false, error: 'unavailable' };
+      const circle = await saveCircle(c.token, { ...(data.id ? { id: data.id } : {}), title: data.title, summary: data.summary });
+      if (!(await c.mayWrite())) return { ok: false, error: 'unavailable' };
+      return { ok: true, circle };
     } catch (e) {
       const status = e instanceof BonfireGraphQLError ? e.status : undefined;
       return { ok: false, error: status ? problem(status) : 'unavailable' };
@@ -1070,7 +1073,9 @@ export const uploadFedizenMedia = createServerFn({ method: 'POST' }).middleware(
     const video = data.file.type.startsWith('video/');
     const limit = Math.min(UPLOAD_CEILING, (video ? ma?.video_size_limit : ma?.image_size_limit) || (video ? DEFAULT_LIMITS.videoBytes : DEFAULT_LIMITS.imageBytes));
     if (data.file.size > limit) return { ok: false, error: 'too-large' };
+    if (!(await c.mayWrite())) return { ok: false, error: 'unavailable' };
     const r = await fedizenUpload(c.token, data.file, data.name, data.description, limit);
+    if (!(await c.mayWrite())) return { ok: false, error: 'unavailable' };
     if (!r.id) return { ok: false, error: r.status === 413 ? 'too-large' : r.status === 422 ? 'unsupported' : problem(r.status) };
     return { ok: true, id: r.id, ...(r.preview ? { preview: r.preview } : {}) };
   });
@@ -1146,6 +1151,9 @@ export const createPostOnFedizen = createServerFn({ method: 'POST' }).middleware
     const { CREATE_POST_DOCUMENT } = await import('./bonfire/graphql/operations');
     const { quotePermissions } = await import('./quote-policy');
     try {
+      // Saved-audience lookup may have awaited Fedizen for seconds. Never
+      // dispatch createPost using an older grant from another replica.
+      if (!(await c.mayWrite())) return { ok: false, error: 'unavailable' };
       const r = await requestBonfireGraphQL({
         operation: 'mutation', document: CREATE_POST_DOCUMENT, accessToken: c.token,
         variables: {
@@ -1156,6 +1164,9 @@ export const createPostOnFedizen = createServerFn({ method: 'POST' }).middleware
         },
         validate: v => z.object({ createPost: z.object({ id: z.string().max(64), activity: z.object({ canonicalUri: z.string().max(2048).nullish() }).nullish() }) }).parse(v).createPost,
       });
+      // The remote create may already have committed: never retry it, and
+      // do not acknowledge a different owner/generation after disconnect.
+      if (!(await c.mayWrite())) return { ok: false, error: 'unavailable' };
       const url = r.activity?.canonicalUri && /^https:\/\/fedizen\.net\//.test(r.activity.canonicalUri) ? r.activity.canonicalUri : undefined;
       const id = /^[A-Za-z0-9_-]{1,64}$/.test(r.id) ? r.id : undefined;
       return { ok: true, ...(url ? { url } : {}), ...(id ? { id } : {}) };
@@ -1188,6 +1199,7 @@ export const createCirclePostOnFedizen = createServerFn({ method: 'POST' }).midd
     const circleIds = [...new Set(data.circleIds)];
     let created: { id: string; activity?: { canonicalUri?: string | null } | null };
     try {
+      if (!(await c.mayWrite())) return { ok: false, error: 'unavailable' };
       created = await requestBonfireGraphQL({
         operation: 'mutation', document: CREATE_CIRCLE_POST_DOCUMENT, accessToken: c.token,
         variables: {
@@ -1201,11 +1213,15 @@ export const createCirclePostOnFedizen = createServerFn({ method: 'POST' }).midd
       const status = e instanceof BonfireGraphQLError ? e.status : undefined;
       return { ok: false, error: status ? problem(status) : 'unavailable' };
     }
+    // A concurrent disconnect after createPost cannot authorize a second
+    // GraphQL grants request or a success acknowledgement.
+    if (!(await c.mayWrite())) return { ok: false, error: 'unavailable' };
     const id = /^[A-Za-z0-9_-]{1,64}$/.test(created.id) ? created.id : undefined;
     const url = created.activity?.canonicalUri && /^https:\/\/fedizen\.net\//.test(created.activity.canonicalUri) ? created.activity.canonicalUri : undefined;
     let shared: 'confirmed' | 'missing' | 'unknown' = 'unknown';
     if (id) {
       try {
+        if (!(await c.mayWrite())) return { ok: false, error: 'unavailable' };
         const grants = await requestBonfireGraphQL({
           operation: 'query', document: POST_GRANTS_DOCUMENT, accessToken: c.token, variables: { id },
           validate: v => z.object({ post: z.object({ permissionGrants: z.array(z.object({ permission: z.string(), can: z.array(z.object({ id: z.string() })).nullish() })).nullish() }).nullable() }).parse(v).post?.permissionGrants,
@@ -1213,6 +1229,7 @@ export const createCirclePostOnFedizen = createServerFn({ method: 'POST' }).midd
         shared = circleReadCheck(grants, circleIds);
       } catch { /* posted; whether the circles can read it is unknown */ }
     }
+    if (!(await c.mayWrite())) return { ok: false, error: 'unavailable' };
     return { ok: true, shared, ...(url ? { url } : {}), ...(id ? { id } : {}) };
   });
 
@@ -1259,7 +1276,9 @@ export const attachGifOnFedizen = createServerFn({ method: 'POST' }).middleware(
       const file = k.pickFile(await k.gifItem(data.slug), limit);
       if (!file) return { ok: false, error: 'too-large' };
       const gif = await k.downloadGif(file.url, limit);
+      if (!(await c.mayWrite())) return { ok: false, error: 'unavailable' };
       const r = await fedizenUpload(c.token, gif, `${data.slug}.gif`, data.description, limit);
+      if (!(await c.mayWrite())) return { ok: false, error: 'unavailable' };
       if (!r.id) return { ok: false, error: r.status === 413 ? 'too-large' : problem(r.status) };
       await k.countShare(data.slug);
       return { ok: true, id: r.id };
