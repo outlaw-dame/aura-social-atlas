@@ -26,10 +26,18 @@ describe('blocking a whole server through Bonfire', () => {
     expect(await serverIdFor('me@fedizen.example')).toBeNull();
   });
 
+  test('owner consent withdrawal and SQL exceptions deny server-block sends', async () => {
+    let sends = 0;
+    globalThis.fetch = (async () => { sends++; return new Response(JSON.stringify({ data: { blockUser: { id: 'PEER1' } } })); }) as typeof fetch;
+    await expect(blockServer(token(), 'PEER1', async () => false)).rejects.toMatchObject({ kind: 'http', status: 401 });
+    await expect(blockServer(token(), 'PEER1', async () => { throw Error('SQL down'); })).rejects.toMatchObject({ kind: 'http', status: 401 });
+    expect(sends).toBe(0);
+  });
+
   test("Bonfire's errors for a server block say nothing (a block that worked answers \"Could not block user\")", async () => {
     answer({ data: { blockUser: { id: 'PEER1' } } });
-    expect(await blockServer(token(), 'PEER1')).toBe('done');
+    expect(await blockServer(token(), 'PEER1', async () => true)).toBe('done');
     answer({ data: { blockUser: null }, errors: [{ message: 'Could not block user' }] });
-    expect(await blockServer(token(), 'PEER1')).toBe('unconfirmed');
+    expect(await blockServer(token(), 'PEER1', async () => true)).toBe('unconfirmed');
   });
 });
