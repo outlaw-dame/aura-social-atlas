@@ -124,7 +124,9 @@ export function detectProfile(env: DeviceEnv): DeviceProfile {
   let os = detectOS(ua, uad, touchPoints);
   // An iPhone Duo with "Request Desktop Website" also reports as a touch Mac; iPads are ≥ 744 pt on the short side.
   if (os === "ipados" && short < 700) os = "ios";
-  const screenWNow = env.landscape ? long : short;
+  // The window's own size: on an iPhone Duo `screen` keeps the cover display's size after unfolding (Safari reports
+  // screen.width 466 on the 951 × 669 pt inner display), so which display is in use is read from the window.
+  const innerShort = Math.min(env.innerW, env.innerH);
 
   let form: Form = "desktop";
   let fold: Fold = null;
@@ -132,7 +134,9 @@ export function detectProfile(env: DeviceEnv): DeviceProfile {
     // iPhone Duo: both displays are ~4:3; other iPhones are ~19.5:9 (SE: 16:9 ≈ 1.78).
     if (aspect < 1.7) {
       form = "iphone-duo";
-      fold = short < 520 ? "cover" : env.innerW < screenWNow * 0.7 ? "split" : "open";
+      // Inner display: 669 × 825 upright, 951 × 543 sideways; cover: 382 × 580 / 678 × 340 (Safari 27.1 page sizes).
+      // A portrait-shaped window while the device is sideways is Split View on the inner display.
+      fold = innerShort >= 520 ? "open" : env.landscape && env.innerW < env.innerH ? "split" : "cover";
     } else form = "phone";
   } else if (os === "ipados") {
     form = "tablet";
@@ -270,6 +274,9 @@ export function readEnv(): DeviceEnv {
   };
 }
 
+/** Re-reads after a size event, for a window that settles after its last event (folding, rotating). */
+export const SETTLE_MS = [150, 400, 1000] as const;
+
 const WATCHED_QUERIES = [
   "(pointer: coarse)",
   "(any-pointer: fine)",
@@ -284,16 +291,34 @@ const WATCHED_QUERIES = [
  *  Returns an unsubscribe function. Updates are coalesced to one per animation frame. */
 export function watchDeviceProfile(onChange: (p: DeviceProfile) => void): () => void {
   let raf = 0;
+  let last = "";
   const run = () => {
     raf = 0;
-    onChange(detectProfile(readEnv()));
+    const p = detectProfile(readEnv());
+    // Only a real change reaches the app (the root element's size also changes as the page's content does).
+    const key = JSON.stringify(p);
+    if (key === last) return;
+    last = key;
+    onChange(p);
   };
   const schedule = () => {
     if (!raf) raf = requestAnimationFrame(run);
   };
-  window.addEventListener("resize", schedule);
-  window.addEventListener("orientationchange", schedule);
-  window.visualViewport?.addEventListener("resize", schedule);
+  // Folding or unfolding an iPhone Duo fires two or three resizes, one of them a passing size (466 × 498) with an
+  // orientation change between, and the window can settle after the last event. So after any size event the profile is
+  // read again once things have settled, and the root element's own size is watched, which changes with the layout
+  // viewport whether or not an event says so.
+  let settle: ReturnType<typeof setTimeout>[] = [];
+  const onSize = () => {
+    schedule();
+    settle.forEach(clearTimeout);
+    settle = SETTLE_MS.map((ms) => setTimeout(schedule, ms));
+  };
+  const ro = typeof ResizeObserver === "function" ? new ResizeObserver(schedule) : null;
+  ro?.observe(document.documentElement);
+  window.addEventListener("resize", onSize);
+  window.addEventListener("orientationchange", onSize);
+  window.visualViewport?.addEventListener("resize", onSize);
   // A width read while the page is still loading, or when it comes back from the back/forward cache, can be stale with
   // no resize to follow, leaving the wide layout on a phone until a reload. Read again once the page has loaded and is
   // shown, and on the next frame.
@@ -313,9 +338,11 @@ export function watchDeviceProfile(onChange: (p: DeviceProfile) => void): () => 
   dp?.addEventListener?.("change", schedule);
   return () => {
     if (raf) cancelAnimationFrame(raf);
-    window.removeEventListener("resize", schedule);
-    window.removeEventListener("orientationchange", schedule);
-    window.visualViewport?.removeEventListener("resize", schedule);
+    settle.forEach(clearTimeout);
+    ro?.disconnect();
+    window.removeEventListener("resize", onSize);
+    window.removeEventListener("orientationchange", onSize);
+    window.visualViewport?.removeEventListener("resize", onSize);
     window.removeEventListener("load", schedule);
     window.removeEventListener("pageshow", schedule);
     lists.forEach((m) => m?.removeEventListener("change", schedule));
