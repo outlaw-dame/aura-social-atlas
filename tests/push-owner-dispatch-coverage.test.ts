@@ -25,7 +25,7 @@ describe('P0 push subscription owner-grant mutation fences', () => {
     const remove = extract(relay, 'removeDevice', 'setChoice');
     const choice = extract(relay, 'setChoice', 'pushState');
     expect(register).toContain('}, mayWrite)');
-    expect(register).toContain('dispatchPermit(row, ownerPermit)');
+    expect(register).toContain('dispatchPermit(row, ownerPermit, enrollment)');
     expect(choice).toContain("'PUT', '/api/v1/push/subscription', { data: { alerts, policy } }, mayWrite)");
     expect(choice).toContain('dispatchPermit(row, ownerPermit)');
     expect(remove).toContain("db.rpc('atlas_push_remove'");
