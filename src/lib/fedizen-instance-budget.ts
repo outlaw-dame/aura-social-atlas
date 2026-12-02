@@ -10,10 +10,16 @@
  *
  * The count is a sliding one: never more than `perWindow` requests in any 60 s. Whatever the phase of Fedizen's
  * windows or the difference between the two clocks, no window of Fedizen's can then hold more. What is left is
- * handed out by importance, so the first things a page needs are not crowded out by details:
- *  - priority (strict block/mute reads, and every write, which is never refused here): all of it;
+ * handed out by importance. Each class has a ceiling on the whole window (how full it may be when that class sends)
+ * and the low classes also a cap on what they themselves may hold of it:
+ *  - priority (strict block/mute reads, opening a conversation, and every write, which is never refused here): all of it;
  *  - ordinary (timelines, notifications, lists): all but a reserve kept for priority;
- *  - detail (single-post reads behind hydration and reply parents): a share, so they can't spend the minute.
+ *  - detail (single-post reads behind hydration and reply parents): up to the same ceiling as ordinary, but never
+ *    more than detailShare of the window themselves, so they can't spend the minute;
+ *  - background (work nobody is looking at): only while the window is less than backgroundCeiling full, and never
+ *    more than backgroundShare of it themselves, so what people are waiting for always finds room.
+ * Until 2 Dec 2026 a share was a ceiling on the whole window: once timelines and lists had used 60% of a minute, no
+ * single-post read could go out at all, and posts lost their actions (staging logs: 42 sent, 114 refused in a minute).
  * A read that can't be sent soon is refused here, without reaching Fedizen (Google SRE book, ch. 21, client-side
  * throttling), and a 429 from Fedizen stops reads for everyone until its Retry-After passes, since it is one limit.
  *
@@ -45,59 +51,79 @@ export const FEDIZEN_INSTANCE_BUDGET = {
    * 43 of a minute's requests and left none for the posts on screen; this keeps them to a small share.
    */
   backgroundShare: 0.2,
+  /** Background work goes out only while the window is less than this part full (the rest is for people waiting). */
+  backgroundCeiling: 2 / 3,
   /** How long a read waits for room before it is refused here. */
   waitMs: { priority: 6_000, ordinary: 1_500, detail: 500, background: 3_000 },
 } as const;
 
 export class FedizenInstanceBudget {
-  /** When each counted request was sent, oldest first; never longer than perWindow plus the writes of one window. */
-  private sent: number[] = [];
+  /** Each counted request: when it was sent and its class, oldest first; never longer than perWindow plus the writes of one window. */
+  private sent: { at: number; cls: BudgetClass }[] = [];
   private blockedUntil = 0;
 
   constructor(private readonly limits: {
     perWindow: number; windowMs: number; priorityReserve: number; detailShare: number; backgroundShare?: number;
-    waitMs: Record<BudgetClass, number>;
+    backgroundCeiling?: number; waitMs: Record<BudgetClass, number>;
   } = FEDIZEN_INSTANCE_BUDGET) {}
 
-  private cap(cls: BudgetClass): number {
+  /** How full the whole window may be when this class sends. */
+  private ceiling(cls: BudgetClass): number {
     const all = this.limits.perWindow;
     if (cls === 'priority') return all;
     const ordinary = Math.max(1, all - this.limits.priorityReserve);
-    if (cls === 'ordinary') return ordinary;
-    const share = cls === 'background' ? (this.limits.backgroundShare ?? 0.2) : this.limits.detailShare;
-    return Math.max(1, Math.min(ordinary, Math.floor(all * share)));
+    if (cls === 'background') return Math.max(1, Math.min(ordinary, Math.floor(all * (this.limits.backgroundCeiling ?? 2 / 3))));
+    return ordinary;
+  }
+  /** How much of the window this class may hold itself (Infinity: no cap of its own). */
+  private own(cls: BudgetClass): number {
+    const all = this.limits.perWindow;
+    if (cls === 'detail') return Math.max(1, Math.floor(all * this.limits.detailShare));
+    if (cls === 'background') return Math.max(1, Math.floor(all * (this.limits.backgroundShare ?? 0.2)));
+    return Infinity;
   }
   private prune(now: number) {
     const from = now - this.limits.windowMs;
     let drop = 0;
-    while (drop < this.sent.length && this.sent[drop]! <= from) drop++;
+    while (drop < this.sent.length && this.sent[drop]!.at <= from) drop++;
     if (drop) this.sent.splice(0, drop);
     // Writes are never refused, so a burst of them could grow this; the newest are what matter.
     if (this.sent.length > this.limits.perWindow * 4) this.sent.splice(0, this.sent.length - this.limits.perWindow * 4);
+  }
+  /** 0 when this class may send now, else how long until it might (ms). */
+  private waitFor(cls: BudgetClass, now: number): number {
+    const window = this.limits.windowMs;
+    const ceiling = this.ceiling(cls), own = this.own(cls);
+    let wait = 0;
+    // The whole window: room opens when enough of the oldest requests leave it.
+    if (this.sent.length >= ceiling) wait = Math.max(wait, this.sent[this.sent.length - ceiling]!.at + window - now);
+    if (Number.isFinite(own)) {
+      const mine = this.sent.filter(x => x.cls === cls);
+      if (mine.length >= own) wait = Math.max(wait, mine[mine.length - own]!.at + window - now);
+    }
+    return wait > 0 ? Math.max(1, wait) : 0;
   }
 
   /** Takes one request's worth if this class may send now (0), else says how long until it might (ms). */
   take(cls: BudgetClass, now = Date.now()): number {
     if (now < this.blockedUntil) return this.blockedUntil - now;
     this.prune(now);
-    const cap = this.cap(cls);
-    if (this.sent.length < cap) { this.sent.push(now); return 0; }
-    // Room for this class opens when enough of the oldest leave the window.
-    return Math.max(1, this.sent[this.sent.length - cap]! + this.limits.windowMs - now);
+    const wait = this.waitFor(cls, now);
+    if (wait === 0) this.sent.push({ at: now, cls });
+    return wait;
   }
 
   /** How long until this class could send (0: now), without taking anything: for telling a caller when to try again. */
   roomIn(cls: BudgetClass, now = Date.now()): number {
     if (now < this.blockedUntil) return this.blockedUntil - now;
     this.prune(now);
-    const cap = this.cap(cls);
-    return this.sent.length < cap ? 0 : Math.max(1, this.sent[this.sent.length - cap]! + this.limits.windowMs - now);
+    return this.waitFor(cls, now);
   }
 
   /** A request that is sent whatever the count says (a write: the reader's own action). Reads make room for it. */
   spend(now = Date.now()): void {
     this.prune(now);
-    this.sent.push(now);
+    this.sent.push({ at: now, cls: 'priority' });
   }
 
   /**
@@ -121,7 +147,8 @@ export class FedizenInstanceBudget {
             // All attempts are timestamp-sorted; equal-millisecond entries
             // are indistinguishable for minute accounting, so cancel exactly
             // one such entry. A pruned entry is already uncounted.
-            const index = this.sent.lastIndexOf(at);
+            let index = -1;
+            for (let i = this.sent.length - 1; i >= 0; i--) if (this.sent[i]!.at === at && this.sent[i]!.cls === cls) { index = i; break; }
             if (index !== -1) this.sent.splice(index, 1);
           },
         };
@@ -150,7 +177,9 @@ export class FedizenInstanceBudget {
   /** Counts only; nothing about who asked for what. */
   snapshot(now = Date.now()) {
     this.prune(now);
-    return { inWindow: this.sent.length, perWindow: this.limits.perWindow, blockedMs: Math.max(0, this.blockedUntil - now) };
+    const byClass: Record<BudgetClass, number> = { priority: 0, ordinary: 0, detail: 0, background: 0 };
+    for (const x of this.sent) byClass[x.cls]++;
+    return { inWindow: this.sent.length, byClass, perWindow: this.limits.perWindow, blockedMs: Math.max(0, this.blockedUntil - now) };
   }
   reset(): void { this.sent = []; this.blockedUntil = 0; }
 }
