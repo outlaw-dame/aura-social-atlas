@@ -58,7 +58,9 @@ describe('following a hashtag follows its relay behind the scenes', () => {
   test('the hashtag follow on the server also follows or unfollows the relay, after Fedizen took the hashtag', () => {
     const src = readFileSync('src/lib/fedizen.functions.ts', 'utf8');
     const fn = src.slice(src.indexOf('export const setTagFollow'), src.indexOf('export const getRelayFollows'));
-    expect(fn.indexOf("fedizenSend(c.token, 'POST', `/api/v1/tags/")).toBeLessThan(fn.indexOf('await tagRelayFollow(context.userId, c.token, data.tag, data.on)'));
+    expect(fn.indexOf("c.send('POST', `/api/v1/tags/")).toBeLessThan(fn.indexOf('await tagRelayFollow(context.userId, c.token, data.tag, data.on, c.mayWrite)'));
+    expect(fn).toContain('if (!(await c.mayWrite()))');
+    expect(fn).toContain('await tagRelayFollow(context.userId, c.token, data.tag, data.on, c.mayWrite)');
     expect(fn).toMatch(/if \(!notFound && \(r\.status < 200 \|\| r\.status >= 300\)\) return \{ ok: false/);
     // Followed only once FediBuzz's WebFinger names the relay; a sync waits for the whole following list.
     const server = readFileSync('src/lib/fedibuzz-follows.server.ts', 'utf8');
