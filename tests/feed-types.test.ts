@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { BASE_FEEDS, circleIdOf, fromGroupPost, rankForYou } from "../src/lib/feed-types";
 import { fedizenGet } from "../src/lib/fedizen.server";
 import { forgetJoinedGroups, joinedGroups, membershipNet, net, popularInGroups } from "../src/lib/groups.server";
@@ -77,7 +77,12 @@ describe("Feed reads are allowlisted", () => {
 });
 
 describe("Popular in your groups", () => {
-  afterEach(() => { net.fetch = undefined; membershipNet.token = undefined; membershipNet.get = undefined; });
+  // Synthetic "u" is intentionally not a Supabase UUID: bypass SQL only in
+  // this isolated fixture, never in the production owner-batch implementation.
+  beforeEach(() => { membershipNet.begin = async () => ({
+    mayPublish: async () => true, mayWrite: async () => true,
+  }); });
+  afterEach(() => { net.fetch = undefined; membershipNet.token = undefined; membershipNet.get = undefined; membershipNet.begin = undefined; });
   test("asks Bonfire for the week's most-replied posts in exactly those groups", async () => {
     let body: { query: string; variables: { subjects: string[] } } | undefined;
     net.fetch = (async (_u: string, init?: RequestInit) => { body = JSON.parse(String(init?.body)); return new Response(JSON.stringify({ data: { feedActivities: { edges: [] } } })); }) as unknown as typeof fetch;
@@ -224,6 +229,37 @@ describe("Popular in your groups", () => {
     // Never checked at all: nothing to say.
     forgetJoinedGroups();
     expect(await joinedGroups("u")).toBeNull();
+  });
+
+  test("a cached joined list is denied immediately after consent withdrawal", async () => {
+    net.fetch = (async () => new Response(JSON.stringify({ data: { categories: {
+      pageInfo: { hasNextPage: false }, edges: [{ id: "g1", name: "Makers", type: "group" }],
+    } } }))) as unknown as typeof fetch;
+    membershipNet.token = async () => ({ access_token: "t-cache", scope: "read" });
+    membershipNet.get = (async () => ({ status: 200, data: [{ id: "g1", following: true }] })) as never;
+    forgetJoinedGroups();
+    expect((await joinedGroups("u"))?.groups.map(g => g.id)).toEqual(["g1"]);
+    membershipNet.begin = async () => null;
+    expect(await joinedGroups("u")).toBeNull();
+    // No cache resurrection after a denied witness.
+    expect(await joinedGroups("u")).toBeNull();
+  });
+
+  test("same owner reconsent with a new generation cannot reuse old membership cache", async () => {
+    net.fetch = (async () => new Response(JSON.stringify({ data: { categories: {
+      pageInfo: { hasNextPage: false }, edges: [{ id: "g1", name: "Makers", type: "group" }],
+    } } }))) as unknown as typeof fetch;
+    let generation = "550e8400-e29b-41d4-a716-446655440000";
+    let following = true, reads = 0;
+    membershipNet.token = async () => ({ access_token: "t-cache", scope: "read", cache_generation: generation });
+    membershipNet.get = (async () => { reads++; return { status: 200, data: [{ id: "g1", following }] }; }) as never;
+    forgetJoinedGroups();
+    expect((await joinedGroups("u"))?.groups.map(g => g.id)).toEqual(["g1"]);
+    expect(reads).toBe(1);
+    following = false;
+    generation = "550e8400-e29b-41d4-a716-446655440001";
+    expect((await joinedGroups("u"))?.groups).toEqual([]);
+    expect(reads).toBe(2);
   });
 
   test("two loads at once share one walk", async () => {
