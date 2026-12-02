@@ -280,8 +280,7 @@ export const followFedizenAccount = createServerFn({ method: 'POST' }).middlewar
     // By handle (an import from another account): Fedizen looks it up, fetching a remote account through WebFinger.
     const id = await accountIdFor(c.token, data);
     if (typeof id !== 'string') return { ok: false, error: id.error };
-    const { fedizenSend } = await import('./fedizen.server');
-    const r = await fedizenSend(c.token, 'POST', `/api/v1/accounts/${id}/${data.on ? 'follow' : 'unfollow'}`);
+    const r = await c.send('POST', `/api/v1/accounts/${id}/${data.on ? 'follow' : 'unfollow'}`);
     if (r.status < 200 || r.status >= 300) return { ok: false, error: problem(r.status) };
     // Every successful Follow/Unfollow path must invalidate the per-owner
     // cached full following list; otherwise Voices can recommend a person
@@ -316,8 +315,7 @@ export const setNotificationMarker = createServerFn({ method: 'POST' }).middlewa
     assertFedizenSessionIntent(data.expectedAtlasUserId, context.userId);
     const c = await connection(context.userId, true);
     if ('error' in c) return { ok: false, error: c.error };
-    const { fedizenSend } = await import('./fedizen.server');
-    const r = await fedizenSend(c.token, 'POST', '/api/v1/markers', { notifications: { last_read_id: data.lastRead } });
+    const r = await c.send('POST', '/api/v1/markers', { notifications: { last_read_id: data.lastRead } });
     return r.status >= 200 && r.status < 300 ? { ok: true } : { ok: false, error: problem(r.status) };
   });
 
@@ -348,8 +346,7 @@ export const setHomeMarker = createServerFn({ method: 'POST' }).middleware([requ
     assertFedizenSessionIntent(data.expectedAtlasUserId, context.userId);
     const c = await connection(context.userId, true);
     if ('error' in c) return { ok: false, error: c.error };
-    const { fedizenSend } = await import('./fedizen.server');
-    const r = await fedizenSend(c.token, 'POST', '/api/v1/markers', { home: { last_read_id: data.lastRead } });
+    const r = await c.send('POST', '/api/v1/markers', { home: { last_read_id: data.lastRead } });
     return r.status >= 200 && r.status < 300 ? { ok: true } : { ok: false, error: problem(r.status) };
   });
 
@@ -445,19 +442,44 @@ async function timelinePage(token: string, path: string, max: string | undefined
 }
 
 /** The connection for a personal read or write; writes need a grant that includes `write`. */
-async function connection(userId: string, write = false): Promise<{ error: Problem } | { token: string; grant: { access_token: string; cache_generation?: string | null } }> {
+async function connection(userId: string, write = false): Promise<
+  { error: Problem } | {
+    token: string; grant: { access_token: string; cache_generation?: string | null };
+    /** Only write=true captures a valid owner/generation. Always false on reads. */
+    mayWrite: import('./owner-write-guard.server').OwnerWriteGuard;
+    /** Single-attempt REST mutation through this captured grant. No replay. */
+    send: (method: 'POST' | 'PUT' | 'DELETE', path: string, body?: Record<string, unknown>) =>
+      Promise<{ status: number; data: Record<string, unknown> | null }>;
+  }
+> {
   const { tokenFor } = await import('./fedizen.server');
   const t = await tokenFor(userId);
   if (!t) return { error: 'not-connected' as const };
   if (write && !hasScope(t.scope, 'write')) return { error: 'needs-permission' as const };
-  if (write) {
-    // Strict admission BEFORE any non-repeatable Fedizen mutation. A
-    // 15-second cached token from another Railway replica is not current
-    // consent; SQL errors and same-bearer reconsent fail closed. No retries.
-    const { beginOwnerReadBatch } = await import('./fedizen-owner-batch-witness.server');
-    if (!(await beginOwnerReadBatch(userId, t))) return { error: 'unavailable' as const };
-  }
-  return { token: t.access_token, grant: t };
+  const { ownerWriteGuard } = await import('./owner-write-guard.server');
+  const denyWrite = async () => ({ status: 401, data: null });
+  if (!write) return {
+    token: t.access_token, grant: t, mayWrite: ownerWriteGuard(null),
+    send: denyWrite,
+  };
+  // Preflight after cached token lookup is NOT enough for delayed writes:
+  // capture this exact initial SQL witness and carry its owner/grant epoch.
+  const { beginOwnerReadBatch } = await import('./fedizen-owner-batch-witness.server');
+  const batch = await beginOwnerReadBatch(userId, t);
+  if (!batch) return { error: 'unavailable' as const };
+  const mayWrite = ownerWriteGuard(batch);
+  // Only this dispatcher may send REST mutations from a personal handler.
+  // A prior SQL preflight is NOT an authorization lease after await/queue.
+  // A failed postflight refuses to acknowledge a possibly-committed write;
+  // it must never trigger an automatic retry.
+  const send = async (method: 'POST' | 'PUT' | 'DELETE', path: string, body?: Record<string, unknown>) => {
+    const { fedizenSend } = await import('./fedizen.server');
+    // The transport performs the canonical check AFTER the actual provider
+    // budget wait, next to fetch. Postflight controls acknowledgements.
+    const r = await fedizenSend(t.access_token, method, path, body, mayWrite);
+    return (await mayWrite()) ? r : denyWrite();
+  };
+  return { token: t.access_token, grant: t, mayWrite, send };
 }
 
 /** Your Fedizen bookmarks, newest first. Each post keeps the audience its author gave it. */
@@ -483,8 +505,7 @@ export const setFedizenSaved = createServerFn({ method: 'POST' }).middleware([re
     assertFedizenSessionIntent(data.expectedAtlasUserId, context.userId);
     const c = await connection(context.userId, true);
     if ('error' in c) return { ok: false, error: c.error };
-    const { fedizenSend } = await import('./fedizen.server');
-    const r = await fedizenSend(c.token, 'POST', `/api/v1/statuses/${data.statusId}/${data.on ? 'bookmark' : 'unbookmark'}`);
+    const r = await c.send('POST', `/api/v1/statuses/${data.statusId}/${data.on ? 'bookmark' : 'unbookmark'}`);
     if (r.status < 200 || r.status >= 300) return { ok: false, error: problem(r.status) };
     return { ok: true, saved: typeof r.data?.bookmarked === 'boolean' ? r.data.bookmarked : data.on };
   });
@@ -496,9 +517,8 @@ export const setFedizenReaction = createServerFn({ method: 'POST' }).middleware(
     assertFedizenSessionIntent(data.expectedAtlasUserId, context.userId);
     const c = await connection(context.userId, true);
     if ('error' in c) return { ok: false, error: c.error };
-    const { fedizenSend } = await import('./fedizen.server');
     const verb = data.kind === 'like' ? (data.on ? 'favourite' : 'unfavourite') : (data.on ? 'reblog' : 'unreblog');
-    const r = await fedizenSend(c.token, 'POST', `/api/v1/statuses/${data.statusId}/${verb}`);
+    const r = await c.send('POST', `/api/v1/statuses/${data.statusId}/${verb}`);
     if (r.status < 200 || r.status >= 300) return { ok: false, error: problem(r.status) };
     const d = (r.data ?? {}) as { favourited?: boolean | null; reblogged?: boolean | null; favourites_count?: number | null; reblogs_count?: number | null; reblog?: { reblogged?: boolean | null; reblogs_count?: number | null } | null };
     const flag = data.kind === 'like' ? d.favourited : (d.reblog?.reblogged ?? d.reblogged);
@@ -565,7 +585,10 @@ export const saveFedizenCircle = createServerFn({ method: 'POST' }).middleware([
     const { saveCircle } = await import('./fedizen-circles.server');
     const { BonfireGraphQLError } = await import('./bonfire-graphql.server');
     try {
-      return { ok: true, circle: await saveCircle(c.token, { ...(data.id ? { id: data.id } : {}), title: data.title, summary: data.summary }) };
+      if (!(await c.mayWrite())) return { ok: false, error: 'unavailable' };
+      const circle = await saveCircle(c.token, { ...(data.id ? { id: data.id } : {}), title: data.title, summary: data.summary }, c.mayWrite);
+      if (!(await c.mayWrite())) return { ok: false, error: 'unavailable' };
+      return { ok: true, circle };
     } catch (e) {
       const status = e instanceof BonfireGraphQLError ? e.status : undefined;
       return { ok: false, error: status ? problem(status) : 'unavailable' };
@@ -627,10 +650,9 @@ export const changeFedizenCircle = createServerFn({ method: 'POST' }).middleware
     assertFedizenSessionIntent(data.expectedAtlasUserId, context.userId);
     const c = await connection(context.userId, true);
     if ('error' in c) return { ok: false, error: c.error };
-    const { fedizenSend } = await import('./fedizen.server');
-    const r = data.action === 'create' ? await fedizenSend(c.token, 'POST', '/api/v1/lists', { title: data.title })
-      : data.action === 'rename' ? await fedizenSend(c.token, 'PUT', `/api/v1/lists/${data.id}`, { title: data.title })
-      : await fedizenSend(c.token, 'DELETE', `/api/v1/lists/${data.id}`);
+    const r = data.action === 'create' ? await c.send('POST', '/api/v1/lists', { title: data.title })
+      : data.action === 'rename' ? await c.send('PUT', `/api/v1/lists/${data.id}`, { title: data.title })
+      : await c.send('DELETE', `/api/v1/lists/${data.id}`);
     if (r.status < 200 || r.status >= 300) return { ok: false, error: problem(r.status) };
     const id = typeof r.data?.id === 'string' ? r.data.id : data.id;
     return { ok: true, circle: id && data.action !== 'delete' ? { id, title: (typeof r.data?.title === 'string' && r.data.title) || data.title! } : undefined };
@@ -644,7 +666,7 @@ export const changeFedizenCircleMember = createServerFn({ method: 'POST' }).midd
     assertFedizenSessionIntent(data.expectedAtlasUserId, context.userId);
     const c = await connection(context.userId, true);
     if ('error' in c) return { ok: false, error: c.error };
-    const { fedizenGet, fedizenSend } = await import('./fedizen.server');
+    const { fedizenGet } = await import('./fedizen.server');
     let person: FedizenPerson | undefined;
     let accountId = data.remove ?? data.addId;
     if (data.add) {
@@ -657,7 +679,7 @@ export const changeFedizenCircleMember = createServerFn({ method: 'POST' }).midd
       if (!person) return { ok: false, error: 'not-found' };
       accountId = person.id;
     }
-    const r = await fedizenSend(c.token, data.remove ? 'DELETE' : 'POST', `/api/v1/lists/${data.id}/accounts`, { account_ids: [accountId!] });
+    const r = await c.send(data.remove ? 'DELETE' : 'POST', `/api/v1/lists/${data.id}/accounts`, { account_ids: [accountId!] });
     if (r.status < 200 || r.status >= 300) return { ok: false, error: problem(r.status) };
     return { ok: true, person };
   });
@@ -688,7 +710,7 @@ export const changeFedizenBlock = createServerFn({ method: 'POST' }).middleware(
     assertFedizenSessionIntent(data.expectedAtlasUserId, context.userId);
     const c = await connection(context.userId, true);
     if ('error' in c) return { ok: false, error: c.error };
-    const { fedizenGet, fedizenSend } = await import('./fedizen.server');
+    const { fedizenGet } = await import('./fedizen.server');
     let person: FedizenPerson | undefined;
     let accountId = data.unblock;
     if (data.block) {
@@ -701,7 +723,7 @@ export const changeFedizenBlock = createServerFn({ method: 'POST' }).middleware(
       if (!person) return { ok: false, error: 'not-found' };
       accountId = person.id;
     }
-    const r = await fedizenSend(c.token, 'POST', `/api/v1/accounts/${accountId}/${data.block ? 'block' : 'unblock'}`);
+    const r = await c.send('POST', `/api/v1/accounts/${accountId}/${data.block ? 'block' : 'unblock'}`);
     if (r.status < 200 || r.status >= 300) return { ok: false, error: problem(r.status) };
     (await import('./moderation-cache.server')).forgetModeration(context.userId);
     return { ok: true, person };
@@ -861,31 +883,37 @@ export const setTagFollow = createServerFn({ method: 'POST' }).middleware([requi
     assertFedizenSessionIntent(data.expectedAtlasUserId, context.userId);
     const c = await connection(context.userId, true);
     if ('error' in c) return { ok: false, error: c.error };
-    const { fedizenSend } = await import('./fedizen.server');
-    const r = await fedizenSend(c.token, 'POST', `/api/v1/tags/${encodeURIComponent(data.tag)}/${data.on ? 'follow' : 'unfollow'}`);
+    if (!(await c.mayWrite())) return { ok: false, error: 'unavailable' };
+    const r = await c.send('POST', `/api/v1/tags/${encodeURIComponent(data.tag)}/${data.on ? 'follow' : 'unfollow'}`);
+    if (!(await c.mayWrite())) return { ok: false, error: 'unavailable' };
     // Unfollowing a tag Fedizen has never seen answers 404: either way, it isn't followed.
     const notFound = !data.on && r.status === 404;
     if (!notFound && (r.status < 200 || r.status >= 300)) return { ok: false, error: problem(r.status) };
     // Behind the scenes, the tag's FediBuzz relay too, so posts with it from across the fediverse reach Fedizen
     // (fedibuzz-follows.server.ts). Best effort: the hashtag follow stands whether or not the relay answers.
-    await tagRelayFollow(context.userId, c.token, data.tag, data.on);
+    await tagRelayFollow(context.userId, c.token, data.tag, data.on, c.mayWrite);
+    // A native tag follow may have committed; do not acknowledge success
+    // after a concurrent grant withdrawal, nor retry any relay follow.
+    if (!(await c.mayWrite())) return { ok: false, error: 'unavailable' };
     return { ok: true, following: notFound ? false : typeof r.data?.following === 'boolean' ? r.data.following : data.on };
   });
 
-async function tagRelayFollow(userId: string, token: string, tag: string, on: boolean) {
+async function tagRelayFollow(userId: string, token: string, tag: string, on: boolean,
+  mayWrite: import('./owner-write-guard.server').OwnerWriteGuard) {
+  if (!(await mayWrite())) return;
   const [{ tagRelay }, f, { fedizenGet }] = await Promise.all([import('./fedibuzz'), import('./fedibuzz-follows.server'), import('./fedizen.server')]);
   const relay = tagRelay(tag);
-  if (relay && on) await f.followRelay(token, relay, true).catch(() => 'failed');
+  if (relay && on) await f.followRelay(token, relay, true, mayWrite).catch(() => 'failed');
   // Unfollowed: its relay goes too, unless another followed hashtag brings this one in as a spelling of itself.
-  if (relay && !on && !(await f.neededAsSpelling(userId, relay.key))) await f.followRelay(token, relay, false).catch(() => 'failed');
+  if (relay && !on && !(await f.neededAsSpelling(userId, relay.key))) await f.followRelay(token, relay, false, mayWrite).catch(() => 'failed');
   // Its other spellings (#PS5 → #PS5Pro, #PlayStation5) come and go with it (tag-variants.ts).
-  if (on) await f.followSpellings(userId, token, tag).catch(() => []);
+  if (on) await f.followSpellings(userId, token, tag, mayWrite).catch(() => []);
   else {
     const r = await fedizenGet(token, '/api/v1/followed_tags?limit=200').catch(() => null);
     const followed = r?.status === 200 ? (r.data as { name: string }[]).map(x => x.name.replace(/^#/, '')) : [];
-    await f.unfollowSpellings(userId, token, tag, followed).catch(() => undefined);
+    await f.unfollowSpellings(userId, token, tag, followed, mayWrite).catch(() => undefined);
   }
-  f.forgetRelayFollows(userId);
+  if (await mayWrite()) f.forgetRelayFollows(userId);
 }
 
 /**
@@ -946,23 +974,33 @@ export const syncTagRelays = createServerFn({ method: 'POST' }).middleware([requ
     const t = await tokenFor(context.userId);
     if (!t) return { followed: 0, error: 'not-connected' };
     if (!hasScope(t.scope, 'write')) return { followed: 0, error: 'needs-permission' };
+    const [{ beginOwnerReadBatch }, { ownerWriteGuard }] = await Promise.all([
+      import('./fedizen-owner-batch-witness.server'), import('./owner-write-guard.server'),
+    ]);
+    const batch = await beginOwnerReadBatch(context.userId, t);
+    if (!batch) return { followed: 0, error: 'unavailable' };
+    const mayWrite = ownerWriteGuard(batch);
     const f = await import('./fedibuzz-follows.server');
     const [tags, follows] = await Promise.all([
       fedizenGet(t.access_token, '/api/v1/followed_tags?limit=200').catch(() => null),
       f.relayFollows(context.userId, t.access_token, t.account_handle),
     ]);
     if (!tags || tags.status !== 200 || !follows.complete) return { followed: 0 };
+    if (!(await mayWrite())) return { followed: 0, error: 'unavailable' };
     const names = (tags.data as { name: string }[]).map(x => x.name.replace(/^#/, ''));
     let followed = 0;
     for (const relay of f.missingTagRelays(names, follows)) {
-      const state = await f.followRelay(t.access_token, relay, true).catch(() => 'failed' as const);
+      if (!(await mayWrite())) return { followed: 0, error: 'unavailable' };
+      const state = await f.followRelay(t.access_token, relay, true, mayWrite).catch(() => 'failed' as const);
       if (state === 'following' || state === 'requested') followed++;
     }
     // Hashtags followed before Atlas looked for their other spellings: a few at a time.
     const stored = await f.storedVariants(context.userId);
     for (const name of names.filter(n => !stored.has(n.toLowerCase())).slice(0, 3)) {
-      followed += (await f.followSpellings(context.userId, t.access_token, name).catch(() => [])).length;
+      if (!(await mayWrite())) return { followed: 0, error: 'unavailable' };
+      followed += (await f.followSpellings(context.userId, t.access_token, name, mayWrite).catch(() => [])).length;
     }
+    if (!(await mayWrite())) return { followed: 0, error: 'unavailable' };
     if (followed) f.forgetRelayFollows(context.userId);
     return { followed };
   });
@@ -1064,7 +1102,9 @@ export const uploadFedizenMedia = createServerFn({ method: 'POST' }).middleware(
     const video = data.file.type.startsWith('video/');
     const limit = Math.min(UPLOAD_CEILING, (video ? ma?.video_size_limit : ma?.image_size_limit) || (video ? DEFAULT_LIMITS.videoBytes : DEFAULT_LIMITS.imageBytes));
     if (data.file.size > limit) return { ok: false, error: 'too-large' };
-    const r = await fedizenUpload(c.token, data.file, data.name, data.description, limit);
+    if (!(await c.mayWrite())) return { ok: false, error: 'unavailable' };
+    const r = await fedizenUpload(c.token, data.file, data.name, data.description, limit, c.mayWrite);
+    if (!(await c.mayWrite())) return { ok: false, error: 'unavailable' };
     if (!r.id) return { ok: false, error: r.status === 413 ? 'too-large' : r.status === 422 ? 'unsupported' : problem(r.status) };
     return { ok: true, id: r.id, ...(r.preview ? { preview: r.preview } : {}) };
   });
@@ -1089,9 +1129,8 @@ export const postOnFedizen = createServerFn({ method: 'POST' }).middleware([requ
     assertFedizenSessionIntent(data.expectedAtlasUserId, context.userId);
     const c = await connection(context.userId, true);
     if ('error' in c) return { ok: false, error: c.error };
-    const { fedizenSend } = await import('./fedizen.server');
     const media = data.mediaIds.length > 0;
-    const r = await fedizenSend(c.token, 'POST', '/api/v1/statuses', {
+    const r = await c.send('POST', '/api/v1/statuses', {
       status: data.text, visibility: data.visibility,
       ...(data.inReplyToId ? { in_reply_to_id: data.inReplyToId } : {}),
       ...(data.cw ? { spoiler_text: data.cw } : {}),
@@ -1140,8 +1179,11 @@ export const createPostOnFedizen = createServerFn({ method: 'POST' }).middleware
     const { CREATE_POST_DOCUMENT } = await import('./bonfire/graphql/operations');
     const { quotePermissions } = await import('./quote-policy');
     try {
+      // Saved-audience lookup may have awaited Fedizen for seconds. Never
+      // dispatch createPost using an older grant from another replica.
       const r = await requestBonfireGraphQL({
         operation: 'mutation', document: CREATE_POST_DOCUMENT, accessToken: c.token,
+        authorizeMutation: c.mayWrite,
         variables: {
           postContent: { htmlBody: data.text, ...(data.cw ? { summary: data.cw } : {}) },
           boundary, permissions: quotePermissions(quotes, data.visibility === 'local' ? 'local' : 'everyone'),
@@ -1150,6 +1192,9 @@ export const createPostOnFedizen = createServerFn({ method: 'POST' }).middleware
         },
         validate: v => z.object({ createPost: z.object({ id: z.string().max(64), activity: z.object({ canonicalUri: z.string().max(2048).nullish() }).nullish() }) }).parse(v).createPost,
       });
+      // The remote create may already have committed: never retry it, and
+      // do not acknowledge a different owner/generation after disconnect.
+      if (!(await c.mayWrite())) return { ok: false, error: 'unavailable' };
       const url = r.activity?.canonicalUri && /^https:\/\/fedizen\.net\//.test(r.activity.canonicalUri) ? r.activity.canonicalUri : undefined;
       const id = /^[A-Za-z0-9_-]{1,64}$/.test(r.id) ? r.id : undefined;
       return { ok: true, ...(url ? { url } : {}), ...(id ? { id } : {}) };
@@ -1184,6 +1229,7 @@ export const createCirclePostOnFedizen = createServerFn({ method: 'POST' }).midd
     try {
       created = await requestBonfireGraphQL({
         operation: 'mutation', document: CREATE_CIRCLE_POST_DOCUMENT, accessToken: c.token,
+        authorizeMutation: c.mayWrite,
         variables: {
           postContent: { htmlBody: data.text, ...(data.cw ? { summary: data.cw } : {}) },
           toCircles: circleIds, permissions: circlePermissions(circleIds),
@@ -1195,11 +1241,15 @@ export const createCirclePostOnFedizen = createServerFn({ method: 'POST' }).midd
       const status = e instanceof BonfireGraphQLError ? e.status : undefined;
       return { ok: false, error: status ? problem(status) : 'unavailable' };
     }
+    // A concurrent disconnect after createPost cannot authorize a second
+    // GraphQL grants request or a success acknowledgement.
+    if (!(await c.mayWrite())) return { ok: false, error: 'unavailable' };
     const id = /^[A-Za-z0-9_-]{1,64}$/.test(created.id) ? created.id : undefined;
     const url = created.activity?.canonicalUri && /^https:\/\/fedizen\.net\//.test(created.activity.canonicalUri) ? created.activity.canonicalUri : undefined;
     let shared: 'confirmed' | 'missing' | 'unknown' = 'unknown';
     if (id) {
       try {
+        if (!(await c.mayWrite())) return { ok: false, error: 'unavailable' };
         const grants = await requestBonfireGraphQL({
           operation: 'query', document: POST_GRANTS_DOCUMENT, accessToken: c.token, variables: { id },
           validate: v => z.object({ post: z.object({ permissionGrants: z.array(z.object({ permission: z.string(), can: z.array(z.object({ id: z.string() })).nullish() })).nullish() }).nullable() }).parse(v).post?.permissionGrants,
@@ -1207,6 +1257,7 @@ export const createCirclePostOnFedizen = createServerFn({ method: 'POST' }).midd
         shared = circleReadCheck(grants, circleIds);
       } catch { /* posted; whether the circles can read it is unknown */ }
     }
+    if (!(await c.mayWrite())) return { ok: false, error: 'unavailable' };
     return { ok: true, shared, ...(url ? { url } : {}), ...(id ? { id } : {}) };
   });
 
@@ -1253,7 +1304,9 @@ export const attachGifOnFedizen = createServerFn({ method: 'POST' }).middleware(
       const file = k.pickFile(await k.gifItem(data.slug), limit);
       if (!file) return { ok: false, error: 'too-large' };
       const gif = await k.downloadGif(file.url, limit);
-      const r = await fedizenUpload(c.token, gif, `${data.slug}.gif`, data.description, limit);
+      if (!(await c.mayWrite())) return { ok: false, error: 'unavailable' };
+      const r = await fedizenUpload(c.token, gif, `${data.slug}.gif`, data.description, limit, c.mayWrite);
+      if (!(await c.mayWrite())) return { ok: false, error: 'unavailable' };
       if (!r.id) return { ok: false, error: r.status === 413 ? 'too-large' : problem(r.status) };
       await k.countShare(data.slug);
       return { ok: true, id: r.id };
@@ -1274,8 +1327,7 @@ export const deleteFedizenPost = createServerFn({ method: 'POST' }).middleware([
     assertFedizenSessionIntent(data.expectedAtlasUserId, context.userId);
     const c = await connection(context.userId, true);
     if ('error' in c) return { ok: false, error: c.error };
-    const { fedizenSend } = await import('./fedizen.server');
-    const r = await fedizenSend(c.token, 'DELETE', `/api/v1/statuses/${data.statusId}`);
+    const r = await c.send('DELETE', `/api/v1/statuses/${data.statusId}`);
     return r.status >= 200 && r.status < 300 ? { ok: true } : { ok: false, error: r.status === 404 ? 'not-found' : problem(r.status) };
   });
 
@@ -1311,8 +1363,7 @@ export const editFedizenPost = createServerFn({ method: 'POST' }).middleware([re
     assertFedizenSessionIntent(data.expectedAtlasUserId, context.userId);
     const c = await connection(context.userId, true);
     if ('error' in c) return { ok: false, error: c.error };
-    const { fedizenSend } = await import('./fedizen.server');
-    const r = await fedizenSend(c.token, 'PUT', `/api/v1/statuses/${data.statusId}`, { status: data.text, spoiler_text: data.cw });
+    const r = await c.send('PUT', `/api/v1/statuses/${data.statusId}`, { status: data.text, spoiler_text: data.cw });
     return r.status >= 200 && r.status < 300 ? { ok: true } : { ok: false, error: r.status === 404 ? 'not-found' : problem(r.status) };
   });
 
@@ -1323,8 +1374,7 @@ export const voteOnFedizenPoll = createServerFn({ method: 'POST' }).middleware([
     assertFedizenSessionIntent(data.expectedAtlasUserId, context.userId);
     const c = await connection(context.userId, true);
     if ('error' in c) return { ok: false, error: c.error };
-    const { fedizenSend } = await import('./fedizen.server');
-    const r = await fedizenSend(c.token, 'POST', `/api/v1/polls/${data.pollId}/votes`, { choices: [...new Set(data.choices)] });
+    const r = await c.send('POST', `/api/v1/polls/${data.pollId}/votes`, { choices: [...new Set(data.choices)] });
     if (r.status < 200 || r.status >= 300) return { ok: false, error: r.status === 422 ? 'closed' : problem(r.status) };
     const poll = r.data ? pollOf({ ...(r.data as object), id: data.pollId } as never) : null;
     return { ok: true, ...(poll ? { poll } : {}) };
@@ -1443,8 +1493,7 @@ export const answerFollowRequest = createServerFn({ method: 'POST' }).middleware
     assertFedizenSessionIntent(data.expectedAtlasUserId, context.userId);
     const c = await connection(context.userId, true);
     if ('error' in c) return { ok: false, error: c.error };
-    const { fedizenSend } = await import('./fedizen.server');
-    const r = await fedizenSend(c.token, 'POST', `/api/v1/follow_requests/${data.accountId}/${data.accept ? 'authorize' : 'reject'}`);
+    const r = await c.send('POST', `/api/v1/follow_requests/${data.accountId}/${data.accept ? 'authorize' : 'reject'}`);
     return r.status >= 200 && r.status < 300 ? { ok: true } : { ok: false, error: problem(r.status) };
   });
 
@@ -1509,8 +1558,7 @@ export const muteFedizenAccount = createServerFn({ method: 'POST' }).middleware(
     if ('error' in c) return { ok: false, error: c.error };
     const id = await accountIdFor(c.token, data);
     if (typeof id !== 'string') return { ok: false, error: id.error };
-    const { fedizenSend } = await import('./fedizen.server');
-    const r = await fedizenSend(c.token, 'POST', `/api/v1/accounts/${id}/${data.on ? 'mute' : 'unmute'}`);
+    const r = await c.send('POST', `/api/v1/accounts/${id}/${data.on ? 'mute' : 'unmute'}`);
     if (r.status < 200 || r.status >= 300) return { ok: false, error: problem(r.status) };
     (await import('./moderation-cache.server')).forgetModeration(context.userId);
     return { ok: true };
@@ -1553,8 +1601,7 @@ export const reportOnFedizen = createServerFn({ method: 'POST' }).middleware([re
     if ('error' in c) return { ok: false, error: c.error };
     const id = await accountIdFor(c.token, data);
     if (typeof id !== 'string') return { ok: false, error: id.error };
-    const { fedizenSend } = await import('./fedizen.server');
-    const r = await fedizenSend(c.token, 'POST', '/api/v1/reports', {
+    const r = await c.send('POST', '/api/v1/reports', {
       account_id: id, ...(data.statusIds.length ? { status_ids: data.statusIds } : {}), comment: data.comment, category: data.category, forward: data.forward,
     });
     return r.status >= 200 && r.status < 300 ? { ok: true } : { ok: false, error: problem(r.status) };

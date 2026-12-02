@@ -82,7 +82,7 @@ export const setFediFollow = createServerFn({ method: 'POST' }).middleware([requ
     // A remote disconnect can finish while WebFinger/account lookup waits.
     // A second canonical check fences the write BEFORE non-repeatable egress.
     if (!(await authority.mayWrite())) return { ok: false, error: 'unavailable' };
-    const r = await fedizenSend(t.access_token, 'POST', `/api/v1/accounts/${who.id}/${data.on ? 'follow' : 'unfollow'}`);
+    const r = await fedizenSend(t.access_token, 'POST', `/api/v1/accounts/${who.id}/${data.on ? 'follow' : 'unfollow'}`, undefined, () => authority.mayWrite());
     // Provider may already have committed; do not acknowledge a success
     // to a newer/withdrawn owner grant or retry a possibly committed Follow.
     if (!(await authority.mayWrite())) return { ok: false, error: 'unavailable' };

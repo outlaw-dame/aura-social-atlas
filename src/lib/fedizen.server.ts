@@ -1388,7 +1388,9 @@ export async function fedizenTranslateStatus(
   return valid() ? answer : { status: 401, data: null };
 }
 
-export async function fedizenSend(token: string, method: 'POST' | 'PUT' | 'DELETE', path: string, body?: Record<string, unknown>): Promise<{ status: number; data: Record<string, unknown> | null }> {
+export async function fedizenSend(token: string, method: 'POST' | 'PUT' | 'DELETE', path: string, body?: Record<string, unknown>,
+  ownerPermit?: import('./owner-write-guard.server').OwnerWriteGuard,
+): Promise<{ status: number; data: Record<string, unknown> | null }> {
   const route = WRITES.find(w => w.method === method && w.match.test(path));
   if (!route) throw new Error('Unsupported Fedizen write path.');
   if (!route.body !== !body) throw new Error('Unsupported Fedizen write body.');
@@ -1404,6 +1406,20 @@ export async function fedizenSend(token: string, method: 'POST' | 'PUT' | 'DELET
   // Whatever this account changes, its earlier reads may no longer be true (its own like, boost or reply).
   forgetAccountReads(account);
   if (!(await spendFedizenBudget('rest', fedizenInstanceBudget))) return { status: 429, data: null }; // No cross-replica overrun
+  // The owner-grant check is deliberately AFTER the bounded Retry-After/budget
+  // waits and directly BEFORE the single non-idempotent HTTP dispatch. Even
+  // if another replica disconnects during admission, zero write bytes leave.
+  if (ownerPermit) {
+    let authorized = false;
+    try { authorized = (await ownerPermit()) === true; } catch { /* deny */ }
+    if (!authorized) return { status: 401, data: null };
+  }
+  // The awaited SQL witness can overlap a fresh provider Retry-After or a
+  // same-process disconnect. Check again in the same dispatch boundary.
+  if (!isUsableAccountGrant(account) || !isCurrentGrantEpoch(account, grantEpoch))
+    return { status: 401, data: null };
+  if (waitLeft(account) > 0 || fedizenInstanceBudget.isCoolingDown())
+    return { status: 429, data: null };
   let response: Response;
   try {
     response = await fetch(`${FEDIZEN}${path}`, {
@@ -1458,7 +1474,9 @@ export const MEDIA_UPLOAD_TYPES = ['image/jpeg', 'image/png', 'image/gif', 'vide
  * Uploads one file to Fedizen (POST /api/v2/media, multipart, as Mastodon's API takes it), with its alt text. Only the
  * types Fedizen stores as images or video, at most `maxBytes`. Answers the media id to attach to a post.
  */
-export async function fedizenUpload(token: string, file: Blob, name: string, description: string, maxBytes: number): Promise<{ status: number; id?: string; preview?: string }> {
+export async function fedizenUpload(token: string, file: Blob, name: string, description: string, maxBytes: number,
+  ownerPermit?: import('./owner-write-guard.server').OwnerWriteGuard,
+): Promise<{ status: number; id?: string; preview?: string }> {
   if (!MEDIA_UPLOAD_TYPES.includes(file.type)) throw new Error('Unsupported Fedizen upload type.');
   if (file.size <= 0 || file.size > maxBytes) throw new Error('Unsupported Fedizen upload size.');
   if (description.length > 1500) throw new Error('Unsupported Fedizen upload description.');
@@ -1473,6 +1491,17 @@ export async function fedizenUpload(token: string, file: Blob, name: string, des
   }
   if (!isUsableAccountGrant(account) || !isCurrentGrantEpoch(account, grantEpoch)) return { status: 401 };
   if (!(await spendFedizenBudget('rest', fedizenInstanceBudget))) return { status: 429 }; // Before unrepeatable upload
+  // Multipart preparation and budget admission can outlive the canonical
+  // owner grant. Refuse the upload at the last awaited boundary before fetch.
+  if (ownerPermit) {
+    let authorized = false;
+    try { authorized = (await ownerPermit()) === true; } catch { /* deny */ }
+    if (!authorized) return { status: 401 };
+  }
+  if (!isUsableAccountGrant(account) || !isCurrentGrantEpoch(account, grantEpoch))
+    return { status: 401 };
+  if (waitLeft(account) > 0 || fedizenInstanceBudget.isCoolingDown())
+    return { status: 429 };
   let response: Response;
   try {
     response = await fetch(`${FEDIZEN}/api/v2/media`, {
