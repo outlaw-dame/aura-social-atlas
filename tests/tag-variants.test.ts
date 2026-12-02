@@ -51,8 +51,8 @@ describe('a post brought in by a hashtag reads like any followed hashtag', () =>
 describe('spellings come and go with the hashtag', () => {
   test('following a hashtag follows its spellings; unfollowing removes them unless still needed', () => {
     const fns = readFileSync('src/lib/fedizen.functions.ts', 'utf8');
-    expect(fns).toMatch(/if \(on\) await f\.followSpellings\(userId, token, tag\)/);
-    expect(fns).toMatch(/await f\.unfollowSpellings\(userId, token, tag, followed\)/);
+    expect(fns).toMatch(/if \(on\) await f\.followSpellings\(userId, token, tag, mayWrite\)/);
+    expect(fns).toMatch(/await f\.unfollowSpellings\(userId, token, tag, followed, mayWrite\)/);
     const server = readFileSync('src/lib/fedibuzz-follows.server.ts', 'utf8');
     // Kept: any another followed hashtag brings in, or followed as a hashtag of its own.
     expect(server).toMatch(/const keep = new Set\(\[\.\.\.followedTags\.map\(t => t\.toLowerCase\(\)\), \.\.\.\[\.\.\.all\.entries\(\)\]\.filter\(\(\[t\]\) => t !== key\)\.flatMap\(\(\[, v\]\) => v\)\]\);/);
@@ -74,7 +74,7 @@ describe('review fixes', () => {
   });
   test("unfollowing a hashtag keeps its relay while another followed hashtag brings it in as a spelling", () => {
     const fns = readFileSync('src/lib/fedizen.functions.ts', 'utf8');
-    expect(fns).toMatch(/if \(relay && !on && !\(await f\.neededAsSpelling\(userId, relay\.key\)\)\) await f\.followRelay\(token, relay, false\)/);
+    expect(fns).toMatch(/if \(relay && !on && !\(await f\.neededAsSpelling\(userId, relay\.key\)\)\) await f\.followRelay\(token, relay, false, mayWrite\)/);
     const server = readFileSync('src/lib/fedibuzz-follows.server.ts', 'utf8');
     expect(server).toMatch(/for \(const \[t, vs\] of await storedVariants\(userId\)\) if \(t !== key && vs\.includes\(key\)\) return true;/);
   });
