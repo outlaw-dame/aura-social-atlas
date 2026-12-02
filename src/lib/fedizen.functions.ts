@@ -129,6 +129,8 @@ export const getFedizenMessages = createServerFn({ method: 'GET' }).middleware([
   const { beginOwnerReadBatch } = await import('./fedizen-owner-batch-witness.server');
   const ownerBatch = await beginOwnerReadBatch(context.userId, t);
   if (!ownerBatch) return { connected: true, conversations: [], error: 'unavailable' };
+  const { withOwnerReadDispatch } = await import('./owner-read-dispatch.server');
+  return withOwnerReadDispatch(context.userId, t, ownerBatch, async () => {
   const r = await fedizenGet(t.access_token, '/api/v1/conversations?limit=30', { freshProvider: true });
   if (r.status !== 200) return {
     connected: true, conversations: [], error: r.status === 401 ? 'expired' : 'unavailable',
@@ -138,6 +140,7 @@ export const getFedizenMessages = createServerFn({ method: 'GET' }).middleware([
   if (!(await ownerBatch.mayPublish()))
     return { connected: true, conversations: [], error: 'unavailable' };
   return { connected: true, conversations: fromConversations(r.data as never) };
+  });
 });
 
 export type FedizenHome = {
@@ -175,6 +178,8 @@ export const getFedizenHome = createServerFn({ method: 'GET' }).middleware([requ
     connected: true, accountHandle: t.account_handle,
     nativeReadEnabled: false, posts: [], notices: [], error: 'unavailable',
   };
+  const { withOwnerReadDispatch } = await import('./owner-read-dispatch.server');
+  return withOwnerReadDispatch(context.userId, t, ownerBatch, async () => {
   // A freshly opened personalized Home needs current provider authorization,
   // not an older Atlas process-microcached response (#344). This costs one
   // provider GET per source on opening, not one GET per rendered status.
@@ -215,6 +220,7 @@ export const getFedizenHome = createServerFn({ method: 'GET' }).middleware([requ
     ...(home.next ? { next: home.next } : {}),
     error,
   };
+  });
 });
 
 /**
@@ -235,6 +241,8 @@ export const getGroupedNotifications = createServerFn({ method: 'GET' }).middlew
     const { beginOwnerReadBatch } = await import('./fedizen-owner-batch-witness.server');
     const ownerBatch = await beginOwnerReadBatch(context.userId, t);
     if (!ownerBatch) return { groups: [], error: 'unavailable' };
+    const { withOwnerReadDispatch } = await import('./owner-read-dispatch.server');
+    return withOwnerReadDispatch(context.userId, t, ownerBatch, async () => {
     const types = (FILTER_TYPES[data.filter] ?? []).map(x => `&types%5B%5D=${x}`).join('');
     // #344: reopen notifications under CURRENT Fedizen moderation/visibility,
     // not another request's process-microcached notification bodies.
@@ -251,6 +259,7 @@ export const getGroupedNotifications = createServerFn({ method: 'GET' }).middlew
     if (!(await ownerBatch.mayPublish()))
       return { groups: [], error: 'unavailable' };
     return { groups: withFaces, ...(r.next ? { next: r.next } : {}) };
+    });
   });
 
 /** The reader's own Fedizen account id, from their handle (kept per handle for this server instance's life). */
@@ -363,6 +372,8 @@ export const getFedizenHomePage = createServerFn({ method: 'GET' }).middleware([
     const { beginOwnerReadBatch } = await import('./fedizen-owner-batch-witness.server');
     const ownerBatch = await beginOwnerReadBatch(context.userId, t);
     if (!ownerBatch) return { posts: [], error: 'unavailable' };
+    const { withOwnerReadDispatch } = await import('./owner-read-dispatch.server');
+    return withOwnerReadDispatch(context.userId, t, ownerBatch, async () => {
     // An older cursor is never certified by a current first-page digest.
     // Bypass the per-owner process microcache so every requested older page
     // is fetched under the current provider bearer. Still not a substitute
@@ -373,6 +384,7 @@ export const getFedizenHomePage = createServerFn({ method: 'GET' }).middleware([
     const posts = await withArticleAuthors(fromStatuses(r.data as never), 800, t.access_token);
     if (!(await ownerBatch.mayPublish())) return { posts: [], error: 'unavailable' };
     return { posts, ...(r.next ? { next: r.next } : {}) };
+    });
   });
 
 /**
@@ -389,6 +401,8 @@ export const getFedizenHomeLatest = createServerFn({ method: 'GET' }).middleware
     const { beginOwnerReadBatch } = await import('./fedizen-owner-batch-witness.server');
     const ownerBatch = await beginOwnerReadBatch(context.userId, t);
     if (!ownerBatch) return { posts: [], error: 'unavailable' };
+    const { withOwnerReadDispatch } = await import('./owner-read-dispatch.server');
+    return withOwnerReadDispatch(context.userId, t, ownerBatch, async () => {
     // This background first-page poll does NOT certify all older windows,
     // but must not reuse a previous process-owned 200 after remote delete,
     // audience change or moderation; upstream 429 stays a refusal (#344).
@@ -407,6 +421,7 @@ export const getFedizenHomeLatest = createServerFn({ method: 'GET' }).middleware
     ]);
     if (!(await ownerBatch.mayPublish())) return { posts: [], error: 'unavailable' };
     return { posts, ...(r.next ? { next: r.next } : {}), ...(notices ? { notices } : {}) };
+    });
   });
 
 /** Feed enrichment lives in feed-enrich.server.ts (shared with native Bonfire Home); loaded on the server only. */
@@ -1414,6 +1429,8 @@ export const getFedizenThread = createServerFn({ method: 'GET' }).middleware([re
     // An old bearer captured on a different worker must not start a NEW
     // private conversation request after the canonical grant was withdrawn.
     if (!ownerBatch) return { ...empty, error: 'unavailable' };
+    const { withOwnerReadDispatch } = await import('./owner-read-dispatch.server');
+    return withOwnerReadDispatch(context.userId, c.grant, ownerBatch, async () => {
     // Opening a conversation is what the reader is waiting on: it may use the whole of Atlas's minute with Fedizen
     // and wait for room (fedizen-instance-budget.ts). Checking an open one for new replies is ordinary work.
     const opts = data.refresh ? {} : { foreground: true };
@@ -1459,6 +1476,7 @@ export const getFedizenThread = createServerFn({ method: 'GET' }).middleware([re
     if (!(await ownerBatch.mayPublish()))
       return { ...empty, error: 'unavailable' };
     return whole;
+    });
   });
 
 /** People asking to follow you: a locked account approves each one (Mastodon /follow_requests). */
