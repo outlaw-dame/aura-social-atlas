@@ -201,6 +201,13 @@ export async function requestBonfireGraphQL<T>(request: BonfireGraphQLRequest<T>
         try { permitted = (await authorizeMutation()) === true; } catch { /* deny */ }
         if (!permitted) throw new BonfireGraphQLError('http', 401);
       }
+      // Consent SQL may have awaited while another Fedizen route established
+      // Retry-After, or the local token was retired. No new mutation starts
+      // under either condition, even with an already-spent local budget slot.
+      if (!grantCurrent()) throw new BonfireGraphQLError('http', 401);
+      if (waitLeft(account) > 0 || fedizenGraphqlBudget.isCoolingDown())
+        throw new BonfireGraphQLError('http', 429);
+      if (signal?.aborted) throw new BonfireGraphQLError('cancelled');
       const pause = () => waitImpl(Math.random() * Math.min(1000, 200 * 2 ** attempt), signal);
       let response: Response;
       try {
