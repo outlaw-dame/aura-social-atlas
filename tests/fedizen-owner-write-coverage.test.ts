@@ -74,6 +74,17 @@ describe('P0 owner-grant write-path drift protection',()=>{
     expect(relay).toContain('if (!(await mayWrite())) return');
   });
 
+  test('profile Follow and Unfollow use the same last-mile grant guard after account lookup and rate admission',()=>{
+    const profile=readFileSync('src/lib/fedi-profile.functions.ts','utf8');
+    const start=profile.indexOf('export const setFediFollow =');
+    const end=profile.indexOf('\n  });',start);
+    const code=profile.slice(start,end);
+    expect(code).toContain('beginOwnerReadBatch(context.userId, t)');
+    expect(code).toContain('() => authority.mayWrite()');
+    expect(code.match(/authority.mayWrite\(\)/g)?.length).toBeGreaterThanOrEqual(3);
+    expect(code).not.toContain('retryFedizenSend(');
+  });
+
   test('no positive grant cache, process-wide writer token state, unbounded retries or SQL per content item',()=>{
     expect(owner).toContain('batch.mayWrite()');
     expect(owner).toContain('return false');
