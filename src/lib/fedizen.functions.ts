@@ -871,30 +871,37 @@ export const setTagFollow = createServerFn({ method: 'POST' }).middleware([requi
     const c = await connection(context.userId, true);
     if ('error' in c) return { ok: false, error: c.error };
     const { fedizenSend } = await import('./fedizen.server');
+    if (!(await c.mayWrite())) return { ok: false, error: 'unavailable' };
     const r = await fedizenSend(c.token, 'POST', `/api/v1/tags/${encodeURIComponent(data.tag)}/${data.on ? 'follow' : 'unfollow'}`);
+    if (!(await c.mayWrite())) return { ok: false, error: 'unavailable' };
     // Unfollowing a tag Fedizen has never seen answers 404: either way, it isn't followed.
     const notFound = !data.on && r.status === 404;
     if (!notFound && (r.status < 200 || r.status >= 300)) return { ok: false, error: problem(r.status) };
     // Behind the scenes, the tag's FediBuzz relay too, so posts with it from across the fediverse reach Fedizen
     // (fedibuzz-follows.server.ts). Best effort: the hashtag follow stands whether or not the relay answers.
-    await tagRelayFollow(context.userId, c.token, data.tag, data.on);
+    await tagRelayFollow(context.userId, c.token, data.tag, data.on, c.mayWrite);
+    // A native tag follow may have committed; do not acknowledge success
+    // after a concurrent grant withdrawal, nor retry any relay follow.
+    if (!(await c.mayWrite())) return { ok: false, error: 'unavailable' };
     return { ok: true, following: notFound ? false : typeof r.data?.following === 'boolean' ? r.data.following : data.on };
   });
 
-async function tagRelayFollow(userId: string, token: string, tag: string, on: boolean) {
+async function tagRelayFollow(userId: string, token: string, tag: string, on: boolean,
+  mayWrite: import('./owner-write-guard.server').OwnerWriteGuard) {
+  if (!(await mayWrite())) return;
   const [{ tagRelay }, f, { fedizenGet }] = await Promise.all([import('./fedibuzz'), import('./fedibuzz-follows.server'), import('./fedizen.server')]);
   const relay = tagRelay(tag);
-  if (relay && on) await f.followRelay(token, relay, true).catch(() => 'failed');
+  if (relay && on) await f.followRelay(token, relay, true, mayWrite).catch(() => 'failed');
   // Unfollowed: its relay goes too, unless another followed hashtag brings this one in as a spelling of itself.
-  if (relay && !on && !(await f.neededAsSpelling(userId, relay.key))) await f.followRelay(token, relay, false).catch(() => 'failed');
+  if (relay && !on && !(await f.neededAsSpelling(userId, relay.key))) await f.followRelay(token, relay, false, mayWrite).catch(() => 'failed');
   // Its other spellings (#PS5 → #PS5Pro, #PlayStation5) come and go with it (tag-variants.ts).
-  if (on) await f.followSpellings(userId, token, tag).catch(() => []);
+  if (on) await f.followSpellings(userId, token, tag, mayWrite).catch(() => []);
   else {
     const r = await fedizenGet(token, '/api/v1/followed_tags?limit=200').catch(() => null);
     const followed = r?.status === 200 ? (r.data as { name: string }[]).map(x => x.name.replace(/^#/, '')) : [];
-    await f.unfollowSpellings(userId, token, tag, followed).catch(() => undefined);
+    await f.unfollowSpellings(userId, token, tag, followed, mayWrite).catch(() => undefined);
   }
-  f.forgetRelayFollows(userId);
+  if (await mayWrite()) f.forgetRelayFollows(userId);
 }
 
 /**
@@ -955,23 +962,33 @@ export const syncTagRelays = createServerFn({ method: 'POST' }).middleware([requ
     const t = await tokenFor(context.userId);
     if (!t) return { followed: 0, error: 'not-connected' };
     if (!hasScope(t.scope, 'write')) return { followed: 0, error: 'needs-permission' };
+    const [{ beginOwnerReadBatch }, { ownerWriteGuard }] = await Promise.all([
+      import('./fedizen-owner-batch-witness.server'), import('./owner-write-guard.server'),
+    ]);
+    const batch = await beginOwnerReadBatch(context.userId, t);
+    if (!batch) return { followed: 0, error: 'unavailable' };
+    const mayWrite = ownerWriteGuard(batch);
     const f = await import('./fedibuzz-follows.server');
     const [tags, follows] = await Promise.all([
       fedizenGet(t.access_token, '/api/v1/followed_tags?limit=200').catch(() => null),
       f.relayFollows(context.userId, t.access_token, t.account_handle),
     ]);
     if (!tags || tags.status !== 200 || !follows.complete) return { followed: 0 };
+    if (!(await mayWrite())) return { followed: 0, error: 'unavailable' };
     const names = (tags.data as { name: string }[]).map(x => x.name.replace(/^#/, ''));
     let followed = 0;
     for (const relay of f.missingTagRelays(names, follows)) {
-      const state = await f.followRelay(t.access_token, relay, true).catch(() => 'failed' as const);
+      if (!(await mayWrite())) return { followed: 0, error: 'unavailable' };
+      const state = await f.followRelay(t.access_token, relay, true, mayWrite).catch(() => 'failed' as const);
       if (state === 'following' || state === 'requested') followed++;
     }
     // Hashtags followed before Atlas looked for their other spellings: a few at a time.
     const stored = await f.storedVariants(context.userId);
     for (const name of names.filter(n => !stored.has(n.toLowerCase())).slice(0, 3)) {
-      followed += (await f.followSpellings(context.userId, t.access_token, name).catch(() => [])).length;
+      if (!(await mayWrite())) return { followed: 0, error: 'unavailable' };
+      followed += (await f.followSpellings(context.userId, t.access_token, name, mayWrite).catch(() => [])).length;
     }
+    if (!(await mayWrite())) return { followed: 0, error: 'unavailable' };
     if (followed) f.forgetRelayFollows(context.userId);
     return { followed };
   });
