@@ -217,19 +217,25 @@ export function nativeDetailsQueryKey(
 export function withNativeDetails(
   native: NativeBonfireSnapshot | undefined,
   details: Readonly<Record<string, FedizenPost>> | undefined,
+  deniedStatusIds: readonly string[] = [],
 ): NativeBonfireSnapshot | undefined {
-  if (!native || !details || native.status !== 'available') return native;
+  if (!native || native.status !== 'available' || (!details && !deniedStatusIds.length)) return native;
+  const denied = new Set(deniedStatusIds);
   let changed = false;
-  const posts = native.posts.map(p => {
-    const rest = p.statusRef ? details[p.statusRef] : undefined;
-    if (!rest) return p;
+  const posts = native.posts.flatMap(p => {
+    if ((p.statusRef && denied.has(p.statusRef)) || (p.statusId && denied.has(p.statusId))) {
+      changed = true;
+      return [];
+    }
+    const rest = p.statusRef ? details?.[p.statusRef] : undefined;
+    if (!rest) return [p];
     changed = true;
     const { statusRef: _drop, ...card } = rest;
-    return {
+    return [{
       ...card,
       id: p.id,
       ...(p.relayed ? { relayed: p.relayed } : boostFields(p.booster, p.boostedBy)),
-    };
+    }];
   });
   return changed ? { ...native, posts } : native;
 }
