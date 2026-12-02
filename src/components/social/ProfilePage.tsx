@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { Link } from '@tanstack/react-router';
-import { Bookmark, CalendarDays, Heart, Check, CircleDashed, CircleUserRound, Image, Link2, MapPin, PenLine, Star, X } from 'lucide-react';
+import { Bookmark, CalendarDays, Check, CircleDashed, CircleUserRound, Image, Link2, Loader2, MapPin, PenLine, Star, Users, X } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { useAtlasAuth } from './AuthState';
 import { IdentityAvatar } from './IdentityAvatar';
@@ -10,7 +10,14 @@ import { ProfileImagePicker } from './ProfileImagePicker';
 import { BIO_MAX, isWebsite, LOCATION_MAX, NAME_MAX, WEBSITE_MAX } from '@/lib/fedizen-profile';
 import { extractHashtags, hashtagLabel, hashtagUrl, linkifyHashtags, TagText } from '@/lib/hashtags';
 import { DesktopCollections } from './CollectionsDesktop';
-import { DesktopCircles, DesktopLiked, DesktopSaved } from './SavedAndCircles';
+import { DesktopCircles, DesktopSaved } from './SavedAndCircles';
+import { FeedPostCard, useFeedPostActions } from './FeedPostCard';
+import { FilterPlaceProvider } from './useIntelligence';
+import { OlderFooter } from './OlderFooter';
+import { useLoadMoreSentinel } from './useOlderPages';
+import { useMyActivity, useMyGroups } from './useMyActivity';
+import { GroupCard } from './GroupsPage';
+import { FEED_PROBLEM } from './useFeeds';
 import type { Collection } from '@/lib/collections';
 import { activityLabel, DEFAULT_ACTIVITY_FILTER, profileSections, type ActivityFilter, type ProfileSection } from './profile-sections';
 
@@ -20,10 +27,10 @@ import { activityLabel, DEFAULT_ACTIVITY_FILTER, profileSections, type ActivityF
 const empty: Record<ProfileSection, { icon: typeof PenLine; title: string; detail: string }> = {
   Activity: { icon: PenLine, title: 'No activity yet', detail: 'Your public posts, quote posts, replies and boosts on Fedizen will appear here.' },
   Featured: { icon: Star, title: 'Nothing featured yet', detail: 'Feature hashtags from a hashtag’s page or from Edit profile, and people from their profiles, to show them here.' },
-  Media: { icon: Image, title: 'No media yet', detail: 'Photos and videos you share will appear here.' },
+  Media: { icon: Image, title: 'No media yet', detail: 'Photos, videos and sounds you post will appear here.' },
   Collections: { icon: Image, title: 'No collections yet', detail: '' },
   Saved: { icon: Bookmark, title: 'Nothing saved yet', detail: 'Posts you save on Fedizen. Each keeps the audience its author chose.' },
-  Liked: { icon: Heart, title: 'No likes yet', detail: 'Posts you like will be here.' },
+  Groups: { icon: Users, title: 'No groups yet', detail: 'Groups you join on Fedizen will appear here.' },
   Circles: { icon: CircleDashed, title: 'No circles yet', detail: 'Circles group the people you know, like colleagues, friends or locals, so you choose who sees and replies to each post. Circles you make on Fedizen will appear here.' },
 };
 
@@ -157,7 +164,6 @@ export function ProfilePage({ initialSection = 'Activity', onOpenCollection }: {
     </div>
 
     <section id="profile-panel" role="tabpanel" aria-labelledby={`profile-tab-${section.toLowerCase()}`} className="pt-8">
-      {section === 'Activity' && identity.isFedizen && <p className="mb-4 text-sm text-muted-foreground">Your Fedizen identity and counts are live. This profile's activity panel is not yet synced; use <Link to="/feeds" className="text-accent underline">Following</Link> to view your authorized feed.</p>}
       {section === 'Activity' && <div className="mb-6 flex flex-wrap items-center gap-2" role="group" aria-label="Show in Activity">
         <span className="mr-1 text-xs text-muted-foreground">Showing {activityLabel(filter)}</span>
         {(['replies', 'boosts'] as const).map(k => <Button key={k} size="sm" variant="ghost" aria-pressed={filter[k]} onClick={() => setFilter(f => ({ ...f, [k]: !f[k] }))}
@@ -171,12 +177,45 @@ export function ProfilePage({ initialSection = 'Activity', onOpenCollection }: {
       </div> : <Empty icon={e.icon} title={e.title} detail={e.detail} />)}
       {section === 'Collections' && <DesktopCollections onOpen={onOpenCollection} />}
       {section === 'Circles' && <DesktopCircles />}
-      {section === 'Liked' && <DesktopLiked />}
       {section === 'Saved' && <DesktopSaved />}
-      {!['Featured', 'Collections', 'Saved', 'Liked', 'Circles'].includes(section) && <Empty icon={e.icon} title={e.title} detail={e.detail} />}
+      {section === 'Groups' && <MyGroups empty={<Empty icon={e.icon} title={e.title} detail={e.detail} />} />}
+      {(section === 'Activity' || section === 'Media') && (identity.connected
+        ? <MyActivity filter={section === 'Media' ? 'media' : filter} empty={<Empty icon={e.icon} title={e.title} detail={e.detail} />} />
+        : <Empty icon={e.icon} title={e.title} detail={e.detail} />)}
     </section>
     <footer className="mt-10 border-t border-border pt-5"><Button variant="ghost" size="sm" className="text-muted-foreground" onClick={() => { void signOut(); }}>Sign out</Button></footer>
 
     {editing && <EditProfileDialog onClose={() => setEditing(false)} fedizen={identity.connected ? fedizen : null} />}
   </div>;
+}
+
+/** Your posts, quote posts, replies and boosts from Fedizen (Activity), or those with media (Media), newest first;
+ *  older ones load as you near the end. Each can be acted on as anywhere else in Atlas. */
+function MyActivity({ filter, empty }: { filter: ActivityFilter | 'media'; empty: React.ReactNode }) {
+  const a = useMyActivity(true, filter);
+  const actions = useFeedPostActions();
+  const end = useLoadMoreSentinel(a.hasMore && !a.moreFailed && !a.loading, a.loadMore);
+  if (a.loading) return <p className="flex items-center gap-2 py-8 text-sm text-muted-foreground"><Loader2 className="size-4 animate-spin" />Loading your posts from Fedizen…</p>;
+  if (a.error && !a.posts.length) return <p className="py-8 text-sm text-muted-foreground">{FEED_PROBLEM[a.error as keyof typeof FEED_PROBLEM] ?? FEED_PROBLEM.unavailable} <Button variant="link" size="sm" className="px-1" onClick={a.retry}>Try again</Button></p>;
+  return <>
+    {actions.error && <p role="alert" className="mb-3 text-sm text-destructive">{actions.error}</p>}
+    {a.posts.length ? <FilterPlaceProvider place="account"><div className="space-y-6">
+      {a.posts.map(p => <FeedPostCard key={p.id} post={p} actions={actions} />)}
+    </div></FilterPlaceProvider> : !a.hasMore && empty}
+    {a.hasMore && <OlderFooter sentinel={end} loading={a.loadingMore} failed={a.moreFailed} retry={a.loadMore} />}
+    {actions.dialog}
+  </>;
+}
+
+/** The groups you've joined on Fedizen. */
+function MyGroups({ empty }: { empty: React.ReactNode }) {
+  const q = useMyGroups(true);
+  if (q.isLoading) return <p className="flex items-center gap-2 py-8 text-sm text-muted-foreground"><Loader2 className="size-4 animate-spin" />Loading your groups…</p>;
+  if (q.isError || q.data?.error) return <p className="py-8 text-sm text-muted-foreground">Fedizen couldn’t list your groups right now. <Button variant="link" size="sm" className="px-1" onClick={() => q.refetch()}>Try again</Button></p>;
+  const groups = q.data?.groups ?? [];
+  if (!groups.length) return <>{empty}</>;
+  return <>
+    <ul className="grid grid-cols-[minmax(0,1fr)] gap-3 sm:grid-cols-2">{groups.map(g => <li key={g.id}><GroupCard g={g} /></li>)}</ul>
+    {q.data && !q.data.complete && <p className="mt-4 text-xs text-muted-foreground">Fedizen is still checking some groups; more may appear shortly.</p>}
+  </>;
 }

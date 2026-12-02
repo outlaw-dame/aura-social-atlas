@@ -9,6 +9,8 @@
 import { isPublicHttpsUrl } from './article-author';
 
 export type FedizenViewer = {
+  /** Fedizen's id for the account (Mastodon API), for reading its own posts. */
+  id: string;
   handle: string;
   name: string;
   avatar: string | null;
@@ -37,7 +39,7 @@ function displayName(raw: unknown, fallback: string): string {
 export function parseFedizenViewer(payload: unknown): FedizenViewer | null {
   if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return null;
   const a = payload as Record<string, unknown>;
-  if (typeof a.id !== 'string' || !a.id || a.id.length > 128) return null;
+  if (typeof a.id !== 'string' || !/^[A-Za-z0-9_-]{1,64}$/.test(a.id)) return null;
   if (typeof a.acct !== 'string') return null;
   const acct = a.acct.replace(/^@/, '').trim();
   if (!/^[a-z0-9_.-]{1,64}(?:@fedizen\.net)?$/i.test(acct)) return null;
@@ -49,6 +51,7 @@ export function parseFedizenViewer(payload: unknown): FedizenViewer | null {
   const placeholder = avatar && new URL(avatar).hostname === 'fedizen.net' &&
     new URL(avatar).pathname === '/images/avatar.png';
   return {
+    id: a.id,
     handle,
     name: displayName(a.display_name, localName),
     avatar: placeholder ? null : avatar,

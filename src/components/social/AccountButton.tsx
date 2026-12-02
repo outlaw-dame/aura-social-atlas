@@ -5,7 +5,6 @@ import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
-  DropdownMenuLabel,
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
@@ -53,15 +52,16 @@ export function AccountButton() {
         </Button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end" className="w-56">
-        <DropdownMenuLabel className="normal-case">
-          <div className="flex items-center gap-2">
+        {/* Your name and handle open your profile, as the account menu does on Mastodon and Bluesky. */}
+        <DropdownMenuItem asChild className="cursor-pointer">
+          <Link to="/profile" aria-label={`Your profile, ${name}`}>
             <IdentityAvatar src={identity.avatar} name={name} className="size-9 atlas-avatar object-cover" />
             <div className="min-w-0">
               <div className="truncate text-sm font-medium">{name}</div>
               <div className="truncate text-xs opacity-70">{identity.handle}</div>
             </div>
-          </div>
-        </DropdownMenuLabel>
+          </Link>
+        </DropdownMenuItem>
         <DropdownMenuSeparator />
         <DropdownMenuItem onSelect={() => void signOut()}>
           <LogOut className="size-4" aria-hidden />
