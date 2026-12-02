@@ -107,7 +107,8 @@ describe('P0 #344 native status-detail hydration', () => {
     expect(hook).toContain('qc.getQueryState(key)?.dataUpdateCount ?? 0');
     expect(hook).toContain('qc.getQueryState(nativeKey)?.dataUpdateCount ?? 0');
     expect(hook).not.toContain('nativeDetailsQueryKey(id, q.dataUpdatedAt');
-    expect(hook).toContain('native: withNativeDetails(merged, verifiedDetails)');
+    expect(hook).toContain('withNativeDetails(merged, verifiedDetails?.posts, verifiedDetails?.deniedStatusIds)');
+    expect(hook).toContain("verifiedDetails.status !== 'available' && verifiedDetails.status !== 'unavailable'");
     expect(hook).not.toContain('setReadDetails');
     expect(hook).not.toContain('readDetails[');
     expect(hook).toContain('details.isFetchedAfterMount && details.isSuccess');
