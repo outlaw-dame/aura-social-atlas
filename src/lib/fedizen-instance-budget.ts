@@ -24,7 +24,9 @@
  * throttling), and a 429 from Fedizen stops reads for everyone until its Retry-After passes, since it is one limit.
  *
  * This scheduling pool is per-process. In verified distributed mode, the separate service-only PostgreSQL
- * shared budget also claims a global slot before HTTP dispatch across every Atlas replica.
+ * shared budget also claims a global slot before HTTP dispatch across every Atlas replica, by the same class rule
+ * and constants (supabase/migrations/20261202060000_fedizen_shared_budget_classes.sql; parity is tested request by
+ * request in scripts/test-fedizen-shared-budget-classes-postgres.mjs).
  * Never enable >1 shared-egress replica with this local pool alone (#325).
  */
 export type BudgetClass = 'priority' | 'ordinary' | 'detail' | 'background';

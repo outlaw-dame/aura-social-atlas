@@ -18,6 +18,9 @@ on:
       - 'scripts/test-fedizen-owner-batch-witness-postgres.mjs'
       - 'supabase/migrations/20261201091500_fedizen_shared_instance_budget.sql'
       - 'scripts/test-fedizen-shared-budget-postgres.mjs'
+      - 'supabase/migrations/20261202060000_fedizen_shared_budget_classes.sql'
+      - 'scripts/test-fedizen-shared-budget-classes-postgres.mjs'
+      - 'src/lib/fedizen-instance-budget.ts'
       - 'supabase/migrations/20261202033000_atlas_push_relay_consent.sql'
       - 'scripts/test-atlas-push-consent-postgres.mjs'
       - 'src/integrations/supabase/types.ts'
@@ -43,6 +46,9 @@ on:
       - 'scripts/test-fedizen-owner-batch-witness-postgres.mjs'
       - 'supabase/migrations/20261201091500_fedizen_shared_instance_budget.sql'
       - 'scripts/test-fedizen-shared-budget-postgres.mjs'
+      - 'supabase/migrations/20261202060000_fedizen_shared_budget_classes.sql'
+      - 'scripts/test-fedizen-shared-budget-classes-postgres.mjs'
+      - 'src/lib/fedizen-instance-budget.ts'
       - 'supabase/migrations/20261202033000_atlas_push_relay_consent.sql'
       - 'scripts/test-atlas-push-consent-postgres.mjs'
       - 'src/integrations/supabase/types.ts'
@@ -102,6 +108,10 @@ jobs:
         env:
           ATLAS_MIGRATION_TEST_DATABASE_URL: postgres://postgres:temporary-ci-only@localhost:5432/atlas_migration_test
         run: bun scripts/test-fedizen-shared-budget-postgres.mjs
+      - name: Prove class-tagged shared budget matches the per-process pool across two PostgreSQL sessions
+        env:
+          ATLAS_MIGRATION_TEST_DATABASE_URL: postgres://postgres:temporary-ci-only@localhost:5432/atlas_migration_test
+        run: bun scripts/test-fedizen-shared-budget-classes-postgres.mjs
       - name: Prove owner-scoped durable grant publication witness across SQL sessions
         env:
           ATLAS_MIGRATION_TEST_DATABASE_URL: postgres://postgres:temporary-ci-only@localhost:5432/atlas_migration_test
