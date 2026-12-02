@@ -11,6 +11,9 @@ ALTER TABLE public.atlas_push_relays
   ADD CONSTRAINT atlas_push_relay_owner_id_unique UNIQUE (user_id, relay_id);
 ALTER TABLE public.atlas_push_devices
   ADD COLUMN relay_id text NOT NULL,
+  ADD COLUMN enrollment_id uuid NOT NULL,
+  ADD COLUMN ready boolean NOT NULL DEFAULT false,
+  ADD COLUMN reserved_at timestamptz NOT NULL DEFAULT now(),
   ADD CONSTRAINT atlas_push_device_relay_fk FOREIGN KEY (user_id, relay_id)
     REFERENCES public.atlas_push_relays(user_id, relay_id) ON DELETE CASCADE;
 
@@ -35,10 +38,11 @@ FOR EACH ROW EXECUTE FUNCTION public.atlas_push_retire_grant();
 
 -- All writers lock grant first, then relay. No transaction spans provider I/O.
 CREATE FUNCTION public.atlas_push_reserve(
-  p_user_id uuid, p_generation uuid, p_hash text, p_candidate jsonb
+  p_user_id uuid, p_generation uuid, p_hash text, p_candidate jsonb, p_device jsonb, p_enrollment uuid
 ) RETURNS jsonb LANGUAGE plpgsql SECURITY INVOKER SET search_path = ''
 AS $fn$
 DECLARE current_relay public.atlas_push_relays%ROWTYPE;
+  affected integer;
 BEGIN
   PERFORM 1 FROM public.fedizen_connections
     WHERE user_id = p_user_id FOR UPDATE;
@@ -53,6 +57,20 @@ BEGIN
   SELECT * INTO current_relay FROM public.atlas_push_relays WHERE user_id = p_user_id FOR UPDATE;
   IF current_relay.grant_generation IS DISTINCT FROM p_generation
      OR current_relay.grant_sha256 IS DISTINCT FROM p_hash THEN RETURN NULL; END IF;
+  -- Expired incomplete enrollments cannot consume slots indefinitely.
+  DELETE FROM public.atlas_push_devices WHERE user_id = p_user_id AND NOT ready
+    AND reserved_at < pg_catalog.now() - interval '10 minutes';
+  IF NOT EXISTS (SELECT 1 FROM public.atlas_push_devices WHERE user_id = p_user_id
+    AND relay_id = current_relay.relay_id AND endpoint = p_device->>'endpoint')
+    AND (SELECT count(*) FROM public.atlas_push_devices WHERE user_id = p_user_id) >= 20
+    THEN RETURN NULL; END IF;
+  INSERT INTO public.atlas_push_devices(user_id,relay_id,endpoint,p256dh,auth,enrollment_id,ready)
+    VALUES(p_user_id,current_relay.relay_id,p_device->>'endpoint',p_device->>'p256dh',p_device->>'auth',p_enrollment,false)
+    ON CONFLICT(endpoint) DO UPDATE SET p256dh = EXCLUDED.p256dh, auth = EXCLUDED.auth,
+      enrollment_id = EXCLUDED.enrollment_id, ready = false, reserved_at = pg_catalog.now()
+    WHERE atlas_push_devices.user_id = p_user_id AND atlas_push_devices.relay_id = current_relay.relay_id;
+  GET DIAGNOSTICS affected = ROW_COUNT;
+  IF affected <> 1 THEN RETURN NULL; END IF;
   RETURN pg_catalog.to_jsonb(current_relay);
 END;
 $fn$;
@@ -61,7 +79,7 @@ $fn$;
 -- Endpoint conflict never reassigns an endpoint from another owner.
 CREATE FUNCTION public.atlas_push_finish(
   p_user_id uuid, p_generation uuid, p_hash text, p_relay_id text,
-  p_server_key text, p_alerts jsonb, p_policy text, p_device jsonb
+  p_server_key text, p_alerts jsonb, p_policy text, p_device jsonb, p_enrollment uuid
 ) RETURNS boolean LANGUAGE plpgsql SECURITY INVOKER SET search_path = ''
 AS $fn$
 DECLARE affected integer;
@@ -71,15 +89,11 @@ BEGIN
   PERFORM 1 FROM public.atlas_push_relays WHERE user_id = p_user_id AND relay_id = p_relay_id
     AND grant_generation = p_generation AND grant_sha256 = p_hash FOR UPDATE;
   IF NOT FOUND THEN RETURN false; END IF;
-  IF p_device IS NOT NULL THEN
-    IF NOT EXISTS (SELECT 1 FROM public.atlas_push_devices WHERE user_id = p_user_id
-      AND relay_id = p_relay_id AND endpoint = p_device->>'endpoint')
-      AND (SELECT count(*) FROM public.atlas_push_devices WHERE user_id = p_user_id) >= 20
-      THEN RETURN false; END IF;
-    INSERT INTO public.atlas_push_devices(user_id,relay_id,endpoint,p256dh,auth)
-      VALUES(p_user_id,p_relay_id,p_device->>'endpoint',p_device->>'p256dh',p_device->>'auth')
-      ON CONFLICT(endpoint) DO UPDATE SET p256dh = EXCLUDED.p256dh, auth = EXCLUDED.auth
-      WHERE atlas_push_devices.user_id = p_user_id AND atlas_push_devices.relay_id = p_relay_id;
+  IF p_device IS NOT NULL AND p_device <> 'null'::jsonb THEN
+    UPDATE public.atlas_push_devices SET ready = true
+      WHERE user_id = p_user_id AND relay_id = p_relay_id AND endpoint = p_device->>'endpoint'
+        AND p256dh = p_device->>'p256dh' AND auth = p_device->>'auth'
+        AND enrollment_id = p_enrollment AND NOT ready;
     GET DIAGNOSTICS affected = ROW_COUNT;
     IF affected <> 1 THEN RETURN false; END IF;
   END IF;
@@ -116,18 +130,18 @@ AS $fn$
   SELECT d.id,d.endpoint,d.p256dh,d.auth FROM public.atlas_push_devices d
   JOIN public.atlas_push_relays r ON r.user_id = d.user_id AND r.relay_id = d.relay_id
   WHERE r.user_id = p_user_id AND r.relay_id = p_relay_id AND r.grant_generation = p_generation
-    AND r.grant_sha256 = p_hash AND r.server_key IS NOT NULL
+    AND r.grant_sha256 = p_hash AND r.server_key IS NOT NULL AND d.ready
     AND public.atlas_fedizen_grant_matches(p_user_id,p_hash,p_generation)
   LIMIT 20;
 $fn$;
 REVOKE ALL ON FUNCTION public.atlas_push_retire_grant() FROM PUBLIC,anon,authenticated;
-REVOKE ALL ON FUNCTION public.atlas_push_reserve(uuid,uuid,text,jsonb) FROM PUBLIC,anon,authenticated;
-REVOKE ALL ON FUNCTION public.atlas_push_finish(uuid,uuid,text,text,text,jsonb,text,jsonb) FROM PUBLIC,anon,authenticated;
+REVOKE ALL ON FUNCTION public.atlas_push_reserve(uuid,uuid,text,jsonb,jsonb,uuid) FROM PUBLIC,anon,authenticated;
+REVOKE ALL ON FUNCTION public.atlas_push_finish(uuid,uuid,text,text,text,jsonb,text,jsonb,uuid) FROM PUBLIC,anon,authenticated;
 REVOKE ALL ON FUNCTION public.atlas_push_remove(uuid,text) FROM PUBLIC,anon,authenticated;
 REVOKE ALL ON FUNCTION public.atlas_push_current_devices(uuid,text,uuid,text) FROM PUBLIC,anon,authenticated;
 GRANT EXECUTE ON FUNCTION public.atlas_push_retire_grant() TO service_role;
-GRANT EXECUTE ON FUNCTION public.atlas_push_reserve(uuid,uuid,text,jsonb) TO service_role;
-GRANT EXECUTE ON FUNCTION public.atlas_push_finish(uuid,uuid,text,text,text,jsonb,text,jsonb) TO service_role;
+GRANT EXECUTE ON FUNCTION public.atlas_push_reserve(uuid,uuid,text,jsonb,jsonb,uuid) TO service_role;
+GRANT EXECUTE ON FUNCTION public.atlas_push_finish(uuid,uuid,text,text,text,jsonb,text,jsonb,uuid) TO service_role;
 GRANT EXECUTE ON FUNCTION public.atlas_push_remove(uuid,text) TO service_role;
 GRANT EXECUTE ON FUNCTION public.atlas_push_current_devices(uuid,text,uuid,text) TO service_role;
 CREATE FUNCTION public.atlas_push_current_relay(
