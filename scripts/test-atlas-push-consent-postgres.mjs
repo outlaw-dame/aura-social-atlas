@@ -17,10 +17,10 @@ const dev = suffix => ({endpoint:'https://fcm.googleapis.com/fcm/send/'+suffix,p
 const relay1 = 'a'.repeat(32), relay2 = 'b'.repeat(32), relay3 = 'c'.repeat(32);
 const reserve = async(s,u,g,h,r,d,n) => (await s.unsafe(
   'SELECT public.atlas_push_reserve($1::uuid,$2::uuid,$3::text,$4::jsonb,$5::jsonb,$6::uuid) AS result',
-  [u,g,h,JSON.stringify(candidate(r)),JSON.stringify(d),n]))[0].result;
+  [u,g,h,s.json(candidate(r)),s.json(d),n]))[0].result;
 const finish = async(s,u,g,h,r,d,n) => (await s.unsafe(
   "SELECT public.atlas_push_finish($1::uuid,$2::uuid,$3::text,$4::text,'server','{}'::jsonb,'all',$5::jsonb,$6::uuid) AS result",
-  [u,g,h,r,JSON.stringify(d),n]))[0].result;
+  [u,g,h,r,s.json(d),n]))[0].result;
 const remove = async(s,u,d) => (await s.unsafe('SELECT public.atlas_push_remove($1::uuid,$2::text) AS result',[u,d]))[0].result;
 const devices = (s,u,g,h,r) => s.unsafe('SELECT * FROM public.atlas_push_current_devices($1::uuid,$2::text,$3::uuid,$4::text)',[u,r,g,h]);
 const generation = async(s,u) => (await s.unsafe('SELECT cache_generation FROM public.fedizen_connections WHERE user_id=$1::uuid',[u]))[0].cache_generation;
