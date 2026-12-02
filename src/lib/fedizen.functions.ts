@@ -164,6 +164,8 @@ export type FedizenHome = {
    * server, home-keep.server.ts, or on this device): the page says how old it is and keeps checking for new posts.
    */
   savedAt?: number;
+  /** In the browser only: Home as kept on this device (home-snapshot.ts), shown until Fedizen answers. */
+  restored?: true;
 };
 export const getFedizenHome = createServerFn({ method: 'GET' }).middleware([requireSupabaseAuth])
   .inputValidator(d => z.object({ expectedAtlasUserId: z.string().uuid() }).parse(d))
