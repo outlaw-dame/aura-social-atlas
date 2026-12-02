@@ -66,7 +66,9 @@ describe('owner-private endpoint drift prevention', () => {
     const source=readFileSync('src/lib/fedi-profile.functions.ts','utf8');
     const section=routeOf(source,'setFediFollow');
     expect(section).toContain('beginOwnerReadBatch(context.userId, t)');
-    expect(section.match(/authority.mayWrite\(\)/g)).toHaveLength(2);
+    // Before lookup, after provider reply, and the actual transport dispatch callback.
+    expect(section.match(/authority.mayWrite\(\)/g)).toHaveLength(3);
+    expect(section).toContain('undefined, () => authority.mayWrite()');
     const dispatch=section.indexOf("const r = await fedizenSend(t.access_token");
     expect(section.indexOf('beginOwnerReadBatch')).toBeLessThan(dispatch);
     expect(section.indexOf('authority.mayWrite()')).toBeLessThan(dispatch);
@@ -81,8 +83,12 @@ describe('owner-private endpoint drift prevention', () => {
       src.indexOf('/** Your Fedizen bookmarks, newest first.')
     );
     expect(beginning).toContain('if (write && !hasScope(t.scope,');
-    expect(beginning).toContain('if (write) {');
+    expect(beginning).toContain('if (!write) return {');
+    expect(beginning).toContain('send: denyWrite');
     expect(beginning).toContain('beginOwnerReadBatch(userId, t)');
+    expect(beginning).toContain('ownerWriteGuard(batch)');
+    expect(beginning).toContain('fedizenSend(t.access_token, method, path, body, mayWrite)');
+    expect(beginning).toContain('(await mayWrite()) ? r : denyWrite()');
     expect(beginning).toContain("return { error: 'unavailable' as const }");
     expect(beginning).not.toContain('setTimeout(');
   });
