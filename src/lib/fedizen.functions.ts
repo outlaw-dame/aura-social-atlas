@@ -288,11 +288,15 @@ export const getNotificationMarker = createServerFn({ method: 'GET' }).middlewar
     assertFedizenSessionIntent(data.expectedAtlasUserId, context.userId);
     const c = await connection(context.userId);
     if ('error' in c) return { lastRead: null, error: c.error };
+    const { ownerPersonalRead } = await import('./owner-personal-read.server');
+    const authorized = await ownerPersonalRead(context.userId, c.grant, async () => {
     const { fedizenGet } = await import('./fedizen.server');
     const r = await fedizenGet(c.token, '/api/v1/markers?timeline%5B%5D=notifications').catch(() => null);
     if (!r || r.status !== 200) return { lastRead: null, error: r ? problem(r.status) : 'unavailable' };
     const id = (r.data[0] as { notifications?: { last_read_id?: string | null } | null } | undefined)?.notifications?.last_read_id;
     return { lastRead: id && statusId.safeParse(id).success ? id : null };
+    });
+    return authorized.ok ? authorized.value : { lastRead: null, error: 'unavailable' };
   });
 
 /** Mark notifications read up to this one (Mastodon markers); Fedizen keeps it for every app. */
@@ -314,6 +318,8 @@ export const getHomeMarker = createServerFn({ method: 'GET' }).middleware([requi
     assertFedizenSessionIntent(data.expectedAtlasUserId, context.userId);
     const c = await connection(context.userId);
     if ('error' in c) return { lastRead: null, updatedAt: null, error: c.error };
+    const { ownerPersonalRead } = await import('./owner-personal-read.server');
+    const authorized = await ownerPersonalRead(context.userId, c.grant, async () => {
     const { fedizenGet } = await import('./fedizen.server');
     const r = await fedizenGet(c.token, '/api/v1/markers?timeline%5B%5D=home').catch(() => null);
     if (!r || r.status !== 200) return { lastRead: null, updatedAt: null, error: r ? problem(r.status) : 'unavailable' };
@@ -321,6 +327,8 @@ export const getHomeMarker = createServerFn({ method: 'GET' }).middleware([requi
     const id = m?.last_read_id;
     const at = m?.updated_at ? Date.parse(m.updated_at) : NaN;
     return { lastRead: id && statusId.safeParse(id).success ? id : null, updatedAt: Number.isFinite(at) ? at : null };
+    });
+    return authorized.ok ? authorized.value : { lastRead: null, updatedAt: null, error: 'unavailable' };
   });
 
 /** Save where the reader is in Home (Mastodon markers): Fedizen keeps it for every app, its own web app included. */
@@ -488,11 +496,15 @@ export const searchFedizenPeople = createServerFn({ method: 'GET' }).middleware(
     assertFedizenSessionIntent(data.expectedAtlasUserId, context.userId);
     const c = await connection(context.userId);
     if ('error' in c) return { people: [], error: c.error };
+    const { ownerPersonalRead } = await import('./owner-personal-read.server');
+    const authorized = await ownerPersonalRead(context.userId, c.grant, async () => {
     const { fedizenGet } = await import('./fedizen.server');
     const q = data.q.replace(/^@/, '').replace(/@$/, '');
     const r = await fedizenGet(c.token, `/api/v1/accounts/search?q=${encodeURIComponent(q)}&limit=6`).catch(() => null);
     if (!r || r.status !== 200) return { people: [], error: r ? problem(r.status) : 'unavailable' };
     return { people: fromAccounts(r.data as never).slice(0, 6) };
+    });
+    return authorized.ok ? authorized.value : { people: [], error: 'unavailable' };
   });
 
 /**
@@ -809,6 +821,8 @@ export const getFollowedTags = createServerFn({ method: 'GET' }).middleware([req
     assertFedizenSessionIntent(data.expectedAtlasUserId, context.userId);
     const c = await connection(context.userId);
     if ('error' in c) return { tags: [], error: c.error };
+    const { ownerPersonalRead } = await import('./owner-personal-read.server');
+    const authorized = await ownerPersonalRead(context.userId, c.grant, async () => {
     const { fedizenGet } = await import('./fedizen.server');
     const r = await fedizenGet(c.token, '/api/v1/followed_tags?limit=200').catch(() => null);
     if (!r || r.status !== 200) return { tags: [], error: r ? problem(r.status) : 'unavailable' };
@@ -819,6 +833,8 @@ export const getFollowedTags = createServerFn({ method: 'GET' }).middleware([req
     const variants: Record<string, string> = {};
     for (const [tag, vs] of await storedVariants(context.userId)) if (tags.includes(tag)) for (const v of vs) variants[v] ??= tag;
     return { tags, names, full: names.length >= 200, variants };
+    });
+    return authorized.ok ? authorized.value : { tags: [], error: 'unavailable' };
   });
 
 /** Follow or unfollow a hashtag from the person's Fedizen account, as Mastodon does: one tap on the tag's page. */
@@ -866,9 +882,13 @@ export const getRelayFollows = createServerFn({ method: 'GET' }).middleware([req
     const { tokenFor } = await import('./fedizen.server');
     const t = await tokenFor(context.userId);
     if (!t) return { count: 0, complete: false, error: 'not-connected' };
+    const { ownerPersonalRead } = await import('./owner-personal-read.server');
+    const authorized = await ownerPersonalRead(context.userId, t, async () => {
     const { relayFollows } = await import('./fedibuzz-follows.server');
     const r = await relayFollows(context.userId, t.access_token, t.account_handle);
     return { count: r.relays.length, complete: r.complete };
+    });
+    return authorized.ok ? authorized.value : { count: 0, complete: false, error: 'unavailable' };
   });
 
 /**
@@ -882,6 +902,8 @@ export const getFollowedHandles = createServerFn({ method: 'GET' }).middleware([
     const { tokenFor } = await import('./fedizen.server');
     const t = await tokenFor(context.userId);
     if (!t) return { handles: [], complete: false, error: 'not-connected' };
+    const { ownerPersonalRead } = await import('./owner-personal-read.server');
+    const authorized = await ownerPersonalRead(context.userId, t, async () => {
     const [{ following, forgetRelayFollows }, { relayFromAcct }] = await Promise.all([
       import('./fedibuzz-follows.server'), import('./fedibuzz'),
     ]);
@@ -891,6 +913,8 @@ export const getFollowedHandles = createServerFn({ method: 'GET' }).middleware([
     if (data.refresh) forgetRelayFollows(context.userId);
     const f = await following(context.userId, t.access_token, t.account_handle);
     return { handles: f.accts.filter(a => !relayFromAcct(a)), complete: f.complete };
+    });
+    return authorized.ok ? authorized.value : { handles: [], complete: false, error: 'unavailable' };
   });
 
 /**
@@ -973,6 +997,8 @@ export const getFedizenComposeLimits = createServerFn({ method: 'GET' }).middlew
     assertFedizenSessionIntent(data.expectedAtlasUserId, context.userId);
     const c = await connection(context.userId);
     if ('error' in c) return DEFAULT_LIMITS;
+    const { ownerPersonalRead } = await import('./owner-personal-read.server');
+    const authorized = await ownerPersonalRead(context.userId, c.grant, async () => {
     const { fedizenGet } = await import('./fedizen.server');
     const r = await fedizenGet(c.token, '/api/v2/instance').catch(() => null);
     const conf = (r?.status === 200 ? (r.data[0] as { configuration?: { statuses?: { max_characters?: number | null } | null; media_attachments?: { image_size_limit?: number | null; video_size_limit?: number | null } | null } | null }) : null)?.configuration;
@@ -982,6 +1008,8 @@ export const getFedizenComposeLimits = createServerFn({ method: 'GET' }).middlew
       videoBytes: cap(conf?.media_attachments?.video_size_limit, DEFAULT_LIMITS.videoBytes),
       maxChars: Math.min(MAX_TEXT, conf?.statuses?.max_characters ?? MAX_TEXT),
     };
+    });
+    return authorized.ok ? authorized.value : DEFAULT_LIMITS;
   });
 
 /**
@@ -1280,9 +1308,13 @@ export const getFedizenPoll = createServerFn({ method: 'GET' }).middleware([requ
     assertFedizenSessionIntent(data.expectedAtlasUserId, context.userId);
     const c = await connection(context.userId);
     if ('error' in c) return { poll: null };
+    const { ownerPersonalRead } = await import('./owner-personal-read.server');
+    const authorized = await ownerPersonalRead(context.userId, c.grant, async () => {
     const { fedizenGet } = await import('./fedizen.server');
     const r = await fedizenGet(c.token, `/api/v1/polls/${data.pollId}`).catch(() => null);
     return { poll: r?.status === 200 ? pollOf(r.data[0] as never) : null };
+    });
+    return authorized.ok ? authorized.value : { poll: null };
   });
 
 /**
@@ -1569,10 +1601,14 @@ export const suggestHashtags = createServerFn({ method: 'GET' }).middleware([req
     assertFedizenSessionIntent(data.expectedAtlasUserId, context.userId);
     const c = await connection(context.userId);
     if ('error' in c) return { tags: [] };
+    const { ownerPersonalRead } = await import('./owner-personal-read.server');
+    const authorized = await ownerPersonalRead(context.userId, c.grant, async () => {
     const { fedizenGet } = await import('./fedizen.server');
     const r = await fedizenGet(c.token, `/api/v2/search?q=${encodeURIComponent(data.q)}&type=hashtags&limit=8`).catch(() => null);
     const tags = r?.status === 200 ? ((r.data[0] as { hashtags?: { name: string }[] } | undefined)?.hashtags ?? []).map(h => h.name) : [];
     // Those starting with what's typed first, as Mastodon's composer orders them.
     const q = data.q.toLowerCase();
     return { tags: [...new Set(tags)].sort((a, b) => Number(b.toLowerCase().startsWith(q)) - Number(a.toLowerCase().startsWith(q))).slice(0, 8) };
+    });
+    return authorized.ok ? authorized.value : { tags: [] };
   });
