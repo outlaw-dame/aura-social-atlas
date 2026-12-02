@@ -38,8 +38,8 @@ export function useHomeTimeline(data: FedizenHome | undefined, enabled: boolean,
   const { slowMode } = useReading();
   const key = useMemo(() => ['fedizen-home', id] as const, [id]);
 
-  // Older pages, below the first: read one page ahead and kept in the query cache (useOlderPages), so leaving Home and
-  // coming back doesn't read them again. They belong to the first page they continued from.
+  // Older Home pages remain only within this mounted reading session.
+  // Reopening Home must re-authorize each older cursor with Fedizen (#344).
   const older = useOlderPages(key, data?.posts ?? NO_POSTS, data?.next,
     (max: string) => pageFn({ data: { expectedAtlasUserId: id!, max } }).catch(() => ({ posts: [] as FedizenPost[], error: 'unavailable' as const })),
     !!id && enabled);

@@ -73,6 +73,8 @@ export const getViewerSpotlight = createServerFn({ method: 'POST' })
     const { tokenFor, fedizenGet } = await import('./fedizen.server');
     const connected = await tokenFor(context.userId);
     if (!connected) return { items: [], moderation: null };
+    const { ownerPersonalRead } = await import('./owner-personal-read.server');
+    const authorized = await ownerPersonalRead(context.userId, connected, async () => {
     const mc = await import('./moderation-cache.server');
     const moderationScope = await mc.moderationScope(context.userId, connected.access_token);
     const { readSpotlightModeration } = await import('./spotlight-moderation.server');
@@ -166,5 +168,7 @@ export const getViewerSpotlight = createServerFn({ method: 'POST' })
       videos.filter(it => allowedSpotlightItem(it, moderation)),
       localVideos.filter(it => allowedSpotlightItem(it, moderation)),
     ), moderation };
+    });
+    return authorized.ok ? authorized.value : { items: [], moderation: null };
   });
 

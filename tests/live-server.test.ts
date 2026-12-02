@@ -1,6 +1,8 @@
+import { readFileSync } from 'node:fs';
 import { afterEach, describe, expect, test } from 'bun:test';
 
-const { liveStream, liveDeps } = await import('../src/lib/live.server');
+const { liveStream, liveDeps, openUpstream, closeLiveUpstreamsForOwner } = await import('../src/lib/live.server');
+const { localOwnerConnectionChanged } = await import('../src/lib/owner-connection-change.server');
 // No module mocks (they'd leak into other test files): the stream's own seam.
 liveDeps.server = async () => ({
   tokenFor: async (uid: string) => (uid === 'u1' ? { access_token: 'secret-token' } : null),
@@ -18,7 +20,74 @@ async function readAll(s: ReadableStream<Uint8Array>, until: (t: string) => bool
   return out;
 }
 
+describe('owner-scoped live socket withdrawal', () => {
+  test('closes only the changed owner and never forwards its late WebSocket frames', async () => {
+    const originalServer = liveDeps.server;
+    const sockets = new Map<string, {
+      emit: (s: string) => void; closed: () => boolean;
+    }>();
+    liveDeps.server = async () => ({
+      tokenFor: async (uid: string) => ({ access_token: 'bearer-' + uid }),
+      liveStatus: (status: unknown) => status,
+    }) as never;
+    globalThis.fetch = (async (_url: string, init?: RequestInit) => {
+      const owner = new Headers(init?.headers).get('sec-websocket-protocol')!.replace('bearer-', '');
+      const listeners: ((e: { data?: unknown }) => void)[] = [];
+      let closed = false;
+      const ws = {
+        accept() {},
+        close() { closed = true; },
+        addEventListener(type: string, listener: (e: { data?: unknown }) => void) {
+          if (type === 'message') listeners.push(listener);
+        },
+      };
+      sockets.set(owner, { emit: s => listeners.forEach(f => f({ data: s })), closed: () => closed });
+      return { status: 101, webSocket: ws, body: null } as unknown as Response;
+    }) as typeof fetch;
+    const a: string[] = [], b: string[] = [];
+    let aDone = 0, bDone = 0;
+    const stopA = openUpstream('owner-A', e => a.push(e.type), () => { aDone++; });
+    const stopB = openUpstream('owner-B', e => b.push(e.type), () => { bDone++; });
+    try {
+      await new Promise(r => setTimeout(r, 20));
+      expect(a).toEqual(['ready']);
+      expect(b).toEqual(['ready']);
+      localOwnerConnectionChanged('owner-A');
+      expect(closeLiveUpstreamsForOwner('owner-A')).toBe(0);
+      expect(aDone).toBe(1);
+      expect(bDone).toBe(0);
+      expect(sockets.get('owner-A')?.closed()).toBe(true);
+      expect(sockets.get('owner-B')?.closed()).toBe(false);
+      const frame = JSON.stringify({ event: 'delete', payload: 'after-withdrawal' });
+      sockets.get('owner-A')?.emit(frame);
+      sockets.get('owner-B')?.emit(frame);
+      await new Promise(r => setTimeout(r, 5));
+      expect(a).toEqual(['ready']);
+      expect(b).toContain('delete');
+    } finally {
+      stopA();
+      stopB();
+      liveDeps.server = originalServer;
+    }
+  });
+});
+
 describe('Live updates stream', () => {
+  test('a pre-aborted HTTP live request never starts a provider lookup or upstream', async () => {
+    const oldServer = liveDeps.server;
+    let lookedUp = 0;
+    liveDeps.server = async () => { lookedUp++; return oldServer(); };
+    const abort = new AbortController();
+    abort.abort();
+    try {
+      const reader = liveStream('u1', abort.signal).getReader();
+      expect((await reader.read()).done).toBe(true);
+      expect(lookedUp).toBe(0);
+    } finally {
+      liveDeps.server = oldServer;
+    }
+  });
+
   test('not connected to Fedizen: says so and ends', async () => {
     const out = await readAll(liveStream('nobody', new AbortController().signal), () => false);
     expect(out).toContain('"type":"off","reason":"not-connected"');
@@ -120,4 +189,54 @@ describe('Live updates stream', () => {
     await readAll(liveStream('u1', new AbortController().signal), () => false);
     expect(urls).toEqual(['https://fedizen.net/api/v1/streaming?stream=user', 'https://fedizen.net/api/v1-bonfire/streaming']);
   });
+  test('pre-handshake Node frames cannot grow an unbounded private-event queue', async () => {
+    const oldOpen = liveDeps.openWs;
+    const prevFlag = process.env['ATLAS_FEDIZEN_DURABLE_GRANT_WITNESS'];
+    process.env['ATLAS_FEDIZEN_DURABLE_GRANT_WITNESS'] = 'off';
+    let closed = 0;
+    globalThis.fetch = (async (_url: string, init?: RequestInit) => {
+      if (new Headers(init?.headers).get('upgrade')) return new Response('no', { status: 400 });
+      return new Response('', { headers: { 'content-type': 'text/event-stream' } });
+    }) as typeof fetch;
+    liveDeps.openWs = async () => () => {
+      const listeners: Record<string, ((e: { data?: unknown }) => void)[]> = {};
+      const socket = {
+        close() { closed++; },
+        addEventListener(t: string, cb: (e: { data?: unknown }) => void) {
+          (listeners[t] ??= []).push(cb);
+        },
+      };
+      setTimeout(() => {
+        for (let i = 0; i < 34; i++) {
+          for (const cb of listeners.message ?? []) cb({ data: JSON.stringify({ event: 'delete', payload: String(i) }) });
+        }
+        for (const cb of listeners.open ?? []) cb({});
+      }, 0);
+      return socket;
+    };
+    try {
+      const output = await readAll(liveStream('u1', new AbortController().signal), () => false);
+      expect(closed).toBeGreaterThan(0);
+      expect(output).toContain('"type":"ready","posts":false');
+      expect(output).not.toContain('event: delete');
+    } finally {
+      liveDeps.openWs = oldOpen;
+      if (prevFlag === undefined) delete process.env['ATLAS_FEDIZEN_DURABLE_GRANT_WITNESS'];
+      else process.env['ATLAS_FEDIZEN_DURABLE_GRANT_WITNESS'] = prevFlag;
+    }
+  });
+
+  test('an oversized unfinished provider SSE event is terminated without retaining its payload', async () => {
+    const source = readFileSync('src/lib/live.server.ts', 'utf8');
+    expect(source).toContain('MAX_SSE_PARSE_BUFFER = 1_000_000');
+    expect(source).toContain('clearTimeout(handshakeTimer)');
+    globalThis.fetch = (async (_url: string, init?: RequestInit) => {
+      if (new Headers(init?.headers).get('upgrade')) return new Response('no', { status: 400 });
+      return new Response('x'.repeat(1_000_100), { headers: { 'content-type': 'text/event-stream' } });
+    }) as typeof fetch;
+    const output = await readAll(liveStream('u1', new AbortController().signal), () => false);
+    expect(output).toContain('"type":"ready","posts":false');
+    expect(output).not.toContain('xxxxxxxxxxxxxxxxxxxxxxxxxxxx');
+  });
+
 });

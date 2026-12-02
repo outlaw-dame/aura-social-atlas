@@ -95,7 +95,7 @@ describe("reading and saving go to the verified account's own profile", () => {
       bio: "Hi",
       website: "example.org",
       location: "Lisbon",
-    });
+    }, async () => true);
     expect(saved?.name).toBe("Ann");
     expect(bodies).toHaveLength(1);
     expect(bodies[0].query).toContain("mutation AtlasUpdateMyProfile");
@@ -105,6 +105,17 @@ describe("reading and saving go to the verified account's own profile", () => {
     });
   });
 
+  test("a withdrawn owner grant or SQL failure prevents profile mutation egress", async () => {
+    let sends = 0;
+    globalThis.fetch = mock(async () => { sends++; return gql({ updateUser: { user: user("U1") } }); }) as typeof fetch;
+    const profile = { name: "Ann", bio: "", website: "", location: "" };
+    await expect(updateMyFedizenProfile("t-denied", "U1", profile, async () => false))
+      .rejects.toMatchObject({ kind: "http", status: 401 });
+    await expect(updateMyFedizenProfile("t-sql-failed", "U1", profile, async () => { throw Error("SQL offline"); }))
+      .rejects.toMatchObject({ kind: "http", status: 401 });
+    expect(sends).toBe(0);
+  });
+
   test("a failed mutation isn't sent twice", async () => {
     let calls = 0;
     globalThis.fetch = mock(async () => {
@@ -112,7 +123,7 @@ describe("reading and saving go to the verified account's own profile", () => {
       return new Response("", { status: 503 });
     }) as typeof fetch;
     await expect(
-      updateMyFedizenProfile("t", "U1", { name: "Ann", bio: "", website: "", location: "" }),
+      updateMyFedizenProfile("t", "U1", { name: "Ann", bio: "", website: "", location: "" }, async () => true),
     ).rejects.toMatchObject({ kind: "http" });
     expect(calls).toBe(1);
   });

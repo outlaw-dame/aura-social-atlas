@@ -1,0 +1,89 @@
+name: Atlas open-source Vite and Nitro parity (candidate only)
+
+on:
+  pull_request:
+    paths:
+      - 'vite.opensource.config.ts'
+      - 'vite.config.ts'
+      - 'tsconfig.json'
+      - '.github/workflows/atlas-oss-vite-parity.yml'
+      - 'package.json'
+      - 'bun.lock'
+      - 'src/server.ts'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  parity:
+    name: Pinned OSS Vite/TanStack Node build and smoke
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: '1.4.3'
+      - name: Install frozen package graph (no new packages)
+        run: bun install --frozen-lockfile
+      - name: Type-check original app and open-source candidate config
+        run: bunx tsc --noEmit
+      - name: Build Atlas with upstream OSS plugins ONLY
+        env:
+          NODE_ENV: production
+          NITRO_PRESET: node-server
+          VITE_ATLAS_AUTH_RUNTIME: supabase
+          VITE_ATLAS_GOOGLE_OAUTH_ENABLED: disabled
+          VITE_SUPABASE_URL: https://example.supabase.co
+          VITE_SUPABASE_PUBLISHABLE_KEY: example-ci-publishable-key
+        run: bunx vite build --config vite.opensource.config.ts
+      - name: Assert Node server entry and static assets exist
+        run: |
+          set -euo pipefail
+          test -s .output/server/index.mjs
+          test -s .output/public/robots.txt
+          test -s .output/public/manifest.webmanifest
+      - name: Boot compiled Node/Nitro server and request a static route
+        env:
+          NODE_ENV: production
+          PORT: '4397'
+          NITRO_PRESET: node-server
+          SUPABASE_URL: https://example.supabase.co
+          SUPABASE_PUBLISHABLE_KEY: example-ci-publishable-key
+          VITE_SUPABASE_URL: https://example.supabase.co
+          VITE_SUPABASE_PUBLISHABLE_KEY: example-ci-publishable-key
+        run: |
+          set -euo pipefail
+          node .output/server/index.mjs >/tmp/atlas-open-source-build.log 2>&1 &
+          pid=$!
+          trap 'kill "$pid" >/dev/null 2>&1 || true' EXIT
+          status=''
+          for attempt in {1..30}; do
+            status="$(curl --silent --output /tmp/atlas-robots.txt --write-out '%{http_code}' --max-time 2 http://127.0.0.1:4397/robots.txt || true)"
+            if [ "$status" = '200' ]; then break; fi
+            if ! kill -0 "$pid" >/dev/null 2>&1; then break; fi
+            sleep 1
+          done
+          if [ "$status" != '200' ]; then
+            cat /tmp/atlas-open-source-build.log
+            echo "Open-source server failed smoke: HTTP $status"
+            exit 1
+          fi
+          grep -q '^User-agent:' /tmp/atlas-robots.txt
+          # A static asset alone does not prove Atlas's custom SSR entry
+          # is linked or that its HTML response security policy survived.
+          auth_status="$(curl --silent --output /tmp/atlas-auth.html \
+            --dump-header /tmp/atlas-auth.headers --write-out '%{http_code}' \
+            --max-time 15 http://127.0.0.1:4397/auth || true)"
+          if [ "$auth_status" != '200' ]; then
+            cat /tmp/atlas-open-source-build.log
+            echo "Open-source SSR /auth failed: HTTP $auth_status"
+            exit 1
+          fi
+          grep -Eq 'Sign in to Atlas|Sign in · Atlas' /tmp/atlas-auth.html
+          tr -d '\r' </tmp/atlas-auth.headers | grep -Eiq '^x-content-type-options: nosniff$'
+          tr -d '\r' </tmp/atlas-auth.headers | grep -Eiq '^content-security-policy: .*object-src'
+          echo 'PASS: upstream pinned OSS Node build boots, serves static files, SSR /auth and Atlas security headers'

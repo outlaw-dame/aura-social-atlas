@@ -1,0 +1,57 @@
+name: Atlas security CodeQL analysis
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'src/**'
+      - 'relay/**'
+      - 'discovery-gateway/**'
+      - 'supabase/migrations/**'
+      - 'package.json'
+      - 'bun.lock'
+      - 'vite.config.ts'
+      - 'vite.opensource.config.ts'
+      - '.github/workflows/**'
+  pull_request:
+    paths:
+      - 'src/**'
+      - 'relay/**'
+      - 'discovery-gateway/**'
+      - 'supabase/migrations/**'
+      - 'package.json'
+      - 'bun.lock'
+      - 'vite.config.ts'
+      - 'vite.opensource.config.ts'
+      - '.github/workflows/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+  security-events: write
+
+concurrency:
+  group: atlas-codeql-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  static-security:
+    name: CodeQL JavaScript and TypeScript
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - name: Check out exact candidate
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Initialize CodeQL (extended security queries)
+        uses: github/codeql-action/init@v4
+        with:
+          languages: javascript-typescript
+          queries: security-extended
+          build-mode: none
+      - name: Scan Atlas and sidecar source
+        uses: github/codeql-action/analyze@v4
+        with:
+          category: /language:javascript-typescript

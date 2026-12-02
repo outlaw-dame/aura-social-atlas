@@ -83,20 +83,30 @@ describe('updateMyFedizenProfileImage', () => {
       for (const [key, part] of Object.entries(images)) expect(form.get(part)).toBeInstanceOf(Blob), expect(key).toBe(part);
       return answer({ updateUser: { user: { id: 'U1', profile: { icon: 'https://fedizen.net/new-icon.png', image: 'https://fedizen.net/new-banner.png' } } } });
     }) as unknown as typeof fetch;
-    expect(await updateMyFedizenProfileImage('t', 'U1', 'avatar', png(), 'me.png')).toBe('https://fedizen.net/new-icon.png');
-    expect(await updateMyFedizenProfileImage('t', 'U1', 'banner', png(), 'sky.png')).toBe('https://fedizen.net/new-banner.png');
+    expect(await updateMyFedizenProfileImage('t', 'U1', 'avatar', png(), 'me.png', async () => true)).toBe('https://fedizen.net/new-icon.png');
+    expect(await updateMyFedizenProfileImage('t', 'U1', 'banner', png(), 'sky.png', async () => true)).toBe('https://fedizen.net/new-banner.png');
     expect(fields).toEqual(['icon', 'image']);
   });
 
   test('an answer about a different user is not trusted', async () => {
     globalThis.fetch = mock(async () => answer({ updateUser: { user: { id: 'SOMEONE-ELSE', profile: { icon: 'https://fedizen.net/x.png', image: null } } } })) as unknown as typeof fetch;
-    expect(await updateMyFedizenProfileImage('t', 'U1', 'avatar', png(), 'me.png')).toBeNull();
+    expect(await updateMyFedizenProfileImage('t', 'U1', 'avatar', png(), 'me.png', async () => true)).toBeNull();
+  });
+
+  test('SQL withdrawal or unavailability stops multipart profile egress', async () => {
+    let uploads = 0;
+    globalThis.fetch = mock(async () => { uploads++; return answer({ updateUser: { user: { id: 'U1', profile: { icon: null, image: null } } } }); }) as unknown as typeof fetch;
+    await expect(updateMyFedizenProfileImage('t-withdrawn', 'U1', 'avatar', png(), 'me.png', async () => false))
+      .rejects.toMatchObject({ kind: 'http', status: 401 });
+    await expect(updateMyFedizenProfileImage('t-sql-outage', 'U1', 'avatar', png(), 'me.png', async () => { throw Error('SQL offline'); }))
+      .rejects.toMatchObject({ kind: 'http', status: 401 });
+    expect(uploads).toBe(0);
   });
 
   test('a file Atlas does not accept is never sent', async () => {
     const f = mock(async () => answer({}));
     globalThis.fetch = f as unknown as typeof fetch;
-    await expect(updateMyFedizenProfileImage('t', 'U1', 'avatar', new Blob(['<svg/>'], { type: 'image/svg+xml' }), 'x.svg')).rejects.toThrow();
+    await expect(updateMyFedizenProfileImage('t', 'U1', 'avatar', new Blob(['<svg/>'], { type: 'image/svg+xml' }), 'x.svg', async () => true)).rejects.toThrow();
     expect(f).not.toHaveBeenCalled();
   });
 });

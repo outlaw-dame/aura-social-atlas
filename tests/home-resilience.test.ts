@@ -74,12 +74,17 @@ describe('Home when Fedizen does not answer', () => {
     forgetHome('u1');
     expect(keptHome('u1')).toBeNull();
   });
-  test('the server answers with it, marked with when, only when Fedizen did not answer (not when access ended)', () => {
+  test('server refuses stale process-kept bodies on a failed or denied provider read (#344)', () => {
     const src = readFileSync('src/lib/fedizen.functions.ts', 'utf8');
-    expect(src).toContain("if (home.status !== 200 && error === 'unavailable') {");
-    expect(src).toContain('savedAt: kept.at };');
-    expect(src).toContain('if (home.status === 200) keepHome(context.userId');
+    const body = src.slice(src.indexOf('export const getFedizenHome ='), src.indexOf('/**\n * Activity, grouped', src.indexOf('export const getFedizenHome =')));
+    expect(body).toContain("fedizenGet(t.access_token, '/api/v1/timelines/home?limit=20', { freshProvider: true })");
+    expect(body).toContain('if (home.status !== 200 || notes.status === 401 || notes.status === 403)');
+    expect(body).toContain('posts: [], notices: [], error: error');
+    expect(body).not.toContain('keptHome(context.userId)');
+    expect(body).not.toContain('keepHome(context.userId');
     expect(src).toContain("(await import('./home-keep.server')).forgetHome(context.userId);");
+    const older = src.slice(src.indexOf('export const getFedizenHomePage'), src.indexOf('export const getFedizenHomeLatest'));
+    expect(older).toContain('{ freshProvider: true }');
   });
   test('the browser keeps the Home already shown, marked; never covers an expired connection', () => {
     const shown = { posts: [post('a')], notices: [] } as { posts: unknown[]; notices: unknown[]; error?: string; savedAt?: number };
@@ -93,6 +98,10 @@ describe('Home when Fedizen does not answer', () => {
     expect(savedNote(0, 4 * 60_000)).toBe('Fedizen isn’t answering right now. This is your timeline as of 4 minutes ago; new posts will appear when it’s back.');
     expect(savedNote(0, 20_000)).toContain('as of just now');
     expect(readFileSync('src/components/social/useHomeTimeline.ts', 'utf8')).toContain('d?.savedAt ? { ...d, savedAt: undefined } : d');
-    expect(readFileSync('src/components/social/useFedizen.ts', 'utf8')).toContain('if (q.data.error || q.data.savedAt) return;');
+    const hook = readFileSync('src/components/social/useFedizen.ts', 'utf8');
+    expect(hook).not.toContain('initialData: cached.data');
+    expect(hook).not.toContain('savedHome(r,');
+    expect(hook).not.toContain('writeHomeCache(id,');
+    expect(hook).toContain('clearHomeCache(id); clearKeptFeeds(id);');
   });
 });

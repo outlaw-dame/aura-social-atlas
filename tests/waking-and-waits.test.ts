@@ -65,7 +65,11 @@ describe("the person's Fedizen connection", () => {
     expect(connect).toContain('if (previousGrant?.access_token) retireAccountGrant(await accountKey(previousGrant.access_token));');
     expect(connect).toContain('await forgetConnection(userId);');
     const disconnect = src.slice(src.indexOf('export async function disconnect'));
-    expect(disconnect.match(/forgetConnection\(userId\)/g)?.length).toBe(2);
-    expect(disconnect).toContain('if (conn?.access_token) retireAccountGrant(await accountKey(conn.access_token));');
+    // Local retirement now occurs on three bounded paths: uncertain grant,
+    // admitted disconnect, and committed SQL withdrawal. Never preserve an
+    // old in-memory bearer when canonical authority is unavailable.
+    expect(disconnect.match(/forgetConnection\(userId\)/g)?.length).toBe(3);
+    expect(disconnect).toContain('retireAccountGrant(await accountKey(conn.access_token));');
+    expect(disconnect).toContain('const fenceUncertainLocalGrant = async () => {');
   });
 });

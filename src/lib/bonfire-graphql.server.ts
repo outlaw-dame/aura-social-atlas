@@ -1,6 +1,7 @@
 import { FEDIZEN_USER_AGENT, transportDetail } from './fedizen-http';
 import { accountKey, accountGrantEpoch, forgetAccountReads, isCurrentGrantEpoch, isUsableAccountGrant, noteRateLimited, waitLeft } from './fedizen-rate-limit';
 import { fedizenGraphqlBudget } from './fedizen-instance-budget';
+import { reserveFedizenBudget, spendFedizenBudget, noteSharedFedizenRateLimited } from './fedizen-shared-budget.server';
 /**
  * Server-only Bonfire GraphQL transport.
  *
@@ -51,6 +52,12 @@ export type BonfireGraphQLRequest<T> = {
   fetchImpl?: typeof fetch;
   /** Test seam for deterministic retry assertions. */
   waitImpl?: (milliseconds: number, signal?: AbortSignal) => Promise<void>;
+  /** Server-only captured canonical owner-grant check for mutations.
+   * Invoked after GraphQL budget admission, immediately before outbound
+   * fetch; never client input, never a grant inferred from a bearer alone.
+   * SQL denial means zero mutation egress, with no automatic retry.
+   */
+  authorizeMutation?: () => Promise<boolean>;
   /**
    * Files for an `Upload` argument (mutations only), sent as Absinthe.Plug takes them: a multipart form with `query`,
    * `variables` (JSON) and one part per file, where the variable's value is that part's name.
@@ -137,9 +144,10 @@ async function readBoundedJson(response: Response): Promise<unknown> {
 export async function requestBonfireGraphQL<T>(request: BonfireGraphQLRequest<T>): Promise<T> {
   const {
     document, operation, variables, accessToken, validate, signal,
-    fetchImpl = fetch, waitImpl = wait, files, tolerateNotFound,
+    fetchImpl = fetch, waitImpl = wait, files, tolerateNotFound, authorizeMutation,
   } = request;
-  if (!document.trim() || (operation !== 'query' && operation !== 'mutation')) {
+  if (!document.trim() || (operation !== 'query' && operation !== 'mutation') ||
+    (authorizeMutation && operation !== 'mutation')) {
     throw new BonfireGraphQLError('invalid-response');
   }
   const fileParts = files ? Object.entries(files) : [];
@@ -168,10 +176,13 @@ export async function requestBonfireGraphQL<T>(request: BonfireGraphQLRequest<T>
       if (!grantCurrent()) throw new BonfireGraphQLError('http', 401);
       if (waitLeft(account) > 0) throw new BonfireGraphQLError('http', 429);
       // Fedizen's GraphQL has its own 60 requests a minute for all of Atlas (fedizen-instance-budget.ts): a query
-      // with no room left is refused here; a write is the reader's own action, counted and always sent.
-      if (operation === 'mutation') fedizenGraphqlBudget.spend();
+      // with no room left is refused here; in shared mode, even a mutation is
+      // denied before dispatch if Atlas's collectively shared provider minute is exhausted.
+      if (operation === 'mutation') {
+        if (!(await spendFedizenBudget('graphql', fedizenGraphqlBudget))) throw new BonfireGraphQLError('http', 429);
+      }
       else {
-        const room = await fedizenGraphqlBudget.reserve('ordinary');
+        const room = await reserveFedizenBudget('graphql', 'ordinary', fedizenGraphqlBudget);
         if (!room) throw new BonfireGraphQLError('http', 429);
         // The wait for room can outlast a disconnect, a new consent, a cancellation or a 429 someone else met:
         // then nothing is sent, and the place in the minute is given back, since no request used it.
@@ -182,6 +193,21 @@ export async function requestBonfireGraphQL<T>(request: BonfireGraphQLRequest<T>
         if (stop) { room.cancel(); throw stop; }
         room.commit();
       }
+      // Budget admission and 429 waits are not an authorization lease. The
+      // provider mutation may be non-idempotent, so check this exact owner
+      // and consent generation once more AT dispatch and never retry it.
+      if (operation === 'mutation' && authorizeMutation) {
+        let permitted = false;
+        try { permitted = (await authorizeMutation()) === true; } catch { /* deny */ }
+        if (!permitted) throw new BonfireGraphQLError('http', 401);
+      }
+      // Consent SQL may have awaited while another Fedizen route established
+      // Retry-After, or the local token was retired. No new mutation starts
+      // under either condition, even with an already-spent local budget slot.
+      if (!grantCurrent()) throw new BonfireGraphQLError('http', 401);
+      if (waitLeft(account) > 0 || fedizenGraphqlBudget.isCoolingDown())
+        throw new BonfireGraphQLError('http', 429);
+      if (signal?.aborted) throw new BonfireGraphQLError('cancelled');
       const pause = () => waitImpl(Math.random() * Math.min(1000, 200 * 2 ** attempt), signal);
       let response: Response;
       try {
@@ -223,7 +249,7 @@ export async function requestBonfireGraphQL<T>(request: BonfireGraphQLRequest<T>
         if (response.status === 429) {
           await response.body?.cancel().catch(() => {});
           const ms = noteRateLimited(account, response.headers.get('retry-after'));
-          fedizenGraphqlBudget.noteLimited(ms);
+          await noteSharedFedizenRateLimited('graphql', ms, fedizenGraphqlBudget);
           console.warn('Fedizen rate limited', { route: 'graphql', operation, waitSeconds: Math.round(ms / 1000) });
           throw new BonfireGraphQLError('http', 429);
         }

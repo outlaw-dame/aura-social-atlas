@@ -14,6 +14,7 @@ on:
       - 'bun.lock'
       - 'tsconfig.json'
       - 'vite.config.ts'
+      - 'vite.opensource.config.ts'
       - '.github/workflows/discovery-gateway.yml'
   pull_request:
     paths:
@@ -25,6 +26,7 @@ on:
       - 'bun.lock'
       - 'tsconfig.json'
       - 'vite.config.ts'
+      - 'vite.opensource.config.ts'
       - '.github/workflows/discovery-gateway.yml'
 
 concurrency:
