@@ -29,11 +29,23 @@ async function hydratedHome(
   page: Parameters<typeof import('./bonfire-private.server').hydrateNativeBonfireHome>[0],
   accessToken: string,
   accountHandle: string | null | undefined,
+  first = false,
 ): Promise<FedizenPost[]> {
   const [{ fedizenGet }, { fromStatuses }, { withArticleAuthors }, { readStatusBatch, STATUS_BATCH_MAX }] = await Promise.all([
     import('./fedizen.server'), import('./fedizen-feed'), import('./feed-enrich.server'), import('./bonfire-status-batch.server'),
   ]);
+  // The newest page: Fedizen's REST Home answers most of its posts in ONE request, each with everything a card needs,
+  // its audience included (Bonfire batch-loads every status's boundaries for a timeline page:
+  // SocialMastoAdapter batch_load_supplementary → BatchLoaders visibility_by_object), where reading them one by one
+  // spends a request per post of the instance's minute. Posts it doesn't have are read one by one, as before.
+  let fromHome = new Map<string, FedizenPost>();
+  if (first) {
+    const r = await fedizenGet(accessToken, '/api/v1/timelines/home?limit=40', { freshProvider: true }).catch(() => null);
+    if (r?.status === 200) fromHome = native.restHomeByStatus(fromStatuses(r.data as never));
+  }
   const posts = await native.hydrateNativeBonfireHome(page, async statusId => {
+    const known = fromHome.get(statusId);
+    if (known) return known;
     const r = await fedizenGet(accessToken, `/api/v1/statuses/${statusId}`, { freshProvider: true }).catch(() => null);
     if (r && (r.status === 401 || r.status === 403 || r.status === 404)) return native.NATIVE_STATUS_DENIED;
     return r?.status === 200 ? fromStatuses(r.data as never)[0] : undefined;
@@ -100,7 +112,7 @@ export const getNativeBonfireSnapshot = createServerFn({ method: 'GET' })
         return { ...base, status: 'identity-unverified' };
       }
       const normalizedNotifications = native.normalizeNativeBonfireNotifications(notifications);
-      const posts = await connection.read(() => hydratedHome(native, home, connection.accessToken, connection.accountHandle));
+      const posts = await connection.read(() => hydratedHome(native, home, connection.accessToken, connection.accountHandle, !data.homeAfter));
       if (!(await connection.ownerBatch.mayPublish()))
         return { ...base, status: 'authorization-required' };
       return {

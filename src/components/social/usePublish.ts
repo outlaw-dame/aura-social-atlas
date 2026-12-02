@@ -12,6 +12,7 @@ import { LIBRARY_PROBLEM } from './useFedizenLibrary';
 import { AI_PROBLEM, useAiRunner } from './useIntelligence';
 import { useFedizenAudiences, useFedizenCircles } from './useFedizenLibrary';
 import { AUDIENCE_REACH, canReplyTo as canReplyToPost, replyMentions, replyVisibility } from '@/lib/post-actions';
+import { usePostAudience } from './usePostAudience';
 
 export type Audience = 'public' | 'unlisted' | 'local' | 'private' | 'circle' | 'saved' | 'direct';
 export const AUDIENCES: { id: Audience; label: string; note: string }[] = [
@@ -79,6 +80,7 @@ export function usePublish() {
   const statusFn = useServerFn(getFedizenStatus), limitsFn = useServerFn(getFedizenComposeLimits);
   const upload = useServerFn(uploadFedizenMedia), post = useServerFn(postOnFedizen), createFn = useServerFn(createPostOnFedizen), circleFn = useServerFn(createCirclePostOnFedizen), attachGif = useServerFn(attachGifOnFedizen);
   const gifsFn = useServerFn(getGifsEnabled);
+  const audienceOf = usePostAudience();
   const status = useQuery({ queryKey: ['fedizen-status', user?.id], queryFn: () => statusFn(), enabled: !!user, staleTime: 60_000 });
   const canPost = !!status.data?.connected && !!status.data?.canWrite;
   const limitsQ = useQuery({ queryKey: ['fedizen-compose-limits', user?.id], queryFn: () => limitsFn({ data: { expectedAtlasUserId: user!.id } }), enabled: !!user && canPost, staleTime: 3_600_000 });
@@ -93,7 +95,11 @@ export function usePublish() {
   const [quote, setQuoteRaw] = useState<FedizenPost | null>(null);
   /** The post this answers (a post's Reply): everything a post can carry, in the post's audience or a narrower one. */
   const [replyTo, setReplyToRaw] = useState<FedizenPost | null>(null);
-  const replyReach = replyTo ? AUDIENCE_REACH[replyVisibility(replyTo)] : 3;
+  /** Fedizen is being asked who can see the post this answers (a card that came without it: usePostAudience). */
+  const [checkingAudience, setCheckingAudience] = useState(false);
+  const replySeq = useRef(0);
+  // Until Fedizen has said who can see the post, the picker offers only the narrowest audience; Post waits for the answer.
+  const replyReach = replyTo ? (canReplyToPost(replyTo) ? AUDIENCE_REACH[replyVisibility(replyTo)] : 0) : 3;
   const canReplyTo = (a: Audience) => REPLYABLE.has(a) && reachOf(a) <= replyReach;
   const setQuote = (q: FedizenPost | null) => { if (q && replyTo) return; setQuoteRaw(q); if (q) setPollRaw(null); if (q && !QUOTABLE.has(audience)) setAudienceRaw('public'); };
   const setAudience = (a: Audience) => { if ((!quote || QUOTABLE.has(a)) && !(poll && GRAPH_ONLY.has(a)) && (!replyTo || canReplyTo(a))) setAudienceRaw(a); };
@@ -187,27 +193,44 @@ export function usePublish() {
   // A reply that's only the handles it starts with says nothing yet.
   const replyLead = replyTo ? replyMentions(replyTo, status.data?.handle).trim() : '';
   const hasText = text.trim().length > 0 && (!replyTo || text.trim() !== replyLead);
-  const ready = canPost && !sending && !busy && !broken && (hasText || media.length > 0 || !!poll) && pollValid && length <= limits.maxChars && (!cwOn || warning.length > 0);
+  const ready = canPost && !sending && !checkingAudience && !busy && !broken && (hasText || media.length > 0 || !!poll) && pollValid && length <= limits.maxChars && (!cwOn || warning.length > 0);
   const startPoll = () => { if (media.length || quote || GRAPH_ONLY.has(audience)) return; setPollRaw({ options: ['', ''], expiresIn: POLL_DURATIONS[5].seconds, multiple: false }); };
   const editPoll = (p: Partial<ComposePoll>) => setPollRaw(cur => (cur ? { ...cur, ...p } : cur));
 
-  const reset = () => { media.forEach(m => { if (m.file) URL.revokeObjectURL(m.url); }); setText(''); setCw(''); setCwOn(false); setSensitive(false); setMedia([]); setNotice(null); setAudienceRaw('public'); setQuoteRaw(null); setPollRaw(null); setReplyToRaw(null); };
+  const reset = () => { replySeq.current++; setCheckingAudience(false); media.forEach(m => { if (m.file) URL.revokeObjectURL(m.url); }); setText(''); setCw(''); setCwOn(false); setSensitive(false); setMedia([]); setNotice(null); setAudienceRaw('public'); setQuoteRaw(null); setPollRaw(null); setReplyToRaw(null); };
   /** Start a reply to a post, as Mastodon's composer does: its author and the people it mentions first, its content
    *  warning carried over, and its audience. */
   const startReply = (p: FedizenPost) => {
-    if (!canReplyToPost(p)) { setNotice(REPLY_AUDIENCE_UNKNOWN); return; }
     reset();
     setReplyToRaw(p);
     setText(replyMentions(p, status.data?.handle));
     if (p.cw?.trim()) { setCw(p.cw.trim().slice(0, MAX_CW)); setCwOn(true); }
+    if (canReplyToPost(p)) { replyAudience(p); return; }
+    // A card that came without its audience: the composer opens at once, and Fedizen is asked who can see the post.
+    setAudienceRaw('direct');
+    void checkAudience(p);
+  };
+  const replyAudience = (p: FedizenPost) => {
     const v = replyVisibility(p);
     setAudienceRaw(REPLYABLE.has(v as Audience) ? (v as Audience) : 'unlisted');
+  };
+  /** Ask Fedizen who can see the post being answered; on an answer the reply takes the post's audience. */
+  const checkAudience = async (p: FedizenPost) => {
+    const n = ++replySeq.current;
+    setCheckingAudience(true); setNotice(null);
+    const r = await audienceOf(p);
+    if (n !== replySeq.current) return; // the composer moved on
+    setCheckingAudience(false);
+    if (!r.ok) { setNotice(r.message); return; }
+    setReplyToRaw(r.post);
+    replyAudience(r.post);
   };
 
   const send = async (): Promise<{ url?: string; id?: string; note?: string } | null> => {
     if (!user || !ready) return null;
     // Never send a reply as a new post: a post Atlas can't answer on Fedizen has no id to answer.
-    if (replyTo && !canReplyToPost(replyTo)) { setNotice(REPLY_AUDIENCE_UNKNOWN); return null; }
+    // Fedizen didn't answer when the reply was opened: ask again; the reply takes the post's audience and Post sends it.
+    if (replyTo && !canReplyToPost(replyTo)) { void checkAudience(replyTo); return null; }
     if (GRAPH_ONLY.has(audience) && sensitiveOnly) { setNotice(GRAPH_SENSITIVE); return null; }
     if (audience === 'circle' && !circleId) { setNotice('Make a circle first, in Profile → Circles.'); return null; }
     if (audience === 'saved' && !savedAudienceId) { setNotice(NO_AUDIENCE); return null; }
@@ -266,7 +289,7 @@ export function usePublish() {
 
   return {
     signedIn: !!user, canPost, connected: !!status.data?.connected, limits,
-    text, setText, cw, setCw, cwOn, setCwOn, audience, setAudience, quote, setQuote, replyTo, startReply,
+    text, setText, cw, setCw, cwOn, setCwOn, audience, setAudience, quote, setQuote, replyTo, startReply, checkingAudience,
     audiences: AUDIENCES.filter(a => (!replyTo || canReplyTo(a.id)) && (!quote || QUOTABLE.has(a.id)) && !(poll && GRAPH_ONLY.has(a.id)) && (a.id !== 'circle' || circles.length > 0 || audience === 'circle') && (a.id !== 'saved' || savedAudiences.length > 0 || audience === 'saved')),
     circles, circleId, setCircleId, savedAudiences, savedAudienceId, setSavedAudienceId,
     sensitive, sensitiveLocked: media.length > 0 && warning.length > 0, setSensitive,
