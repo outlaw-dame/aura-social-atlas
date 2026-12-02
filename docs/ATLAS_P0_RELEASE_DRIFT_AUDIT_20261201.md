@@ -109,8 +109,10 @@ Even freshly fetched first pages CANNOT certify retained older pages.
    SQL probes or uncontrolled retries.
 5. **Independent review and exact-head CI** for all changes, protected
    two-owner acceptance and operator signoff before enabling the dual
-   rollout flags. Keep production signup fuse **CLOSED** until independently
-   proven, not merely presumed from local source.
+   rollout flags. The Atlas production release remains BLOCKED. This repo
+   does not independently prove the runtime state of any operator-managed
+   signup fuse; confirm it in the actual deployment instead of asserting
+   that a source comment or unrelated ActivityPods signup gate controls Atlas.
 
 ## Stop-ship rules
 
