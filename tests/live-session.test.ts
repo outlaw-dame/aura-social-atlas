@@ -97,6 +97,24 @@ describe("signed-out sessions are refused on private routes", () => {
     expect((await Promise.all(requests)).every(Boolean)).toBe(true);
   });
 
+  test("a timed-out Auth check cannot be replaced repeatedly or warm a positive lease", async () => {
+    let calls=0, release!: (a:Exclude<Answer,Error>)=>void;
+    const pending=new Promise<Exclude<Answer,Error>>(r=>{release=r;});
+    const auth={auth:{getUser:async()=>{
+      calls++;
+      return calls===1 ? pending : ended as Exclude<Answer,Error>;
+    }}};
+    try {
+      expect(await confirmStreamSession(auth,"hung-token",claims,now)).toBe(false);
+      expect(await confirmLiveSession(auth,"hung-token",claims,now+1)).toBe(false);
+      expect(calls).toBe(1);
+    } finally {release(live("user-a") as Exclude<Answer,Error>);}
+    // Let the original SDK call settle and release its exact flight slot.
+    await new Promise(r=>setTimeout(r,0));
+    expect(await confirmStreamSession(auth,"hung-token",claims,now+2)).toBe(false);
+    expect(calls).toBe(2);
+  }, 8_000);
+
   test("Auth network deadline preserves caller abort and excludes database requests", () => {
     const controller=new AbortController();
     const authSignal=boundedAuthFetchSignal("https://example.supabase.co/auth/v1/user",{signal:controller.signal});
