@@ -223,7 +223,8 @@ export async function joinedGroups(userId: string): Promise<{ groups: Group[]; c
     forgetJoinedGroups(joinedGrantIdentity.keys().next().value as string);
   joinedGrantIdentity.set(userId, grantId);
   const mayPublish = async () => {
-    const valid = await authority.mayPublish().catch(() => false);
+    const valid = joinedGrantIdentity.get(userId) === grantId &&
+      (await authority.mayPublish().catch(() => false));
     if (!valid) forgetJoinedGroups(userId);
     return valid;
   };
@@ -235,15 +236,15 @@ export async function joinedGroups(userId: string): Promise<{ groups: Group[]; c
     const result = await running.catch(() => null);
     return (await mayPublish()) ? result : null;
   }
-  const walk = walkMemberships(userId).finally(() => walking.delete(userId));
+  const walk = walkMemberships(userId, grantId).finally(() => walking.delete(userId));
   walking.set(userId, walk);
   const result = await walk.catch(() => null);
   return (await mayPublish()) ? result : null;
 }
 
-async function walkMemberships(userId: string): Promise<{ groups: Group[]; complete: boolean } | null> {
+async function walkMemberships(userId: string, grantId: string): Promise<{ groups: Group[]; complete: boolean } | null> {
   const dir = await allGroups();
-  if (!dir) return null;
+  if (!dir || joinedGrantIdentity.get(userId) !== grantId) return null;
   let mine = known.get(userId);
   if (!mine) {
     if (known.size >= JOINED_MAX) known.delete(known.keys().next().value as string);
@@ -264,6 +265,9 @@ async function walkMemberships(userId: string): Promise<{ groups: Group[]; compl
       for (const g of batches[i + k]!) mine!.set(g.id, { member: m.memberships[g.id] === 'member', at: started });
     });
   }
+  // A reconsent could finish while many background pages were loading.
+  // Old walks must not write their results into a different grant's cache.
+  if (joinedGrantIdentity.get(userId) !== grantId) return null;
   // Groups no longer in the directory are forgotten.
   const inDir = new Set(dir.groups.map(g => g.id));
   for (const id of mine.keys()) if (!inDir.has(id)) mine.delete(id);
