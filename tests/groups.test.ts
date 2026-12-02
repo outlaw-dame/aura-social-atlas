@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { actionFor, matchesGroup, groupAccessLabel, groupFromBonfire, groupHandle, groupsFromBonfire, joinModeOf, mediaUrl, membershipFrom, membershipLabel } from "../src/lib/groups";
 import { getGroup, latestInGroups, listGroups, memberships, membershipNet, net, setMembership } from "../src/lib/groups.server";
 
@@ -182,7 +182,12 @@ describe("groups.server", () => {
 });
 
 describe("membership", () => {
-  afterEach(() => { membershipNet.token = undefined; membershipNet.send = undefined; membershipNet.get = undefined; });
+  // Synthetic account IDs stay within these deterministic transport tests.
+  // Runtime always uses beginOwnerReadBatch with the authenticated UUID and SQL.
+  beforeEach(() => { membershipNet.begin = async () => ({
+    mayWrite: async () => true, mayPublish: async () => true,
+  }); });
+  afterEach(() => { membershipNet.token = undefined; membershipNet.send = undefined; membershipNet.get = undefined; membershipNet.begin = undefined; });
   const open = groupFromBonfire(category(presets.open_network))!;
   const channel = groupFromBonfire(category(presets.announcement_channel))!;
   const club = groupFromBonfire(category(presets.private_club))!;
@@ -231,6 +236,44 @@ describe("membership", () => {
     }
     membershipNet.token = async () => null;
     expect(await setMembership("u1", open.id, "join", true)).toEqual({ ok: false, reason: "not-connected" });
+  });
+
+  test("a retired original owner grant stops group writes before provider egress", async () => {
+    let sent = 0;
+    membershipNet.token = async () => ({ access_token: "stale-token", scope: "read write" });
+    membershipNet.begin = async () => null;
+    membershipNet.send = (async () => { sent++; return { status: 200, data: {} }; }) as never;
+    expect(await setMembership("u1", open.id, "join", true)).toEqual({ ok: false, reason: "failed" });
+    expect(sent).toBe(0);
+  });
+
+  test("a canceled owner grant during budget wait is the same callback passed to transport", async () => {
+    let checks = 0, sent = 0;
+    membershipNet.token = async () => ({ access_token: "stale-token", scope: "read write" });
+    membershipNet.begin = async () => ({
+      mayWrite: async () => (++checks <= 1), mayPublish: async () => true,
+    });
+    membershipNet.send = (async (_token: string, _method: string, _path: string, _body: unknown, mayWrite: () => Promise<boolean>) => {
+      if (await mayWrite()) sent++;
+      return { status: sent ? 200 : 401, data: {} };
+    }) as never;
+    expect(await setMembership("u1", open.id, "join", true)).toEqual({ ok: false, reason: "failed" });
+    expect(sent).toBe(0);
+    expect(checks).toBeGreaterThanOrEqual(2);
+  });
+
+  test("revoked or uncertain membership batch cannot release private relationships", async () => {
+    membershipNet.token = async () => ({ access_token: "old-token", scope: "read" });
+    let fetched = 0;
+    membershipNet.get = (async () => { fetched++; return { status: 200, data: [{ id: "g1", following: true }] }; }) as never;
+    membershipNet.begin = async () => null;
+    expect(await memberships("u1", ["g1"])).toEqual({ ok: false, reason: "failed" });
+    expect(fetched).toBe(0);
+    membershipNet.begin = async () => ({
+      mayWrite: async () => true, mayPublish: async () => false,
+    });
+    expect(await memberships("u1", ["g1"])).toEqual({ ok: false, reason: "failed" });
+    expect(fetched).toBe(1);
   });
 
   test("reads memberships from relationships", async () => {

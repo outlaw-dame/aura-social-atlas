@@ -9,6 +9,8 @@ import { FEDIZEN } from './fedizen-feed';
 import { fromBonfirePosts, type BonfireActivityNode } from './spotlight';
 import { groupFromBonfire, groupsFromBonfire, membershipFrom, problemFromStatus, type Group, type GroupAction, type GroupPost, type Membership, type MembershipProblem } from './groups';
 import { hasScope } from './fedizen-feed';
+import { beginOwnerReadBatch, type OwnerConnection, type OwnerReadBatch } from './fedizen-owner-batch-witness.server';
+import { ownerWriteGuard } from './owner-write-guard.server';
 
 const GRAPHQL = `${FEDIZEN}/api/graphql`;
 const GROUP_FIELDS = 'id name summary type membersCount isDisabled parentCategoryId boundaries{key slug} character{username canonicalUri} profile{name summary icon image}';
@@ -261,19 +263,33 @@ export async function latestInGroups(): Promise<GroupPost[] | null> {
 
 /* ── Membership through the person's Fedizen connection ─────────────────────────────────────────── */
 
-type Conn = { access_token: string; scope?: string | null } | null;
-export const membershipNet: { token?: (userId: string) => Promise<Conn>; send?: typeof import('./fedizen.server').fedizenSend; get?: typeof import('./fedizen.server').fedizenGet } = {};
+type Conn = (OwnerConnection & { scope?: string | null }) | null;
+// Test seam only. Production uses the canonical PostgreSQL-backed witness;
+// never trust a browser-supplied user or infer consent from a bearer alone.
+export const membershipNet: {
+  token?: (userId: string) => Promise<Conn>;
+  send?: typeof import('./fedizen.server').fedizenSend;
+  get?: typeof import('./fedizen.server').fedizenGet;
+  begin?: typeof beginOwnerReadBatch;
+} = {};
+const ownerBatch = (userId: string, connection: OwnerConnection): Promise<OwnerReadBatch | null> =>
+  (membershipNet.begin ?? beginOwnerReadBatch)(userId, connection);
 const fz = () => import('./fedizen.server');
 
 /** Your membership of each group, from Fedizen's relationships (members follow their groups). */
 export async function memberships(userId: string, ids: string[], opts: { background?: boolean } = {}): Promise<{ ok: true; memberships: Record<string, Membership> } | { ok: false; reason: MembershipProblem }> {
   const t = await (membershipNet.token ?? (await fz()).tokenFor)(userId);
   if (!t) return { ok: false, reason: 'not-connected' };
+  // A cached bearer is not cross-replica consent. One SQL preflight per
+  // bounded relationship batch, and one postflight before releasing the body.
+  const authority = await ownerBatch(userId, t).catch(() => null);
+  if (!authority) return { ok: false, reason: 'failed' };
   const q = ids.map(id => `id%5B%5D=${encodeURIComponent(id)}`).join('&');
   const r = await (membershipNet.get ?? (await fz()).fedizenGet)(t.access_token, `/api/v1/accounts/relationships?${q}`, opts.background ? { background: true } : {});
   if (r.status !== 200) return { ok: false, reason: problemFromStatus(r.status) };
   const out: Record<string, Membership> = {};
   for (const rel of r.data) if (rel && typeof rel === 'object' && typeof (rel as { id?: unknown }).id === 'string') out[(rel as { id: string }).id] = membershipFrom(rel);
+  if (!(await authority.mayPublish().catch(() => false))) return { ok: false, reason: 'failed' };
   return { ok: true, memberships: out };
 }
 
@@ -282,10 +298,19 @@ export async function setMembership(userId: string, id: string, action: GroupAct
   const t = await (membershipNet.token ?? (await fz()).tokenFor)(userId);
   if (!t) return { ok: false, reason: 'not-connected' };
   if (!hasScope(t.scope, 'write')) return { ok: false, reason: 'needs-permission' };
+  const authority = await ownerBatch(userId, t).catch(() => null);
+  if (!authority) return { ok: false, reason: 'failed' };
+  const mayWrite = ownerWriteGuard(authority);
+  if (!(await mayWrite())) return { ok: false, reason: 'failed' };
   const path = action === 'follow'
     ? `/api/v1/accounts/${encodeURIComponent(id)}/${on ? 'follow' : 'unfollow'}`
     : `/api/v1-bonfire/groups/${encodeURIComponent(id)}/${on ? 'join' : 'leave'}`;
-  const r = await (membershipNet.send ?? (await fz()).fedizenSend)(t.access_token, 'POST', path);
+  // Transport checks ORIGINAL owner/generation after any shared budget wait.
+  // A stale grant must cause zero mutation egress and never be auto-retried.
+  const r = await (membershipNet.send ?? (await fz()).fedizenSend)(t.access_token, 'POST', path, undefined, mayWrite);
+  // Withhold acknowledgement if another replica withdrew consent in-flight;
+  // a potentially committed remote mutation is never blindly repeated.
+  if (!(await mayWrite())) return { ok: false, reason: 'failed' };
   forgetJoinedGroups(userId);
   if (r.status < 200 || r.status >= 300) return { ok: false, reason: problemFromStatus(r.status) };
   return { ok: true, membership: membershipFrom(r.data) };
