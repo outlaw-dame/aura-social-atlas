@@ -375,16 +375,14 @@ export const followingAmong = createServerFn({ method: 'POST' }).middleware([req
     const t = await tokenFor(context.userId);
     if (!t) return { error: 'not-connected' };
     const { ownerPersonalRead } = await import('./owner-personal-read.server');
-    const authorized = await ownerPersonalRead<
-      { following: Record<string, boolean> } | { error: 'not-connected' | 'unavailable' }
-    >(context.userId, t, async () => {
+    const authorized = await ownerPersonalRead<{ following: Record<string, boolean> } | { error: 'not-connected' | 'unavailable' }>(context.userId, t, async () => {
     const q = [...new Set(data.ids)].map(id => `id%5B%5D=${encodeURIComponent(id)}`).join('&');
     const r = await fedizenGet(t.access_token, `/api/v1/accounts/relationships?${q}`).catch(() => null);
     if (!r || r.status !== 200) return { error: 'unavailable' };
     const following: Record<string, boolean> = {};
     for (const id of data.ids) following[id] = false;
     for (const rel of r.data as { id: string; following?: boolean | null }[]) if (rel.id in following) following[rel.id] = rel.following === true;
-    return { following };    
+    return { following };
     });
     return authorized.ok ? authorized.value : { error: 'unavailable' };
   });
