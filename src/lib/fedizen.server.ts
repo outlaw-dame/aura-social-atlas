@@ -1414,6 +1414,12 @@ export async function fedizenSend(token: string, method: 'POST' | 'PUT' | 'DELET
     try { authorized = (await ownerPermit()) === true; } catch { /* deny */ }
     if (!authorized) return { status: 401, data: null };
   }
+  // The awaited SQL witness can overlap a fresh provider Retry-After or a
+  // same-process disconnect. Check again in the same dispatch boundary.
+  if (!isUsableAccountGrant(account) || !isCurrentGrantEpoch(account, grantEpoch))
+    return { status: 401, data: null };
+  if (waitLeft(account) > 0 || fedizenInstanceBudget.isCoolingDown())
+    return { status: 429, data: null };
   let response: Response;
   try {
     response = await fetch(`${FEDIZEN}${path}`, {
@@ -1492,6 +1498,10 @@ export async function fedizenUpload(token: string, file: Blob, name: string, des
     try { authorized = (await ownerPermit()) === true; } catch { /* deny */ }
     if (!authorized) return { status: 401 };
   }
+  if (!isUsableAccountGrant(account) || !isCurrentGrantEpoch(account, grantEpoch))
+    return { status: 401 };
+  if (waitLeft(account) > 0 || fedizenInstanceBudget.isCoolingDown())
+    return { status: 429 };
   let response: Response;
   try {
     response = await fetch(`${FEDIZEN}/api/v2/media`, {
