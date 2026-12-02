@@ -17,6 +17,8 @@ export const getFedizenViewer = createServerFn({ method: 'GET' })
     const { tokenFor, readVerifiedFedizenViewer } = await import('./fedizen.server');
     const connected = await tokenFor(context.userId);
     if (!connected) return { connected: false as const, viewer: null };
+    const { ownerPersonalRead } = await import('./owner-personal-read.server');
+    const authorized = await ownerPersonalRead(context.userId, connected, async () => {
     const viewer = await readVerifiedFedizenViewer(connected.access_token);
     if (!viewer) return { connected: true as const, viewer: null };
     const { matchesLinkedFedizenHandle } = await import('./bonfire-private.server');
@@ -37,12 +39,20 @@ export const getFedizenViewer = createServerFn({ method: 'GET' })
       if (avatar) return { connected: true as const, viewer: { ...viewer, avatar } };
     }
     return { connected: true as const, viewer };
+    });
+    return authorized.ok ? authorized.value : { connected: false as const, viewer: null };
   });
 
 export const getFedizenStatus = createServerFn({ method: 'GET' }).middleware([requireSupabaseAuth]).handler(async ({ context }) => {
   const { tokenFor } = await import('./fedizen.server');
   const t = await tokenFor(context.userId);
-  return { connected: !!t, handle: t?.account_handle ?? null, canWrite: hasScope(t?.scope, 'write'), nativeReadEnabled: !!t && process.env['ATLAS_BONFIRE_NATIVE_GRAPHQL_READS'] === 'verified' };
+  if (!t) return { connected: false, handle: null, canWrite: false, nativeReadEnabled: false };
+  const { ownerPersonalRead } = await import('./owner-personal-read.server');
+  const authorized = await ownerPersonalRead(context.userId, t, async () => ({
+    connected: true, handle: t.account_handle ?? null, canWrite: hasScope(t.scope, 'write'),
+    nativeReadEnabled: process.env['ATLAS_BONFIRE_NATIVE_GRAPHQL_READS'] === 'verified',
+  }));
+  return authorized.ok ? authorized.value : { connected: false, handle: null, canWrite: false, nativeReadEnabled: false };
 });
 
 export const startFedizenConnect = createServerFn({ method: 'POST' }).middleware([requireSupabaseAuth])
@@ -958,9 +968,13 @@ export const getFedizenTagFeed = createServerFn({ method: 'GET' }).middleware([r
     assertFedizenSessionIntent(data.expectedAtlasUserId, context.userId);
     const c = await connection(context.userId);
     if ('error' in c) return { posts: [], error: c.error };
+    const { ownerPersonalRead } = await import('./owner-personal-read.server');
+    const authorized = await ownerPersonalRead(context.userId, c.grant, async () => {
     const r = await timelinePage(c.token, `/api/v1/timelines/tag/${encodeURIComponent(data.tag)}?limit=20`, data.max);
     if (r.status !== 200) return { posts: [], error: r.status ? problem(r.status) : 'unavailable' };
     return { posts: r.posts, ...(r.next ? { next: r.next } : {}) };
+    });
+    return authorized.ok ? authorized.value : { posts: [], error: 'unavailable' };
   });
 
 /** Fedizen's Local timeline (its own members' public posts) as the person reads it, so each post can be acted on;
@@ -971,9 +985,13 @@ export const getFedizenLocal = createServerFn({ method: 'GET' }).middleware([req
     assertFedizenSessionIntent(data.expectedAtlasUserId, context.userId);
     const c = await connection(context.userId);
     if ('error' in c) return { posts: [], error: c.error };
+    const { ownerPersonalRead } = await import('./owner-personal-read.server');
+    const authorized = await ownerPersonalRead(context.userId, c.grant, async () => {
     const r = await timelinePage(c.token, '/api/v1/timelines/local?limit=20', data.max);
     if (r.status !== 200) return { posts: [], error: r.status ? problem(r.status) : 'unavailable' };
     return { posts: r.posts, ...(r.next ? { next: r.next } : {}) };
+    });
+    return authorized.ok ? authorized.value : { posts: [], error: 'unavailable' };
   });
 
 /** A circle's feed: posts from the people in it (Bonfire serves circles as Mastodon lists). */
@@ -983,10 +1001,14 @@ export const getCircleFeed = createServerFn({ method: 'GET' }).middleware([requi
     assertFedizenSessionIntent(data.expectedAtlasUserId, context.userId);
     const c = await connection(context.userId);
     if ('error' in c) return { posts: [], error: c.error };
+    const { ownerPersonalRead } = await import('./owner-personal-read.server');
+    const authorized = await ownerPersonalRead(context.userId, c.grant, async () => {
     const r = await timelinePage(c.token, `/api/v1/timelines/list/${data.id}?limit=20`, data.max);
     if (r.status === 404) return { posts: [], error: 'not-found' };
     if (r.status !== 200) return { posts: [], error: r.status ? problem(r.status) : 'unavailable' };
     return { posts: r.posts, ...(r.next ? { next: r.next } : {}) };
+    });
+    return authorized.ok ? authorized.value : { posts: [], error: 'unavailable' };
   });
 
 
