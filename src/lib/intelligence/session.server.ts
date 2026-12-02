@@ -1,5 +1,5 @@
 import { createClient } from '@supabase/supabase-js';
-import { confirmLiveSession } from '@/integrations/supabase/live-session.server';
+import { confirmLiveSession, confirmStreamSession, boundedAuthFetchSignal } from '@/integrations/supabase/live-session.server';
 
 /**
  * The signed-in Atlas user behind a plain API route (server functions get this from requireSupabaseAuth): the Supabase
@@ -19,13 +19,13 @@ export function capturedLiveSessionContinuation(
   return async () => {
     const current = now();
     // Supabase user-session JWTs have a session_id. Without one, the
-    // existing Auth helper intentionally skips its 15-second cache; on a
+    // ordinary request admission has no positive cache; on a
     // long-lived stream that would hit Auth on EVERY chunk. Refuse an
     // unidentifiable live session rather than amplify network traffic.
     if (typeof claims.session_id !== 'string' || !claims.session_id) return false;
     if (typeof claims.exp !== 'number' || !Number.isFinite(claims.exp) ||
         claims.exp * 1000 <= current) return false;
-    return confirmLiveSession(supabase, token, claims, current);
+    return confirmStreamSession(supabase, token, claims, current);
   };
 }
 
@@ -38,7 +38,7 @@ export type LiveRequestSession = {
 
 /**
  * Capture the session *once*, not a new JWT or cookie on each stream chunk.
- * All continuation checks use the existing 15-second Auth cache/flight
+ * Only continuation checks use the stream-specific 15-second Auth lease/flight
  * coalescing. On expiration or Auth errors the stream is denied closed.
  */
 export async function liveSessionFromRequest(request: Request): Promise<LiveRequestSession | null> {
@@ -52,7 +52,7 @@ export async function liveSessionFromRequest(request: Request): Promise<LiveRequ
     const headers = new Headers(init?.headers);
     if (opaque && headers.get('Authorization') === `Bearer ${key}`) headers.delete('Authorization');
     headers.set('apikey', key);
-    return fetch(input, { ...init, headers });
+    return fetch(input, { ...init, headers, signal: boundedAuthFetchSignal(input, init) });
   };
   const supabase = createClient(url, key, { global: { fetch: fetchWithKey }, auth: { storage: undefined, persistSession: false, autoRefreshToken: false } });
   const { data, error } = await supabase.auth.getClaims(token);

@@ -1,7 +1,9 @@
 import { beforeEach, describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import {
-  CONFIRMED_FOR_MS,
+  MAX_SESSION_CHECKS,
+  confirmStreamSession,
+  boundedAuthFetchSignal,
   confirmLiveSession,
   forgetConfirmedSessions,
 } from "../src/integrations/supabase/live-session.server";
@@ -57,13 +59,70 @@ describe("signed-out sessions are refused on private routes", () => {
     expect(auth.calls).toBe(0);
   });
 
-  test("a burst of calls costs one Auth round trip, and sign-out takes effect once the window passes", async () => {
+  test("a completed positive check cannot admit a new request after sign-out", async () => {
     const auth = authAnswering(live("user-a"), ended);
-    for (let i = 0; i < 12; i += 1)
-      expect(await confirmLiveSession(auth, "jwt", claims, now + i)).toBe(true);
-    expect(auth.calls).toBe(1);
-    expect(await confirmLiveSession(auth, "jwt", claims, now + CONFIRMED_FOR_MS + 1)).toBe(false);
+    expect(await confirmLiveSession(auth, "jwt", claims, now)).toBe(true);
+    expect(await confirmLiveSession(auth, "jwt", claims, now + 1)).toBe(false);
     expect(auth.calls).toBe(2);
+  });
+
+  test("a warm stream lease never admits a new request, and observed denial retires it", async () => {
+    const auth = authAnswering(live("user-a"), ended);
+    expect(await confirmStreamSession(auth, "jwt", claims, now)).toBe(true);
+    expect(await confirmStreamSession(auth, "jwt", claims, now + 1)).toBe(true);
+    expect(auth.calls).toBe(1);
+    expect(await confirmLiveSession(auth, "jwt", claims, now + 2)).toBe(false);
+    expect(await confirmStreamSession(auth, "jwt", claims, now + 3)).toBe(false);
+    expect(auth.calls).toBe(3);
+  });
+
+  test("different JWTs sharing a session do not inherit another token's in-flight approval", async () => {
+    const auth = authAnswering(live("user-a"), ended);
+    expect(await Promise.all([
+      confirmLiveSession(auth, "jwt-a", claims, now),
+      confirmLiveSession(auth, "jwt-b", claims, now),
+    ])).toEqual([true,false]);
+    expect(auth.calls).toBe(2);
+  });
+
+  test("bounded distinct-flight overload denies without evicting pending authorization", async () => {
+    let calls=0, resolve!: (a:Answer)=>void;
+    const held=new Promise<Answer>(r=>{resolve=r;});
+    const auth={auth:{getUser:async()=>{calls++;return held as Promise<Exclude<Answer,Error>>;}}};
+    const requests=Array.from({length:MAX_SESSION_CHECKS},(_,i)=>confirmLiveSession(auth,"jwt-"+i,claims,now));
+    try {
+      expect(await confirmLiveSession(auth,"overflow",claims,now)).toBe(false);
+      expect(calls).toBe(MAX_SESSION_CHECKS);
+    } finally {resolve(live("user-a"));}
+    expect((await Promise.all(requests)).every(Boolean)).toBe(true);
+  });
+
+  test("a timed-out Auth check cannot be replaced repeatedly or warm a positive lease", async () => {
+    let calls=0, release!: (a:Exclude<Answer,Error>)=>void;
+    const pending=new Promise<Exclude<Answer,Error>>(r=>{release=r;});
+    const auth={auth:{getUser:async()=>{
+      calls++;
+      return calls===1 ? pending : ended as Exclude<Answer,Error>;
+    }}};
+    try {
+      expect(await confirmStreamSession(auth,"hung-token",claims,now)).toBe(false);
+      expect(await confirmLiveSession(auth,"hung-token",claims,now+1)).toBe(false);
+      expect(calls).toBe(1);
+    } finally {release(live("user-a") as Exclude<Answer,Error>);}
+    // Let the original SDK call settle and release its exact flight slot.
+    await new Promise(r=>setTimeout(r,0));
+    expect(await confirmStreamSession(auth,"hung-token",claims,now+2)).toBe(false);
+    expect(calls).toBe(2);
+  }, 8_000);
+
+  test("Auth network deadline preserves caller abort and excludes database requests", () => {
+    const controller=new AbortController();
+    const authSignal=boundedAuthFetchSignal("https://example.supabase.co/auth/v1/user",{signal:controller.signal});
+    const dbSignal=boundedAuthFetchSignal("https://example.supabase.co/rest/v1/items",{signal:controller.signal});
+    expect(dbSignal).toBe(controller.signal);
+    expect(authSignal).not.toBe(controller.signal);
+    controller.abort();
+    expect(authSignal?.aborted).toBe(true);
   });
 
   test("a page's simultaneous reads share one Auth round trip", async () => {
@@ -91,19 +150,20 @@ describe("signed-out sessions are refused on private routes", () => {
     expect(auth.calls).toBe(2);
   });
 
-  test("the remembered window never outlives the token", async () => {
+  test("expired tokens are denied without contacting Auth", async () => {
     const auth = authAnswering(live("user-a"), ended);
     const shortLived = { ...claims, exp: (now + 2_000) / 1000 };
     expect(await confirmLiveSession(auth, "jwt", shortLived, now)).toBe(true);
     expect(await confirmLiveSession(auth, "jwt", shortLived, now + 2_001)).toBe(false);
+    expect(auth.calls).toBe(1);
   });
 
-  test("tokens without a session id are checked every time", async () => {
+  test("tokens without a session id or expiration fail closed", async () => {
     const auth = authAnswering(live("user-a"));
     const noSession = { sub: "user-a", exp: claims.exp };
-    await confirmLiveSession(auth, "jwt", noSession, now);
-    await confirmLiveSession(auth, "jwt", noSession, now + 1);
-    expect(auth.calls).toBe(2);
+    expect(await confirmLiveSession(auth, "jwt", noSession, now)).toBe(false);
+    expect(await confirmLiveSession(auth, "jwt", {sub:"user-a",session_id:"session-1"}, now)).toBe(false);
+    expect(auth.calls).toBe(0);
   });
 
   test("both server entry points keep the live-session check (auth-middleware.ts is generated and may be rewritten)", () => {

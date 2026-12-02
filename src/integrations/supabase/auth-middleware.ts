@@ -3,7 +3,7 @@ import { createMiddleware } from '@tanstack/react-start'
 import { getRequest } from '@tanstack/react-start/server'
 import { createClient } from '@supabase/supabase-js'
 import type { Database } from './types'
-import { confirmLiveSession } from './live-session.server'
+import { confirmLiveSession, boundedAuthFetchSignal } from './live-session.server'
 
 
 
@@ -28,7 +28,7 @@ function createSupabaseFetch(supabaseKey: string): typeof fetch {
     }
 
     headers.set('apikey', supabaseKey);
-    return fetch(input, { ...init, headers });
+    return fetch(input, { ...init, headers, signal: boundedAuthFetchSignal(input, init) });
   };
 }
 
