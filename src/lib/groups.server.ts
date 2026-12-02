@@ -281,8 +281,19 @@ async function walkMemberships(userId: string, state: JoinedState, connection: O
   for (const g of inList) mine.set(g.id, { member: true, at: started });
   if (inList.length && listHoldsGroups === null) listHoldsGroups = true;
   if (list?.complete && listHoldsGroups === true) {
-    for (const g of dir.groups) if (!listed.has(g.id)) mine.set(g.id, { member: false, at: started });
-    return publish({ groups: inList, complete: dir.complete });
+    // Trusted, but checked: one relationships request (40 groups not in the list, checked longest ago first) per walk.
+    // A joined group among them means this Fedizen's lists don't hold every kind of group (a followed announcement
+    // channel can prove `true` while joined groups aren't listed): lists stop being trusted and the walk goes on.
+    const unlisted = dir.groups.map((g, i) => ({ g, i, at: mine.get(g.id)?.at ?? 0 })).filter(x => !listed.has(x.g.id))
+      .sort((a, b) => a.at - b.at || a.i - b.i).slice(0, BATCH).map(x => x.g);
+    const spot = unlisted.length ? await readMemberships(connection, unlisted.map(g => g.id), { background: true }, mayPublish).catch(() => null) : null;
+    if (joinedStates.get(userId) !== state) return null;
+    if (spot?.ok) for (const g of unlisted) mine.set(g.id, { member: spot.memberships[g.id] === 'member', at: started });
+    if (!unlisted.some(g => spot?.ok && spot.memberships[g.id] === 'member')) {
+      for (const g of dir.groups) if (!listed.has(g.id) && !(spot?.ok && unlisted.includes(g))) mine.set(g.id, { member: false, at: started });
+      return publish({ groups: inList, complete: dir.complete });
+    }
+    listHoldsGroups = false;
   }
   const order = dir.groups.map((g, i) => ({ g, i, at: mine.get(g.id)?.at ?? 0 }))
     .sort((a, b) => a.at - b.at || a.i - b.i).map(x => x.g);

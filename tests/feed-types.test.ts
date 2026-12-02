@@ -407,7 +407,7 @@ describe("Joined groups from the following list", () => {
   beforeEach(() => { granted = true; membershipNet.begin = async () => ({ mayPublish: async () => granted }) as never; });
   afterEach(() => { membershipNet.following = undefined; membershipNet.begin = undefined; membershipNet.token = undefined; membershipNet.get = undefined; forgetJoinedGroups(); });
 
-  test("once a list holds a group, a complete list is the answer and no relationships are read", async () => {
+  test("once a list holds a group, a complete list is the answer, with one spot check", async () => {
     threeGroups(); forgetJoinedGroups(); relationshipReads = 0;
     membershipNet.token = async () => ({ access_token: "t", scope: "read", account_handle: "@me@fedizen.net" });
     membershipNet.following = async userId => lists[userId]!;
@@ -415,9 +415,30 @@ describe("Joined groups from the following list", () => {
     lists.u = { ids: ["g2", "person1"], complete: true };
     expect(await joinedGroups("u")).toEqual({ groups: [expect.objectContaining({ id: "g2" })], complete: true });
     // Someone in no groups is answered the same way.
+    relationships([]);
     lists.v = { ids: ["person9"], complete: true };
     expect(await joinedGroups("v")).toEqual({ groups: [], complete: true });
-    expect(relationshipReads).toBe(0);
+    // Only one spot-check request per person (40 unlisted groups), not the whole directory.
+    expect(relationshipReads).toBe(2);
+  });
+
+  test("the spot check catches a joined group a trusted list left out, and stops trusting lists", async () => {
+    threeGroups(); forgetJoinedGroups(); relationshipReads = 0;
+    membershipNet.token = async () => ({ access_token: "t", scope: "read", account_handle: "@me@fedizen.net" });
+    membershipNet.following = async userId => lists[userId]!;
+    relationships(["g2"]);
+    lists.u = { ids: ["g2"], complete: true };
+    await joinedGroups("u"); // proves lists hold groups
+    // w's list holds a channel (g1) but w also joined g3, which the list leaves out.
+    lists.w = { ids: ["g1"], complete: true };
+    relationships(["g1", "g3"]);
+    expect((await joinedGroups("w"))?.groups.map(g => g.id)).toEqual(["g1", "g3"]);
+    // Lists are no longer trusted: the next person is walked in full.
+    lists.x = { ids: [], complete: true };
+    const before = relationshipReads;
+    relationships(["g2"]);
+    expect((await joinedGroups("x"))?.groups.map(g => g.id)).toEqual(["g2"]);
+    expect(relationshipReads).toBeGreaterThan(before);
   });
 
   test("an incomplete list adds what it holds; relationships check the rest", async () => {
