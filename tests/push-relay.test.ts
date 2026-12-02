@@ -62,7 +62,7 @@ const rpc = (name: string, p: Record<string, unknown>) => ({ abortSignal: async 
     else tables.atlas_push_devices.push({ id:crypto.randomUUID(),user_id:owner,relay_id:row.relay_id,...patch });
     return result(row);
   }
-  if (name === 'atlas_push_current_relay') return result(matches());
+  if (name === 'atlas_push_current_relay') return result(matches() && (!p.p_enrollment || tables.atlas_push_devices.some(d => d.user_id === owner && d.relay_id === row!.relay_id && d.enrollment_id === p.p_enrollment)));
   if (name === 'atlas_push_current_devices') {
     beforeCurrentDevices?.();
     return result(matches() ? tables.atlas_push_devices.filter(d => d.user_id === owner && d.relay_id === row!.relay_id && d.ready).map(d => ({...d})) : []);
@@ -79,7 +79,8 @@ const rpc = (name: string, p: Record<string, unknown>) => ({ abortSignal: async 
     return result(true);
   }
   if (name === 'atlas_push_remove') {
-    tables.atlas_push_devices = tables.atlas_push_devices.filter(d => d.user_id !== owner || (p.p_endpoint !== null && d.endpoint !== p.p_endpoint));
+    if (p.p_expected_relay && row?.relay_id !== p.p_expected_relay) return result(false);
+    tables.atlas_push_devices = tables.atlas_push_devices.filter(d => d.user_id !== owner || (p.p_endpoint !== null && d.endpoint !== p.p_endpoint) || (p.p_expected_enrollment && d.enrollment_id !== p.p_expected_enrollment));
     if (!tables.atlas_push_devices.some(d => d.user_id === owner)) tables.atlas_push_relays = tables.atlas_push_relays.filter(r => r.user_id !== owner);
     return result(true);
   }
