@@ -87,7 +87,7 @@ export async function followRelay(token: string, relay: TagRelay, on: boolean, m
   // A revoked/reconsented grant must never dispatch after a slow WebFinger
   // or account lookup. The provider mutation itself is sent at most once.
   if (!(await mayWrite())) return 'failed';
-  const r = await fedizenSend(token, 'POST', `/api/v1/accounts/${id}/${on ? 'follow' : 'unfollow'}`).catch(() => null);
+  const r = await fedizenSend(token, 'POST', `/api/v1/accounts/${id}/${on ? 'follow' : 'unfollow'}`, undefined, mayWrite).catch(() => null);
   if (!(await mayWrite())) return 'failed';
   if (!r || r.status < 200 || r.status >= 300) return 'failed';
   const rel = r.data as { following?: boolean | null; requested?: boolean | null } | null;
