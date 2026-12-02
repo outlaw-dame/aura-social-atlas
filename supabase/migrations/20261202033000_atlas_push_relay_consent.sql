@@ -130,4 +130,14 @@ GRANT EXECUTE ON FUNCTION public.atlas_push_reserve(uuid,uuid,text,jsonb) TO ser
 GRANT EXECUTE ON FUNCTION public.atlas_push_finish(uuid,uuid,text,text,text,jsonb,text,jsonb) TO service_role;
 GRANT EXECUTE ON FUNCTION public.atlas_push_remove(uuid,text) TO service_role;
 GRANT EXECUTE ON FUNCTION public.atlas_push_current_devices(uuid,text,uuid,text) TO service_role;
+CREATE FUNCTION public.atlas_push_current_relay(
+  p_user_id uuid,p_relay_id text,p_generation uuid,p_hash text
+) RETURNS boolean LANGUAGE sql STABLE SECURITY INVOKER SET search_path = ''
+AS $fn$
+  SELECT EXISTS (SELECT 1 FROM public.atlas_push_relays r
+    WHERE r.user_id = p_user_id AND r.relay_id = p_relay_id AND r.grant_generation = p_generation
+      AND r.grant_sha256 = p_hash AND public.atlas_fedizen_grant_matches(p_user_id,p_hash,p_generation));
+$fn$;
+REVOKE ALL ON FUNCTION public.atlas_push_current_relay(uuid,text,uuid,text) FROM PUBLIC,anon,authenticated;
+GRANT EXECUTE ON FUNCTION public.atlas_push_current_relay(uuid,text,uuid,text) TO service_role;
 COMMIT;
