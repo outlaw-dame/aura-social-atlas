@@ -39,6 +39,17 @@ async function relayOrigin(): Promise<string | null> {
   return ok && origin!.startsWith('https://') ? origin : null;
 }
 
+/** Capture once from the authenticated owner's exact connection and generation.
+ * Only the shared dispatch transport may use it as an outbound write permit.
+ * SQL outage, malformed generation or local grant retirement always denies.
+ */
+async function pushOwnerPermit(userId: string, connection: { access_token: string; cache_generation?: string | null }) {
+  const [{ beginOwnerReadBatch }, { ownerWriteGuard }] = await Promise.all([
+    import('./fedizen-owner-batch-witness.server'), import('./owner-write-guard.server'),
+  ]);
+  return ownerWriteGuard(await beginOwnerReadBatch(userId, connection).catch(() => null));
+}
+
 export const enablePush = createServerFn({ method: 'POST' }).middleware([requireSupabaseAuth])
   .inputValidator(d => me.extend({ device, alerts: alerts.optional(), policy: policy.optional() }).parse(d))
   .handler(async ({ data, context }): Promise<{ ok: true } | { ok: false; error: string }> => {
@@ -50,18 +61,19 @@ export const enablePush = createServerFn({ method: 'POST' }).middleware([require
     if (!t) return { ok: false, error: 'not-connected' };
     // Bonfire's RequireMastoScope lets `push` or `write` subscribe; Atlas's connection asks for write.
     if (!hasScope(t.scope, 'write')) return { ok: false, error: 'needs-permission' };
+    const mayWrite = await pushOwnerPermit(context.userId, t);
+    if (!(await mayWrite())) return { ok: false, error: 'unavailable' };
     const { addDevice } = await import('./push/relay.server');
-    return addDevice(context.userId, t.access_token, origin, data.device, data.alerts && data.policy ? { alerts: data.alerts, policy: data.policy } : undefined);
+    return addDevice(context.userId, t.access_token, origin, data.device, data.alerts && data.policy ? { alerts: data.alerts, policy: data.policy } : undefined, mayWrite, t.cache_generation);
   });
 
 export const disablePush = createServerFn({ method: 'POST' }).middleware([requireSupabaseAuth])
   .inputValidator(d => me.extend({ endpoint: z.string().url().max(1024).nullable() }).parse(d))
   .handler(async ({ data, context }) => {
     assertFedizenSessionIntent(data.expectedAtlasUserId, context.userId);
-    const { tokenFor } = await import('./fedizen.server');
     const { removeDevice } = await import('./push/relay.server');
-    await removeDevice(context.userId, (await tokenFor(context.userId))?.access_token ?? null, data.endpoint);
-    return { ok: true };
+    // Local withdrawal does not depend on a live provider grant or remote I/O.
+    return removeDevice(context.userId, data.endpoint);
   });
 
 export const setPushChoice = createServerFn({ method: 'POST' }).middleware([requireSupabaseAuth])
@@ -71,6 +83,8 @@ export const setPushChoice = createServerFn({ method: 'POST' }).middleware([requ
     const { tokenFor } = await import('./fedizen.server');
     const t = await tokenFor(context.userId);
     if (!t) return { ok: false };
+    if (!hasScope(t.scope, 'write')) return { ok: false };
+    const mayWrite = await pushOwnerPermit(context.userId, t);
     const { setChoice } = await import('./push/relay.server');
-    return { ok: await setChoice(context.userId, t.access_token, data.alerts, data.policy) };
+    return { ok: await setChoice(context.userId, t.access_token, data.alerts, data.policy, mayWrite, t.cache_generation) };
   });

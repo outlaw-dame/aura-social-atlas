@@ -262,6 +262,70 @@ describe("Popular in your groups", () => {
     expect(reads).toBe(2);
   });
 
+  test("retired joined-group flight cannot erase or publish into newer consent", async () => {
+    net.fetch = (async () => new Response(JSON.stringify({data:{categories:{
+      pageInfo:{hasNextPage:false},edges:[{id:"g1",name:"Makers",type:"group"}],
+    }}}))) as unknown as typeof fetch;
+    let generation = "550e8400-e29b-41d4-a716-446655440000", token = "old";
+    let oldReads=0, newReads=0, tokenReads=0;
+    let oldStarted!: () => void, newStarted!: () => void, releaseOld!: () => void, releaseNew!: () => void;
+    const oldStart = new Promise<void>(r => { oldStarted=r; });
+    const newStart = new Promise<void>(r => { newStarted=r; });
+    const oldGate = new Promise<void>(r => { releaseOld=r; });
+    const newGate = new Promise<void>(r => { releaseNew=r; });
+    membershipNet.token = async () => { tokenReads++; return {access_token:token,scope:"read",cache_generation:generation}; };
+    membershipNet.begin = async (_u, conn) => {
+      const g=conn.cache_generation;
+      return {mayPublish:async()=>g===generation,mayWrite:async()=>g===generation};
+    };
+    membershipNet.get = (async (t:string) => {
+      if(t==="old"){oldReads++;oldStarted();await oldGate;return {status:200,data:[{id:"g1",following:true}]};}
+      newReads++;newStarted();await newGate;return {status:200,data:[{id:"g1",following:false}]};
+    }) as never;
+    forgetJoinedGroups();
+    const old=joinedGroups("u");
+    try {
+      await oldStart;
+      generation="550e8400-e29b-41d4-a716-446655440001"; token="new";
+      const fresh=joinedGroups("u");
+      await newStart;
+      releaseOld();
+      expect(await old).toBeNull();
+      const shared=joinedGroups("u");
+      releaseNew();
+      expect(await fresh).toEqual({groups:[],complete:true});
+      expect(await shared).toEqual({groups:[],complete:true});
+      expect(oldReads).toBe(1);
+      expect(newReads).toBe(1);
+      expect(tokenReads).toBe(3);
+    } finally { releaseOld();releaseNew(); }
+  });
+
+  test("explicit same-grant invalidation isolates the detached flight", async () => {
+    net.fetch = (async () => new Response(JSON.stringify({data:{categories:{
+      pageInfo:{hasNextPage:false},edges:[{id:"g1",name:"Makers",type:"group"}],
+    }}}))) as unknown as typeof fetch;
+    membershipNet.token=async()=>({access_token:"same",scope:"read"});
+    let started!:()=>void, release!:()=>void, reads=0;
+    const start=new Promise<void>(r=>{started=r;});
+    const gate=new Promise<void>(r=>{release=r;});
+    membershipNet.get=(async()=>{
+      if(++reads===1){started();await gate;return {status:200,data:[{id:"g1",following:true}]};}
+      return {status:200,data:[{id:"g1",following:false}]};
+    }) as never;
+    forgetJoinedGroups();
+    const old=joinedGroups("u");
+    try {
+      await start;
+      forgetJoinedGroups("u");
+      expect(await joinedGroups("u")).toEqual({groups:[],complete:true});
+      release();
+      expect(await old).toBeNull();
+      expect(await joinedGroups("u")).toEqual({groups:[],complete:true});
+      expect(reads).toBe(2);
+    } finally { release(); }
+  });
+
   test("two loads at once share one walk", async () => {
     fiftyGroups();
     membershipNet.token = async () => ({ access_token: "t", scope: "read" });

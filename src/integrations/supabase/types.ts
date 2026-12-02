@@ -237,6 +237,10 @@ export type Database = {
           id: string
           last_ok_at: string | null
           p256dh: string
+          enrollment_id: string
+          ready: boolean
+          reserved_at: string
+          relay_id: string
           user_id: string
         }
         Insert: {
@@ -246,6 +250,10 @@ export type Database = {
           id?: string
           last_ok_at?: string | null
           p256dh: string
+          enrollment_id: string
+          ready?: boolean
+          reserved_at?: string
+          relay_id: string
           user_id: string
         }
         Update: {
@@ -255,6 +263,10 @@ export type Database = {
           id?: string
           last_ok_at?: string | null
           p256dh?: string
+          enrollment_id?: string
+          ready?: boolean
+          reserved_at?: string
+          relay_id?: string
           user_id?: string
         }
         Relationships: []
@@ -270,6 +282,8 @@ export type Database = {
           relay_id: string
           sealed_private: string
           server_key: string | null
+          grant_generation: string
+          grant_sha256: string
           user_id: string
         }
         Insert: {
@@ -282,6 +296,8 @@ export type Database = {
           relay_id: string
           sealed_private: string
           server_key?: string | null
+          grant_generation: string
+          grant_sha256: string
           user_id: string
         }
         Update: {
@@ -294,6 +310,8 @@ export type Database = {
           relay_id?: string
           sealed_private?: string
           server_key?: string | null
+          grant_generation?: string
+          grant_sha256?: string
           user_id?: string
         }
         Relationships: []
@@ -408,6 +426,26 @@ export type Database = {
       [_ in never]: never
     }
     Functions: {
+      atlas_push_reserve: {
+        Args: { p_user_id: string; p_generation: string; p_hash: string; p_candidate: Json; p_device: Json; p_enrollment: string }
+        Returns: Json
+      }
+      atlas_push_finish: {
+        Args: { p_user_id: string; p_generation: string; p_hash: string; p_relay_id: string; p_server_key: string; p_alerts: Json; p_policy: string; p_device: Json; p_enrollment: string | null }
+        Returns: boolean
+      }
+      atlas_push_remove: {
+        Args: { p_user_id: string; p_endpoint: string | null; p_expected_relay?: string; p_expected_enrollment?: string }
+        Returns: boolean
+      }
+      atlas_push_current_relay: {
+        Args: { p_user_id: string; p_relay_id: string; p_generation: string; p_hash: string; p_enrollment?: string }
+        Returns: boolean
+      }
+      atlas_push_current_devices: {
+        Args: { p_user_id: string; p_relay_id: string; p_generation: string; p_hash: string }
+        Returns: { id: string; endpoint: string; p256dh: string; auth: string; enrollment_id: string }[]
+      }
       atlas_fedizen_grant_matches: {
         Args: { p_user_id: string; p_grant_sha256: string; p_generation: string }
         Returns: boolean

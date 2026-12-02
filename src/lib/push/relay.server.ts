@@ -11,6 +11,8 @@
  * ATLAS_VAPID_PRIVATE_KEY (scripts/vapid-keys.ts makes a pair) and ATLAS_VAPID_SUBJECT (mailto: or https: contact).
  */
 import type { Json } from '@/integrations/supabase/types';
+import { grantSha256 } from '../fedizen-rate-limit';
+import type { OwnerWriteGuard } from '../owner-write-guard.server';
 import { b64u, decryptPush, encryptPush, newKeyPair, unb64u, vapidHeader, verifyVapid } from './webpush';
 
 /** Storage and Fedizen, swappable in tests. */
@@ -76,9 +78,9 @@ async function sealKey(v: Vapid): Promise<CryptoKey> {
 }
 const aad = (userId: string) => enc.encode(`atlas-push-relay|${userId}`);
 
-type RelayRow = { user_id: string; relay_id: string; sealed_private: string; iv: string; public_key: string; auth_secret: string; server_key: string | null; alerts: unknown; policy: string };
+type RelayRow = { grant_generation: string; grant_sha256: string; user_id: string; relay_id: string; sealed_private: string; iv: string; public_key: string; auth_secret: string; server_key: string | null; alerts: unknown; policy: string };
 
-async function newRelay(userId: string, v: Vapid): Promise<RelayRow> {
+async function newRelay(userId: string, v: Vapid): Promise<Omit<RelayRow, 'grant_generation' | 'grant_sha256'>> {
   const k = await newKeyPair();
   const iv = crypto.getRandomValues(new Uint8Array(12));
   const sealed = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv, additionalData: aad(userId) }, await sealKey(v), k.d as BufferSource));
@@ -94,83 +96,108 @@ const PUSH_HOSTS = /^https:\/\/([a-z0-9-]+\.)*(push\.services\.mozilla\.com|fcm\
 /** A browser push endpoint from a known push service: Atlas only ever posts to those (no SSRF through a "device"). */
 export const pushEndpointAllowed = (u: string) => u.length <= 1024 && PUSH_HOSTS.test(u);
 
-/** Adds this browser and makes sure Fedizen pushes to the relay. */
-export async function addDevice(userId: string, token: string, origin: string, device: { endpoint: string; p256dh: string; auth: string }, choice?: { alerts: PushAlerts; policy: PushPolicy }): Promise<{ ok: true } | { ok: false; error: PushProblem }> {
+const unavailable = { ok: false, error: 'unavailable' } as const;
+const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+function bounded() { return AbortSignal.timeout(2_500); }
+async function currentRelay(row: RelayRow, enrollment?: string): Promise<boolean> {
+  try {
+    const db = await admin();
+    const { data, error } = await db.rpc('atlas_push_current_relay', {
+      p_user_id: row.user_id, p_relay_id: row.relay_id,
+      p_generation: row.grant_generation, p_hash: row.grant_sha256, ...(enrollment ? { p_enrollment: enrollment } : {}),
+    }).abortSignal(bounded());
+    return !error && data === true;
+  } catch { return false; }
+}
+function dispatchPermit(row: RelayRow, ownerPermit: OwnerWriteGuard, enrollment?: string): OwnerWriteGuard {
+  return async () => {
+    try { return (await ownerPermit()) === true && await currentRelay(row, enrollment); }
+    catch { return false; }
+  };
+}
+async function finishRelay(row: RelayRow, serverKey: string, alerts: PushAlerts, policy: PushPolicy, device: Json, enrollment: string | null) {
+  const db = await admin();
+  const { data, error } = await db.rpc('atlas_push_finish', {
+    p_user_id: row.user_id, p_generation: row.grant_generation, p_hash: row.grant_sha256,
+    p_relay_id: row.relay_id, p_server_key: serverKey, p_alerts: alerts as unknown as Json,
+    p_policy: policy, p_device: device, p_enrollment: enrollment,
+  }).abortSignal(bounded());
+  return !error && data === true;
+}
+
+/** Reserve and finish the exact generation transactionally; never upsert a delayed response. */
+export async function addDevice(userId: string, token: string, origin: string, device: { endpoint: string; p256dh: string; auth: string },
+  choice: { alerts: PushAlerts; policy: PushPolicy } | undefined, ownerPermit: OwnerWriteGuard, generation: string | null | undefined,
+): Promise<{ ok: true } | { ok: false; error: PushProblem }> {
   const v = vapid();
   if (!v) return { ok: false, error: 'not-configured' };
   if (!pushEndpointAllowed(device.endpoint)) return { ok: false, error: 'bad-subscription' };
-  try { if (unb64u(device.p256dh).length !== 65 || unb64u(device.auth).length !== 16) return { ok: false, error: 'bad-subscription' }; } catch { return { ok: false, error: 'bad-subscription' }; }
-  const db = await admin();
-  // This service client bypasses RLS. Never permit upsert(onConflict: 'endpoint') to
-  // silently reassign another user's push subscription to this account (IDOR).
-  const { data: existingDevice, error: deviceLookupError } = await db.from('atlas_push_devices')
-    .select('id, user_id').eq('endpoint', device.endpoint).maybeSingle();
-  if (deviceLookupError) return { ok: false, error: 'unavailable' };
-  if (existingDevice && existingDevice.user_id !== userId) return { ok: false, error: 'bad-subscription' };
-  const { data: existing, error: relayLookupError } = await db.from('atlas_push_relays').select('*').eq('user_id', userId).maybeSingle();
-  if (relayLookupError) return { ok: false, error: 'unavailable' };
-  let row = existing as RelayRow | null;
-  if (!row) {
-    // Reserve one immutable relay ID/key pair per account *before* contacting Fedizen.
-    // Concurrent device enrollments may both see no row; ignoreDuplicates preserves
-    // the first reservation, and both requests then use that same canonical relay.
+  try {
+    if (unb64u(device.p256dh).length !== 65 || unb64u(device.auth).length !== 16) return { ok: false, error: 'bad-subscription' };
+    if (!generation || !uuid.test(generation) || !(await ownerPermit())) return unavailable;
+    const db = await admin();
+    const { data: existing, error: lookupError } = await db.from('atlas_push_devices')
+      .select('user_id').eq('endpoint', device.endpoint).maybeSingle();
+    if (lookupError) return unavailable;
+    if (existing && existing.user_id !== userId) return { ok: false, error: 'bad-subscription' };
+    const hash = await grantSha256(token);
     const candidate = await newRelay(userId, v);
-    const { error: reserveError } = await db.from('atlas_push_relays')
-      .upsert({ ...candidate, alerts: candidate.alerts as unknown as Json }, { onConflict: 'user_id', ignoreDuplicates: true });
-    if (reserveError) return { ok: false, error: 'unavailable' };
-    const { data: canonical, error: canonicalError } = await db.from('atlas_push_relays')
-      .select('*').eq('user_id', userId).maybeSingle();
-    if (canonicalError || !canonical) return { ok: false, error: 'unavailable' };
-    row = canonical as RelayRow;
-  }
-  const alerts = choice?.alerts ?? (row.alerts as PushAlerts) ?? DEFAULT_ALERTS, policy = choice?.policy ?? (row.policy as PushPolicy) ?? 'all';
-  // (Re)subscribe at Fedizen: Mastodon replaces the token's previous subscription, so this is safe to repeat.
-  const r = await relayDeps.send(token, 'POST', '/api/v1/push/subscription', {
-    subscription: { endpoint: `${origin}/api/push/relay/${row.relay_id}`, keys: { p256dh: row.public_key, auth: row.auth_secret } },
-    data: { alerts, policy },
-  }).catch(() => ({ status: 503, data: null }));
-  if (r.status === 401 || r.status === 403) return { ok: false, error: r.status === 403 ? 'needs-permission' : 'not-connected' };
-  if (r.status < 200 || r.status >= 300) return { ok: false, error: 'unavailable' };
-  const serverKey = typeof r.data?.server_key === 'string' ? r.data.server_key : row.server_key;
-  // Without Fedizen's VAPID key the relay can't tell its pushes from anyone else's, so it wouldn't accept any.
-  if (!serverKey) return { ok: false, error: 'unavailable' };
-  row = { ...row, server_key: serverKey, alerts, policy };
-  const saved = await db.from('atlas_push_relays').upsert({ ...row, alerts: alerts as unknown as Json });
-  if (saved.error) return { ok: false, error: 'unavailable' };
-  // The UNIQUE(endpoint) index closes the concurrent-registration race:
-  // an INSERT that loses to a different owner fails, never overwrites user_id.
-  // A same-owner refresh is filtered by both row ID and authenticated owner.
-  const dev = existingDevice
-    ? await db.from('atlas_push_devices').update({ p256dh: device.p256dh, auth: device.auth })
-      .eq('id', existingDevice.id).eq('user_id', userId)
-    : await db.from('atlas_push_devices').insert({ user_id: userId, endpoint: device.endpoint, p256dh: device.p256dh, auth: device.auth });
-  return dev.error ? { ok: false, error: 'unavailable' } : { ok: true };
+    const enrollment = crypto.randomUUID();
+    const { data, error } = await db.rpc('atlas_push_reserve', {
+      p_user_id: userId, p_generation: generation, p_hash: hash, p_candidate: candidate as unknown as Json,
+      p_device: device, p_enrollment: enrollment,
+    }).abortSignal(bounded());
+    const row = data as unknown as RelayRow | null;
+    if (error || !row || row.user_id !== userId || row.grant_generation !== generation || row.grant_sha256 !== hash) return unavailable;
+    const mayWrite = dispatchPermit(row, ownerPermit, enrollment);
+    const alerts = choice?.alerts ?? { ...DEFAULT_ALERTS, ...((row.alerts as Partial<PushAlerts>) ?? {}) };
+    const policy = choice?.policy ?? (row.policy as PushPolicy) ?? 'all';
+    if (!(await mayWrite())) return unavailable;
+    const r = await relayDeps.send(token, 'POST', '/api/v1/push/subscription', {
+      subscription: { endpoint: `${origin}/api/push/relay/${row.relay_id}`, keys: { p256dh: row.public_key, auth: row.auth_secret } },
+      data: { alerts, policy },
+    }, mayWrite);
+    if (!(await mayWrite())) return unavailable;
+    if (r.status === 401 || r.status === 403) return { ok: false, error: r.status === 403 ? 'needs-permission' : 'not-connected' };
+    if (r.status < 200 || r.status >= 300) return unavailable;
+    const serverKey = typeof r.data?.server_key === 'string' ? r.data.server_key : row.server_key;
+    if (!serverKey || unb64u(serverKey).length !== 65 || unb64u(serverKey)[0] !== 4) return unavailable;
+    return await finishRelay(row, serverKey, alerts, policy, device, enrollment) && await mayWrite() ? { ok: true } : unavailable;
+  } catch { return unavailable; }
 }
 
-/** Removes a browser; with none left, Fedizen stops pushing and the relay goes. */
-export async function removeDevice(userId: string, token: string | null, endpoint: string | null) {
-  const db = await admin();
-  if (endpoint) await db.from('atlas_push_devices').delete().eq('user_id', userId).eq('endpoint', endpoint);
-  else await db.from('atlas_push_devices').delete().eq('user_id', userId);
-  const { count } = await db.from('atlas_push_devices').select('id', { count: 'exact', head: true }).eq('user_id', userId);
-  if (count) return;
-  if (token) await relayDeps.send(token, 'DELETE', '/api/v1/push/subscription').catch(() => null);
-  await db.from('atlas_push_relays').delete().eq('user_id', userId);
+/** Atomic local withdrawal. No unconditional remote DELETE: it could erase a concurrent new subscription. */
+export async function removeDevice(userId: string, endpoint: string | null): Promise<{ ok: true } | typeof unavailable> {
+  try {
+    const db = await admin();
+    const { data, error } = await db.rpc('atlas_push_remove', { p_user_id: userId, p_endpoint: endpoint }).abortSignal(bounded());
+    return !error && data === true ? { ok: true } : unavailable;
+  } catch { return unavailable; }
 }
 
-/** Which notifications push, and from whom (Mastodon alerts and policy). */
-export async function setChoice(userId: string, token: string, alerts: PushAlerts, policy: PushPolicy): Promise<boolean> {
-  const r = await relayDeps.send(token, 'PUT', '/api/v1/push/subscription', { data: { alerts, policy } }).catch(() => ({ status: 503 }));
-  if (r.status < 200 || r.status >= 300) return false;
-  const db = await admin();
-  return !(await db.from('atlas_push_relays').update({ alerts: alerts as unknown as Json, policy }).eq('user_id', userId)).error;
+export async function setChoice(userId: string, token: string, alerts: PushAlerts, policy: PushPolicy,
+  ownerPermit: OwnerWriteGuard, generation: string | null | undefined,
+): Promise<boolean> {
+  try {
+    if (!generation || !uuid.test(generation) || !(await ownerPermit())) return false;
+    const hash = await grantSha256(token);
+    const db = await admin();
+    const { data, error } = await db.from('atlas_push_relays').select('*').eq('user_id', userId).maybeSingle();
+    const row = data as RelayRow | null;
+    if (error || !row?.server_key || row.grant_generation !== generation || row.grant_sha256 !== hash) return false;
+    const mayWrite = dispatchPermit(row, ownerPermit);
+    if (!(await mayWrite())) return false;
+    const r = await relayDeps.send(token, 'PUT', '/api/v1/push/subscription', { data: { alerts, policy } }, mayWrite);
+    if (r.status < 200 || r.status >= 300 || !(await mayWrite())) return false;
+    return await finishRelay(row, row.server_key, alerts, policy, null, null) && await mayWrite();
+  } catch { return false; }
 }
 
 export async function pushState(userId: string, endpoint: string | null) {
   const db = await admin();
   const [{ data: relay }, { data: dev }] = await Promise.all([
     db.from('atlas_push_relays').select('alerts, policy').eq('user_id', userId).maybeSingle(),
-    endpoint ? db.from('atlas_push_devices').select('id').eq('user_id', userId).eq('endpoint', endpoint).maybeSingle() : Promise.resolve({ data: null }),
+    endpoint ? db.from('atlas_push_devices').select('id').eq('user_id', userId).eq('endpoint', endpoint).eq('ready', true).maybeSingle() : Promise.resolve({ data: null }),
   ]);
   return { thisDevice: !!dev, alerts: { ...DEFAULT_ALERTS, ...((relay?.alerts as Partial<PushAlerts>) ?? {}) }, policy: ((relay?.policy as PushPolicy) ?? 'all') };
 }
@@ -227,9 +254,10 @@ export async function relay(relayId: string, request: Request): Promise<Response
   const len = Number(request.headers.get('content-length') ?? '0');
   if (len > 8192) return new Response(null, { status: 413 });
   const db = await admin();
-  const { data } = await db.from('atlas_push_relays').select('*').eq('relay_id', relayId).maybeSingle();
+  const { data, error } = await db.from('atlas_push_relays').select('*').eq('relay_id', relayId).abortSignal(bounded()).maybeSingle();
+  if (error) return new Response(null, { status: 503 });
   const row = data as RelayRow | null;
-  if (!row) return new Response(null, { status: 404 });
+  if (!row || !row.grant_generation || !row.grant_sha256) return new Response(null, { status: 404 });
   // Only Fedizen's signature counts (its key comes back when subscribing); without one, nothing is accepted.
   if (!row.server_key || !(await verifyVapid(request.headers.get('authorization'), request.headers.get('crypto-key'), unb64u(row.server_key), new URL(request.url).origin))) return new Response(null, { status: 401 });
   const body = new Uint8Array(await request.arrayBuffer());
@@ -240,20 +268,45 @@ export async function relay(relayId: string, request: Request): Promise<Response
     notice = safeNotice(JSON.parse(new TextDecoder().decode(plain)));
   } catch { return new Response(null, { status: 400 }); }
   if (!notice) return new Response(null, { status: 201 });
-  const { data: devices } = await db.from('atlas_push_devices').select('id, endpoint, p256dh, auth').eq('user_id', row.user_id).limit(20);
-  const message = pushMessage(notice, new URL(request.url).origin);
-  await Promise.all((devices ?? []).map(async d => {
-    if (!pushEndpointAllowed(d.endpoint)) return;
-    try {
-      const res = await fetch(d.endpoint, {
-        method: 'POST', redirect: 'manual', signal: AbortSignal.timeout(10_000),
-        headers: { authorization: await vapidHeader(d.endpoint, v.subject, v.d, v.pub), 'content-encoding': 'aes128gcm', 'content-type': 'application/octet-stream', ttl: '86400', urgency: notice.kind === 'mention' ? 'high' : 'normal' },
-        body: await encryptPush(message, unb64u(d.p256dh), unb64u(d.auth)) as BodyInit,
-      });
-      // Gone: the browser unsubscribed or the subscription expired.
-      if (res.status === 404 || res.status === 410) await db.from('atlas_push_devices').delete().eq('id', d.id);
-      else if (res.ok) await db.from('atlas_push_devices').update({ last_ok_at: new Date().toISOString() }).eq('id', d.id);
-    } catch { /* the push service didn't answer: Fedizen's next push tries again */ }
-  }));
+  const loadDevices = async () => db.rpc('atlas_push_current_devices', {
+    p_user_id: row.user_id, p_relay_id: row.relay_id, p_generation: row.grant_generation, p_hash: row.grant_sha256,
+  }).abortSignal(bounded());
+  try {
+    const snapshot = await loadDevices();
+    if (snapshot.error) return new Response(null, { status: 503 });
+    const message = pushMessage(notice, new URL(request.url).origin);
+    const prepared = await Promise.all((snapshot.data ?? []).map(async d => {
+      if (!pushEndpointAllowed(d.endpoint)) return null;
+      try {
+        return { d, headers: { authorization: await vapidHeader(d.endpoint, v.subject, v.d, v.pub),
+          'content-encoding': 'aes128gcm', 'content-type': 'application/octet-stream', ttl: '86400',
+          urgency: notice.kind === 'mention' ? 'high' : 'normal' },
+          body: await encryptPush(message, unb64u(d.p256dh), unb64u(d.auth)) as BodyInit };
+      } catch { return null; }
+    }));
+    // One bounded final query for the whole fanout, after all async crypto.
+    // A retired relay or refreshed/removed device is not eligible.
+    const final = await loadDevices();
+    if (final.error) return new Response(null, { status: 503 });
+    const eligible = new Map((final.data ?? []).map(d => [d.id, d]));
+    await Promise.all(prepared.map(async p => {
+      if (!p) return;
+      const d = p.d, now = eligible.get(d.id);
+      if (!now || now.endpoint !== d.endpoint || now.p256dh !== d.p256dh || now.auth !== d.auth || now.enrollment_id !== d.enrollment_id) return;
+      try {
+        const res = await fetch(d.endpoint, { method: 'POST', redirect: 'manual',
+          signal: AbortSignal.timeout(10_000), headers: p.headers, body: p.body });
+        // Never erase a refreshed or re-enrolled device because an old request returned Gone.
+        if (res.status === 404 || res.status === 410) {
+          await db.rpc('atlas_push_remove', { p_user_id: row.user_id, p_endpoint: d.endpoint,
+            p_expected_relay: row.relay_id, p_expected_enrollment: d.enrollment_id }).abortSignal(bounded());
+        } else if (res.ok) {
+          await db.from('atlas_push_devices').update({ last_ok_at: new Date().toISOString() })
+            .eq('id', d.id).eq('user_id', row.user_id).eq('relay_id', row.relay_id)
+            .eq('enrollment_id', d.enrollment_id).abortSignal(bounded());
+        }
+      } catch { /* bounded single attempt, no retry of ambiguous network writes */ }
+    }));
+  } catch { return new Response(null, { status: 503 }); }
   return new Response(null, { status: 201 });
 }
