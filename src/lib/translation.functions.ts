@@ -132,7 +132,7 @@ export const verifyPublicTranslationPost = createServerFn({ method: 'POST' })
       const grant = await tokenFor(context.userId);
       if (!grant?.access_token) return { status: 'not-connected' };
       const { ownerPersonalRead } = await import('./owner-personal-read.server');
-      const authorized = await ownerPersonalRead(context.userId, grant, async () => {
+      const authorized = await ownerPersonalRead<{ status: 'verified' | 'not-public' | 'unverified' | 'changed' | 'unavailable' | 'not-connected' }>(context.userId, grant, async () => {
       const response = await fedizenGet(grant.access_token, `/api/v1/statuses/${data.statusId}`,
         { freshProvider: true });
       if (response.status !== 200) return { status: 'unavailable' };
@@ -162,7 +162,7 @@ export const getInstanceTranslationSupport = createServerFn({ method: 'GET' })
       const conn = await tokenFor(context.userId);
       if (!conn?.access_token) return { status: 'not-connected' };
       const { ownerPersonalRead } = await import('./owner-personal-read.server');
-      const authorized = await ownerPersonalRead(context.userId, conn, async () => {
+      const authorized = await ownerPersonalRead<{ status: 'available' | 'disabled' | 'unknown' | 'not-connected' }>(context.userId, conn, async () => {
       const result = await fedizenGet(conn.access_token, '/api/v2/instance');
       if (result.status !== 200) return { status: 'unknown' };
       const { instanceTranslationCapability } = await import('./translation/instance-capability');
@@ -201,7 +201,7 @@ export const translateWithInstance = createServerFn({ method: 'POST' })
       const grant = await tokenFor(context.userId);
       if (!grant?.access_token) return { error: 'not-connected' };
       const { ownerPersonalRead } = await import('./owner-personal-read.server');
-      const authorized = await ownerPersonalRead(context.userId, grant, async () => {
+      const authorized = await ownerPersonalRead<{ patch: import('./translation/instance').InstanceTranslationPatch; detected?: string; provider?: string } | { error: 'not-connected' | 'not-public' | 'changed' | 'unverified' | 'unsupported-instance' | 'unsupported-language' | 'rate-limited' | 'unavailable' }>(context.userId, grant, async () => {
       // A forged direct server-function request must not bypass the UI's
       // disabled-instance guard. /api/v2/instance has a bounded, per-owner,
       // 10-minute read cache, so manual taps do not introduce an additional
