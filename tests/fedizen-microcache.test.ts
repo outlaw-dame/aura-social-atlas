@@ -81,7 +81,7 @@ describe('micro-caching Fedizen reads', () => {
     // Fresh proof must bypass retained 30s status and 3s GET answers
     // while still coalescing simultaneous work under the same owner.
     expect(server).toContain("opts.freshProvider ? 0 : reuseFor(path), () =>");
-    expect(server).toContain("if (isStatus && !opts.freshProvider)");
+    expect(server).toContain("if (isStatus && !opts.freshProvider && !scope)");
     expect(server).toContain("provider-fresh ");
     expect(server).toContain("isCurrentReadEpoch(account, callerEpoch)");
     expect(server).toContain("isCurrentReadEpoch(account, dispatchEpoch)");

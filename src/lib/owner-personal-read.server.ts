@@ -16,6 +16,8 @@ import {
   beginOwnerReadBatch, type OwnerConnection, type OwnerReadBatch,
 } from './fedizen-owner-batch-witness.server';
 
+import { withOwnerReadDispatch } from './owner-read-dispatch.server';
+
 export type PrivateReadResult<T> =
   | { ok: true; value: T }
   | { ok: false };
@@ -32,7 +34,7 @@ export async function ownerPersonalRead<T>(
   try {
     const authority = await begin(authenticatedOwnerId, grant);
     if (!authority) return { ok: false }; // ZERO provider egress
-    const result = await performOneBoundedBatch();
+    const result = await withOwnerReadDispatch(authenticatedOwnerId, grant, authority, performOneBoundedBatch);
     if (await authority.mayPublish() !== true) return { ok: false };
     return { ok: true, value: result };
   } catch {

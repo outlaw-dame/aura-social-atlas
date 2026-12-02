@@ -1012,7 +1012,12 @@ export async function fedizenGet(token: string, path: string, opts: { requireCom
   if (!read) throw new Error('Unsupported Fedizen read path.');
   // Fedizen's rate limit (fedizen-rate-limit.ts): wait it out rather than ask again; a post read moments ago is reused.
   void import('./fedizen-request-stages.server').then(m => m.watchFedizenRequests());
+  const scope = (await import('./owner-read-dispatch.server')).currentOwnerReadDispatch();
   const account = await accountKey(token);
+  if (scope && (scope.account !== account || !scope.active())) {
+    fedizenReadMetrics.recordRefusal('stale');
+    return { status: 401, data: [], failure: 'refused' };
+  }
   if (!isUsableAccountGrant(account)) {
     fedizenReadMetrics.recordRefusal('stale');
     return { status: 401, data: [], failure: 'refused' };
@@ -1030,13 +1035,13 @@ export async function fedizenGet(token: string, path: string, opts: { requireCom
     return { status: 429, data: [], failure: 'refused' };
   }
   const isStatus = STATUS_PATH.test(path);
-  if (isStatus && !opts.freshProvider) {
+  if (isStatus && !opts.freshProvider && !scope) {
     const hit = cachedStatus(account, path);
     if (hit !== undefined) return { status: 200, data: [hit] };
   }
 
   // The same read by this account moments ago, or one already on its way, is shared (fedizen-microcache.ts).
-  const answer = await microcached<BudgetReadResult>(account, `${opts.freshProvider ? 'provider-fresh ' : ''}${opts.requireCompleteModeration ? 'strict ' : ''}${path}`, opts.freshProvider ? 0 : reuseFor(path), () =>
+  const answer = await microcached<BudgetReadResult>(account, `${scope ? 'owner:' + scope.cachePartition + ' ' : ''}${opts.freshProvider ? 'provider-fresh ' : ''}${opts.requireCompleteModeration ? 'strict ' : ''}${path}`, opts.freshProvider ? 0 : reuseFor(path), () =>
     fedizenReadBudget.schedule<BudgetReadResult>(
       account,
       strictModeration ? 'moderation' : 'ordinary',
@@ -1061,10 +1066,22 @@ export async function fedizenGet(token: string, path: string, opts: { requireCom
             return { status: 429, data: [], failure: 'refused' as const, localRefusal: 'cooldown' as const };
           }
           if (fedizenPaused()) return { status: 503, data: [], failure: 'unreachable' as const };
+          // Recheck the ORIGINAL grant after the last awaited budget admission.
+          // The outer handler still checks again before publishing the batch.
+          if (scope && !(await scope.mayDispatch())) {
+            return { status: 401, data: [], failure: 'refused' as const, localRefusal: 'stale' as const };
+          }
+          if (!isUsableAccountGrant(account) || !isCurrentReadEpoch(account, callerEpoch)) {
+            return { status: 503, data: [], failure: 'unreachable' as const, localRefusal: 'stale' as const };
+          }
+          if (waitLeft(account) > 0 || fedizenInstanceBudget.isCoolingDown()) {
+            return { status: 429, data: [], failure: 'refused' as const, localRefusal: 'cooldown' as const };
+          }
+          if (fedizenPaused()) return { status: 503, data: [], failure: 'unreachable' as const };
           // Keep the slot only for an actual dispatch. A refused queued read
           // must not use another account's scarce requests-per-minute quota.
           reservation.commit();
-          return await sendRead(token, path, account, read, isStatus, opts);
+          return await sendRead(token, path, account, read, isStatus && !scope, opts);
         } finally {
           reservation.cancel(); // no-op once a dispatched fetch committed it
         }
@@ -1091,7 +1108,7 @@ export async function fedizenGet(token: string, path: string, opts: { requireCom
     ));
   // A write can complete after this GET started but before its result is
   // returned to the caller. Do not reveal or render that old owner state.
-  if (!isCurrentReadEpoch(account, callerEpoch) || !isUsableAccountGrant(account)) {
+  if (!isCurrentReadEpoch(account, callerEpoch) || !isUsableAccountGrant(account) || (scope && !scope.active())) {
     // Even if the shared queued read was refused, this caller's final
     // owner-generation check takes precedence. Count only one outcome.
     fedizenReadMetrics.recordRefusal('stale');
