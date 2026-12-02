@@ -30,6 +30,7 @@ import { FilterPlaceProvider } from '@/components/social/useIntelligence';
 import { MobileFilterGate } from './FilterGate';
 import { SensitiveMedia } from '@/components/social/SensitiveMedia';
 import { AuthorWarning } from '@/components/social/ContentWarning';
+import { useKeepHome } from '../social/useKeepHome';
 import { useHomeTimeline } from '@/components/social/useHomeTimeline';
 import { useReadingPosition } from '@/components/social/useReadingPosition';
 import { savedNote } from '@/lib/home-timeline';
@@ -87,9 +88,11 @@ export function MobileFedizenFeed() {
   const actions = useMobilePostActions();
   const list = useRef<HTMLDivElement>(null);
   const live = !!f.data?.connected && !f.data.error;
-  const tl = useHomeTimeline(f.data, live, list, f.updatedAt);
+  const tl = useHomeTimeline(f.data, live, list, f.updatedAt, { restored: f.restored, drop: f.dropRestored });
   // Opens where the reader left Home, on this device or another (Fedizen's marker); keeps where they are.
   useReadingPosition(f.userId, 'home', tl.posts, list, live, { has: tl.hasOlder, loading: tl.loadingOlder, load: tl.loadOlder });
+  // Home as shown is kept on this device, so a refresh opens on it (lib/home-snapshot).
+  useKeepHome(f.userId, f.data, 'rest', tl.posts, live);
   // No heading: the Following tab already names this feed.
   return <>
     {actions.error && <Block strong inset><p role="alert" style={{ margin: 0 }}>{actions.error}</p></Block>}

@@ -10,11 +10,12 @@ import { SaveButton } from './SavedAndCircles';
 import { PostArticleCard } from './ArticleAuthors';
 import { VideoPlayer } from './VideoPlayer';
 import { FeedPostCard, useFeedPostActions } from './FeedPostCard';
-import { useRef, type CSSProperties } from 'react';
+import { useMemo, useRef, type CSSProperties } from 'react';
 import { NewPostFaces } from './NewPostFaces';
 import { newPostsLabel } from '@/lib/new-post-faces';
 import { ArrowUp, Loader2 } from 'lucide-react';
 import { useHomeTimeline } from './useHomeTimeline';
+import { useKeepHome } from './useKeepHome';
 import { useReadingPosition } from './useReadingPosition';
 import { savedNote } from '@/lib/home-timeline';
 import { useLoadMoreSentinel } from './useOlderPages';
@@ -29,7 +30,7 @@ export function FedizenFeed() {
   const actions = useFeedPostActions();
   const list = useRef<HTMLDivElement>(null);
   const restSource = !!f.data?.connected && !f.data.error && selectBonfireHome(f.data, f.native).source !== 'native';
-  const tl = useHomeTimeline(f.data, restSource, list, f.updatedAt);
+  const tl = useHomeTimeline(f.data, restSource, list, f.updatedAt, { restored: f.restored, drop: f.dropRestored });
   // Opens where the reader left Home, on this device or another (Fedizen's marker); keeps where they are.
   useReadingPosition(f.userId, 'home', tl.posts, list, restSource, { has: tl.hasOlder, loading: tl.loadingOlder, load: tl.loadOlder });
   const nativeSource = !!f.data?.connected && !f.data.error && selectBonfireHome(f.data, f.native).source === 'native';
@@ -39,10 +40,17 @@ export function FedizenFeed() {
     load: f.loadMoreNative,
   });
   const nativeEnd = useLoadMoreSentinel(nativeSource && !!f.hasMoreNative && !f.moreNativeError, f.loadMoreNative);
-  const nativeNew = useNativeNewPosts(nativeSource, nativeSource ? f.native?.posts ?? [] : [], f.refreshNative, list);
+  // Native posts newer than a kept copy wait with the rest, so they aren't counted twice.
+  const nativeShown = useMemo(() => (nativeSource ? [...f.restoredHeld, ...(f.native?.posts ?? [])] : []), [nativeSource, f.restoredHeld, f.native?.posts]);
+  const nativeNew = useNativeNewPosts(nativeSource, nativeShown, f.refreshNative, list);
+  // Home as shown is kept on this device, so a refresh opens on it (lib/home-snapshot).
+  const shownHome = f.data && selectBonfireHome(f.data, f.native);
+  useKeepHome(f.userId, f.data, shownHome?.source ?? 'rest', restSource ? tl.posts : shownHome?.posts ?? [], !!shownHome,
+    shownHome?.source === 'native' ? (shownHome.profile as Record<string, unknown> | null) : undefined);
   // One pill for either source: what's new above the feed, and how to show it.
   const fresh = restSource ? { count: tl.newCount, gap: tl.gap, faces: tl.faces, reveal: tl.reveal } : nativeSource
-    ? { count: nativeNew.newCount, gap: nativeNew.gap, faces: nativeNew.faces, reveal: () => void nativeNew.reveal() } : null;
+    ? { count: nativeNew.newCount + f.restoredHeld.length, gap: nativeNew.gap || f.restoredGap, faces: nativeNew.faces,
+      reveal: () => { f.dropRestored(); void nativeNew.reveal(); } } : null;
   // No heading: the Following tab already names this feed (AGENTS.md: don't restate what the navigation says).
   const head = null;
   if (!f.signedIn) return <><section className="mb-12">{head}<p className="text-sm text-muted-foreground">Sign in to Atlas to see your Fedizen feed. <Link to="/auth" className="text-accent underline">Sign in</Link></p></section><PublicFedizenFeed /></>;

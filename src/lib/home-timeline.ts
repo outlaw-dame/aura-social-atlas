@@ -12,6 +12,8 @@
  * the person is reading and less when they aren't, and shows new posts as Bonfire and Mastodon do.
  */
 
+import { clearHomeSnapshot } from './home-snapshot';
+
 type P = { id: string; statusId?: string; date?: string };
 
 /** Posts in `latest` that the reader doesn't have yet, newest first; `gap` when none of `latest` overlaps what's shown
@@ -72,6 +74,7 @@ export function writeHomeCache<T>(uid: string, data: T, now = Date.now()) {
 /** Forgets the saved Home (on disconnecting Fedizen, signing out, or switching account). */
 export function clearHomeCache(uid: string) {
   try { localStorage.removeItem(CACHE_KEY(uid)); } catch { /* nothing to clear */ }
+  clearHomeSnapshot(uid);
 }
 
 /**

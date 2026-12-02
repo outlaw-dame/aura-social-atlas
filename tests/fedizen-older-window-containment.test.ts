@@ -24,23 +24,22 @@ describe('P0 #344: provider-unverified personalized feed windows cannot be repla
     expect(s).not.toContain('staleTime: 5 * 60_000');
   });
 
-  test('Home and For You never hydrate localStorage bodies before provider authorization', () => {
+  test('Home, For You and Local open on what this device kept, then read Fedizen at once', () => {
+    // Every kept post came from Fedizen as this person, with the audience Fedizen sent; a refresh shows it at once
+    // (as Bluesky, Ice Cubes and Tusky do) and Fedizen's first page checks it straight away (home-snapshot.ts).
     const home = source('src/components/social/useFedizen.ts');
-    expect(home).toContain('clearHomeCache(id); clearKeptFeeds(id);');
-    for (const unsafe of ['readHomeCache<', 'writeHomeCache(', 'savedHome(', 'initialData: cached.data'])
-      expect(home).not.toContain(unsafe);
+    expect(home).toContain('readHomeSnapshot(id)');
+    expect(home).toContain('verifyView(keptNative.posts, freshNative.posts');
     expect(home).toContain("refetchOnMount: 'always'");
-    expect(home).toContain('q.isFetchedAfterMount && q.isSuccess ? q.data : undefined;');
-    expect(home).toContain('nativeQuery.isFetchedAfterMount && nativeQuery.isSuccess');
-    expect(home).toContain('details.isFetchedAfterMount && details.isSuccess');
-    expect(home).toContain('staleTime: 0, gcTime: 0, refetchOnMount: \'always\'');
+    // A different or lost account, or a switch of source, drops the kept copy.
+    expect(home).toContain("safeHome.accountHandle !== restored.account");
+    // Disconnect: the consent generation is only ever taken from Fedizen's own answer, never the kept copy.
+    expect(home).toContain('const expectedConsentGeneration = safeHome?.consentGeneration;');
     const feeds = source('src/components/social/useFeeds.ts');
-    expect(feeds).not.toContain('readKeptFeed<');
-    expect(feeds).not.toContain('writeKeptFeed(');
-    expect(feeds).not.toContain('initialData: kept.data');
-    expect(feeds).toContain('clearKeptFeeds(id)');
-    expect(feeds.match(/q\.isFetchedAfterMount && q\.isSuccess/g)?.length).toBe(4);
-    expect(feeds).not.toContain('dataUpdatedAt >= Date.now()');
+    expect(feeds).toContain("readKeptFeed<Awaited<ReturnType<typeof read>>>(id, 'foryou')");
+    expect(feeds).toContain("readKeptFeed<Awaited<ReturnType<typeof read>>>(id, 'local')");
+    // A kept copy is stale from the start, so Fedizen is read on opening.
+    expect(feeds.match(/initialDataUpdatedAt: 0/g)?.length).toBe(2);
   });
 
   test('For You owner-scope refusal vetoes ALL parallel-source cards and old cursors', () => {
