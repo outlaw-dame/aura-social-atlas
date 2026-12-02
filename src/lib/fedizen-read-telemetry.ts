@@ -47,6 +47,8 @@ export type FedizenReadReport = {
   errors: number; routes: FedizenRouteMetric[];
   /** Caller-visible local refusals; never confused with real upstream 429s. */
   localRefusals: Record<LocalReadRefusal, number>;
+  /** The `budget` refusals by class (fedizen-instance-budget.ts), when any: which kind of read found no room. */
+  budgetByClass?: Partial<Record<'priority' | 'ordinary' | 'detail' | 'background', number>>;
 };
 const empty = (): Counter => ({ total: 0, rateLimited: 0, errors: 0,
   totalMs: 0, maxMs: 0, histogram: new Array(HISTOGRAM_MS.length + 1).fill(0) });
@@ -67,6 +69,7 @@ export class FedizenReadMetrics {
   private localRefusals: Record<LocalReadRefusal, number> = {
     cooldown: 0, capacity: 0, stale: 0, budget: 0,
   };
+  private budgetByClass: Partial<Record<'priority' | 'ordinary' | 'detail' | 'background', number>> = {};
   constructor(
     private readonly emit: (report: FedizenReadReport) => void = report =>
       console.info('Fedizen read metrics (aggregated, redacted)', report),
@@ -93,10 +96,11 @@ export class FedizenReadMetrics {
   }
 
   /** Logical requests refused before dispatch or due to invalidated state. */
-  recordRefusal(kind: LocalReadRefusal, now = Date.now()): void {
+  recordRefusal(kind: LocalReadRefusal, now = Date.now(), budgetClass?: 'priority' | 'ordinary' | 'detail' | 'background'): void {
     if (!Number.isFinite(now)) return;
     this.beginWindow(now);
     this.localRefusals[kind]++;
+    if (kind === 'budget' && budgetClass) this.budgetByClass[budgetClass] = (this.budgetByClass[budgetClass] ?? 0) + 1;
   }
 
   /** One call for each real outbound fetch, including failures and 429s. */
@@ -138,9 +142,11 @@ export class FedizenReadMetrics {
       errors: routes.reduce((n, r) => n + r.errors, 0),
       routes,
       localRefusals: { ...this.localRefusals },
+      ...(Object.keys(this.budgetByClass).length ? { budgetByClass: { ...this.budgetByClass } } : {}),
     };
     this.counters.clear();
     this.localRefusals = { cooldown: 0, capacity: 0, stale: 0, budget: 0 };
+    this.budgetByClass = {};
     this.start = null;
     // Telemetry must never change whether an authorized application read succeeds.
     try { this.emit(report); } catch { /* logging is best-effort */ }

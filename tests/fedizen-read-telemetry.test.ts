@@ -71,6 +71,19 @@ describe('process-local privacy-preserving Fedizen upstream telemetry', () => {
     });
   });
 
+  test('budget refusals say which class of read found no room, and only when there were any', () => {
+    const metrics = new FedizenReadMetrics(() => {});
+    metrics.recordRefusal('budget', 20_001, 'detail');
+    metrics.recordRefusal('budget', 20_002, 'detail');
+    metrics.recordRefusal('budget', 20_003, 'background');
+    metrics.recordRefusal('cooldown', 20_004);
+    const report = metrics.flush(20_100);
+    expect(report?.localRefusals.budget).toBe(3);
+    expect(report?.budgetByClass).toEqual({ detail: 2, background: 1 });
+    metrics.recordRefusal('stale', 20_200);
+    expect(metrics.flush(20_300)?.budgetByClass).toBeUndefined();
+  });
+
   test('local refusals with no outbound requests still produce exactly one bounded report', () => {
     const metrics = new FedizenReadMetrics(() => {});
     for (let i = 0; i < 1000; i++) metrics.recordRefusal('capacity', 4_000);

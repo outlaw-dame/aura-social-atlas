@@ -1,6 +1,6 @@
 import { forgetMicrocache, microcached, reuseFor } from './fedizen-microcache';
 import { FEDIZEN_READ_BUDGET, fedizenReadBudget } from './fedizen-read-budget';
-import { fedizenInstanceBudget } from './fedizen-instance-budget';
+import { fedizenInstanceBudget, type BudgetClass } from './fedizen-instance-budget';
 import { reserveFedizenBudget, spendFedizenBudget, noteSharedFedizenRateLimited } from './fedizen-shared-budget.server';
 import { fedizenReadMetrics, type LocalReadRefusal } from './fedizen-read-telemetry';
 import { BREAKER, mayAskFedizen, noteFedizenAnswered, noteFedizenTimeout, noteFedizenUnreached, reopenFedizenReads, fedizenPaused } from './fedizen-breaker';
@@ -1005,7 +1005,7 @@ export function readRoute(path: string): string {
 /** Where an answer's shape differed from Atlas's schema: field paths and zod issue codes, never values. */
 export type FedizenReadIssue = { at: string; code: string };
 
-type BudgetReadResult = Awaited<ReturnType<typeof sendRead>> & { localRefusal?: LocalReadRefusal };
+type BudgetReadResult = Awaited<ReturnType<typeof sendRead>> & { localRefusal?: LocalReadRefusal; budgetClass?: BudgetClass };
 
 export async function fedizenGet(token: string, path: string, opts: { requireCompleteModeration?: boolean; /** Work nobody is looking at (fedizen-instance-budget.ts `background`). */ background?: boolean; /** What the person just asked for and is waiting on (opening a conversation): may use the whole minute and wait longer for room. */ foreground?: boolean; /** Bypass retained status/microcache when proving public visibility. */ freshProvider?: boolean } = {}): Promise<{ status: number; data: unknown[]; next?: string; prev?: string; failure?: FedizenReadFailure; issues?: FedizenReadIssue[] }> {
   const read = READS.find(r => r.match.test(path));
@@ -1051,9 +1051,10 @@ export async function fedizenGet(token: string, path: string, opts: { requireCom
         // While reads are paused (fedizen-breaker.ts) nothing is sent, so nothing is spent: otherwise the pause's
         // refused reads would fill the minute and keep the probe and the reads after it from going out.
         if (fedizenPaused()) return { status: 503, data: [], failure: 'unreachable' as const };
-        const reservation = await reserveFedizenBudget('rest', strictModeration || opts.foreground ? 'priority' : opts.background ? 'background' : isStatus ? 'detail' : 'ordinary', fedizenInstanceBudget);
+        const cls: BudgetClass = strictModeration || opts.foreground ? 'priority' : opts.background ? 'background' : isStatus ? 'detail' : 'ordinary';
+        const reservation = await reserveFedizenBudget('rest', cls, fedizenInstanceBudget);
         if (!reservation) {
-          return { status: 429, data: [], failure: 'refused' as const, localRefusal: 'budget' as const };
+          return { status: 429, data: [], failure: 'refused' as const, localRefusal: 'budget' as const, budgetClass: cls };
         }
         try {
           // A write, disconnect or same-bearer OAuth reconnect can run while
@@ -1114,9 +1115,9 @@ export async function fedizenGet(token: string, path: string, opts: { requireCom
     fedizenReadMetrics.recordRefusal('stale');
     return { status: 503, data: [], failure: 'unreachable' };
   }
-  if (answer.localRefusal) fedizenReadMetrics.recordRefusal(answer.localRefusal);
+  if (answer.localRefusal) fedizenReadMetrics.recordRefusal(answer.localRefusal, Date.now(), answer.budgetClass);
   // A budget-internal diagnostic must not become part of the public API.
-  const { localRefusal: _internal, ...publicAnswer } = answer;
+  const { localRefusal: _internal, budgetClass: _cls, ...publicAnswer } = answer;
   return publicAnswer;
 }
 
