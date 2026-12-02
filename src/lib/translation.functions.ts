@@ -131,6 +131,8 @@ export const verifyPublicTranslationPost = createServerFn({ method: 'POST' })
       const { tokenFor, fedizenGet } = await import('./fedizen.server');
       const grant = await tokenFor(context.userId);
       if (!grant?.access_token) return { status: 'not-connected' };
+      const { ownerPersonalRead } = await import('./owner-personal-read.server');
+      const authorized = await ownerPersonalRead(context.userId, grant, async () => {
       const response = await fedizenGet(grant.access_token, `/api/v1/statuses/${data.statusId}`,
         { freshProvider: true });
       if (response.status !== 200) return { status: 'unavailable' };
@@ -138,6 +140,8 @@ export const verifyPublicTranslationPost = createServerFn({ method: 'POST' })
       const { proveCurrentPublicTranslation } = await import('./translation/public-proof');
       const post = fromStatuses(response.data as never)[0];
       return { status: await proveCurrentPublicTranslation(post, data.statusId, data.digest) };
+      });
+      return authorized.ok ? authorized.value : { status: 'unavailable' };
     } catch {
       return { status: 'unavailable' };
     }
@@ -157,10 +161,14 @@ export const getInstanceTranslationSupport = createServerFn({ method: 'GET' })
       const { tokenFor, fedizenGet } = await import('./fedizen.server');
       const conn = await tokenFor(context.userId);
       if (!conn?.access_token) return { status: 'not-connected' };
+      const { ownerPersonalRead } = await import('./owner-personal-read.server');
+      const authorized = await ownerPersonalRead(context.userId, conn, async () => {
       const result = await fedizenGet(conn.access_token, '/api/v2/instance');
       if (result.status !== 200) return { status: 'unknown' };
       const { instanceTranslationCapability } = await import('./translation/instance-capability');
       return { status: instanceTranslationCapability(result.data[0]) };
+      });
+      return authorized.ok ? authorized.value : { status: 'unknown' };
     } catch { return { status: 'unknown' }; }
   });
 
@@ -192,6 +200,8 @@ export const translateWithInstance = createServerFn({ method: 'POST' })
       const { tokenFor, fedizenGet, fedizenTranslateStatus } = await import('./fedizen.server');
       const grant = await tokenFor(context.userId);
       if (!grant?.access_token) return { error: 'not-connected' };
+      const { ownerPersonalRead } = await import('./owner-personal-read.server');
+      const authorized = await ownerPersonalRead(context.userId, grant, async () => {
       // A forged direct server-function request must not bypass the UI's
       // disabled-instance guard. /api/v2/instance has a bounded, per-owner,
       // 10-minute read cache, so manual taps do not introduce an additional
@@ -253,5 +263,7 @@ export const translateWithInstance = createServerFn({ method: 'POST' })
           : after.result === 'changed' ? 'changed' : 'unavailable',
       };
       return result;
+      });
+      return authorized.ok ? authorized.value : { error: 'unavailable' };
     } catch { return { error: 'unavailable' }; }
   });
