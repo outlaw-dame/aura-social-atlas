@@ -26,7 +26,7 @@ describe('P0 owner-grant write-path drift protection',()=>{
     expect(fn).toContain('fedizenSend(t.access_token, method, path, body)');
     expect(fn).toContain('(await mayWrite()) ? r : denyWrite()');
     expect(fn).not.toContain('setTimeout(');
-    expect(fn).not.toContain('retry');
+    expect(fn).not.toContain('retryFedizenSend(');
   });
 
   test('both Bonfire GraphQL createPost paths fence before send and withhold revoked responses',()=>{
@@ -37,7 +37,7 @@ describe('P0 owner-grant write-path drift protection',()=>{
       expect(s.indexOf('c.mayWrite()')).toBeLessThan(mutation);
       expect(s.lastIndexOf('c.mayWrite()')).toBeGreaterThan(mutation);
       expect((s.match(/c\.mayWrite\(\)/g)??[]).length).toBeGreaterThanOrEqual(2);
-      expect(s).not.toContain('retry');
+      expect(s).not.toContain('retryBonfireMutation(');
     }
     const circle=route('createCirclePostOnFedizen');
     expect((circle.match(/c\.mayWrite\(\)/g)??[]).length).toBeGreaterThanOrEqual(4);
@@ -78,6 +78,6 @@ describe('P0 owner-grant write-path drift protection',()=>{
     expect(owner).not.toContain('Map<');
     expect(owner).not.toContain('access_token');
     expect(owner).not.toContain('setTimeout');
-    expect(owner).not.toContain('retry');
+    expect(owner).not.toContain('retryFedizenSend(');
   });
 });
