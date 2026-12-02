@@ -48,7 +48,7 @@ export function MobileRecentArticles({ full = false }: { full?: boolean }) {
     <BlockTitle><span className="atlas-blocktitle-icon"><Icon ios="f7:book" md="material:menu_book" /> {full ? 'Articles' : 'Recent articles'}</span></BlockTitle>
     {a$.isLoading ? <Block strong inset>Loading articles from Fedizen…</Block>
       : a$.failed ? <Block strong inset>Fedizen couldn’t be reached right now. <Link onClick={() => a$.retry()}>Try again</Link></Block>
-      : !list.length ? <Block strong inset>No articles on Fedizen yet.</Block>
+      : !list.length ? <Block strong inset>{a$.hidden ? 'Your filters hide every article Fedizen sent.' : 'No articles on Fedizen yet.'}</Block>
       : list.map(a => <div key={a.id} role="button" tabIndex={0} onClick={() => setOpen(a)} onKeyDown={e => e.key === 'Enter' && setOpen(a)} style={{ cursor: 'pointer' }}><Card outline>
         {a.image && <img src={a.image} alt="" loading="lazy" style={{ width: '100%', aspectRatio: '16/9', objectFit: 'cover', display: 'block' }} />}
         <CardContent><div style={{ fontFamily: 'Instrument Serif, serif', fontSize: 22, lineHeight: 1.2 }}>{a.title}</div>{a.summary && <p style={{ opacity: .7, fontSize: 14, marginBottom: 0 }}>{a.summary.slice(0, 140)}</p>}</CardContent>

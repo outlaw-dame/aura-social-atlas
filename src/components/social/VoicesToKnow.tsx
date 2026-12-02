@@ -15,6 +15,10 @@ import { VoiceAvatar } from './VoiceAvatar';
 import { VoiceCopy, useVoiceTranslationService } from './VoiceCopy';
 export { compactCount } from '@/lib/voices-format';
 import { readKeptPublic, writeKeptPublic } from '@/lib/kept-public';
+import { useVisibleItems, type ItemSubject } from './useVisibleItems';
+
+/** A suggested voice as your filters read it: its name, topic and bio, by its handle. */
+const voiceSubject = (v: Voice): ItemSubject => ({ id: `voice:${v.id}`, paragraphs: [v.name, v.topic, v.bio].filter(Boolean), handle: v.handle });
 
 const DAY = 24 * 3_600_000;
 
@@ -102,10 +106,12 @@ export function useVoicesToKnow() {
   });
   const activityDates = Object.assign({}, ...activityReads.map(read => read.data ?? {})) as Record<string, string | null>;
   const activeCandidates = recentlyActiveVoices(candidatePool, activityDates, clockNow);
-  const all: Voice[] = followStatus === 'public' ? activeCandidates
+  const eligible: Voice[] = useMemo(() => followStatus === 'public' ? activeCandidates
     : followStatus === 'verified'
       ? notFollowed(activeCandidates, followed?.handles ?? [], locallyExcluded)
-      : [];
+      : [], [followStatus, activeCandidates, followed?.handles, locallyExcluded]);
+  // Your filters, blocked servers, and the people you block or mute on Fedizen apply to suggestions too.
+  const all = useVisibleItems(eligible, voiceSubject);
 
   // Fetch just the next bounded verification tranche when too few genuinely
   // active creators are known. Never scan every remote server per page load.

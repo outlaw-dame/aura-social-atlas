@@ -1,12 +1,17 @@
 import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import { ArrowUpRight, BookOpen, Heart, MessageCircle, RefreshCw, X } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { getRecentArticles } from '@/lib/bonfire.functions';
 import { openFediProfile } from '@/lib/fedi-profile';
 import { AuthorCards } from './ArticleAuthors';
 import type { BonfireArticle } from '@/lib/spotlight';
+import { useVisibleItems, type ItemSubject } from './useVisibleItems';
 
+/** An article as your filters read it: title, summary and text, by its author. */
+const articleSubject = (a: BonfireArticle): ItemSubject => ({ id: `article:${a.id}`, paragraphs: [a.title, a.summary, ...a.paragraphs].filter(Boolean), handle: a.handle });
+
+const NO_ARTICLES: BonfireArticle[] = [];
 const hostOf = (u: string) => { try { return new URL(u).hostname.replace(/^www\./, ''); } catch { return 'the web'; } };
 const when = (d?: string) => d ? new Date(d).toLocaleDateString(undefined, { month: 'short', day: 'numeric' }) : '';
 
@@ -23,11 +28,16 @@ export function useArticles(full: boolean) {
     getNextPageParam: last => (last.error ? undefined : last.next),
     staleTime: 5 * 60_000, enabled: full,
   });
-  const pages = feed.data?.pages ?? [];
-  const seen = new Set<string>();
-  const all = full ? pages.flatMap(p => p.articles).filter(a => (seen.has(a.id) ? false : (seen.add(a.id), true))) : preview.data?.articles ?? [];
+  const pages = useMemo(() => feed.data?.pages ?? [], [feed.data]);
+  const loaded = useMemo(() => {
+    const seen = new Set<string>();
+    return full ? pages.flatMap(p => p.articles).filter(a => (seen.has(a.id) ? false : (seen.add(a.id), true))) : preview.data?.articles ?? NO_ARTICLES;
+  }, [full, pages, preview.data]);
+  // Your filters, blocked servers, and the people you block or mute on Fedizen apply to articles as to posts.
+  const all = useVisibleItems(loaded, articleSubject);
   return {
     articles: all,
+    hidden: loaded.length - all.length,
     isLoading: full ? feed.isLoading : preview.isLoading,
     failed: full ? feed.isError || (pages.length === 1 && !!pages[0]!.error) : preview.isError || !!preview.data?.error,
     retry: () => (full ? feed.refetch() : preview.refetch()),
@@ -47,7 +57,7 @@ export function RecentArticles({ full = false }: { full?: boolean }) {
     <div className="mb-5 flex items-baseline justify-between"><h2 id="recent-articles-heading" className="flex items-center gap-2 font-serif text-2xl italic"><BookOpen className="size-5 text-accent" />{full ? 'Articles' : 'Recent articles'}</h2><span className="text-[10px] uppercase text-muted-foreground">Live from Fedizen</span></div>
     {a$.isLoading ? <p className="text-sm text-muted-foreground">Loading articles from Fedizen…</p>
       : a$.failed ? <p className="text-sm text-muted-foreground">Fedizen couldn’t be reached right now. <Button variant="link" size="sm" className="px-1" onClick={() => a$.retry()}>Try again</Button></p>
-      : !articles.length ? <p className="text-sm text-muted-foreground">Fedizen answered, but no articles have been published yet.</p>
+      : !articles.length ? <p className="text-sm text-muted-foreground">{a$.hidden ? 'Your filters hide every article Fedizen sent.' : 'Fedizen answered, but no articles have been published yet.'}</p>
       : <div className="grid grid-cols-[minmax(0,1fr)] gap-x-6 gap-y-7 sm:grid-cols-2 lg:grid-cols-3">{articles.map(a => <article key={a.id}>
         <button type="button" onClick={() => setOpen(a)} className="group block w-full text-left">
           {a.image && <div className="mb-3 overflow-hidden rounded-2xl"><img src={a.image} alt="" loading="lazy" className="aspect-[16/9] w-full object-cover transition-transform duration-700 group-hover:scale-[1.025]" /></div>}

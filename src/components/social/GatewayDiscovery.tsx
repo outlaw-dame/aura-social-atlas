@@ -4,6 +4,10 @@ import { Link } from '@tanstack/react-router';
 import { Button } from '@/components/ui/button';
 import { hashtagLabel, TagText } from '@/lib/hashtags';
 import { discoveryGatewayOrigin, fetchDiscoveryPage, safeExternalUrl, type DiscoveryItem } from '@/lib/discovery-gateway';
+import { useVisibleItems, type ItemSubject } from './useVisibleItems';
+
+/** A relay post as your filters read it: its words, content warning and hashtags, by its author. */
+const relaySubject = (i: DiscoveryItem): ItemSubject => ({ id: `relay:${i.id}`, paragraphs: [i.text], ...(i.summary ? { cw: i.summary } : {}), tags: i.hashtags ?? [], ...(i.author?.handle ? { handle: i.author.handle } : {}) });
 
 type Mode = 'all' | 'hashtags' | 'instances';
 const modes: { value: Mode; label: string }[] = [
@@ -22,6 +26,8 @@ export function GatewayDiscovery() {
   const [error, setError] = useState<string | null>(null);
   const [revision, setRevision] = useState(0);
   const generation = useRef(0);
+  // Your filters, blocked servers, and the people you block or mute on Fedizen apply to relay posts too.
+  const shown = useVisibleItems(items, relaySubject);
 
   useEffect(() => {
     if (!configured) return;
@@ -78,7 +84,8 @@ export function GatewayDiscovery() {
     {loading && items.length === 0 && <p role="status" className="mt-4 text-sm text-muted-foreground">Loading public posts…</p>}
     {!loading && !error && items.length === 0 && <p role="status" className="mt-5 text-sm text-muted-foreground">No public posts found yet. Sources must be subscribed and deliver posts before anything appears here.</p>}
     {items.length > 0 && <div className="mt-5 space-y-3">
-      {items.map(item => {
+      {items.length > shown.length && <p className="text-xs text-muted-foreground">{items.length - shown.length} hidden by your filters.</p>}
+      {shown.map(item => {
         const link = safeExternalUrl(item.url);
         return <article key={item.id} className="rounded-xl border border-border bg-background/60 p-4">
           <div className="flex flex-wrap items-center gap-x-2 text-xs text-muted-foreground">
