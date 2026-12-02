@@ -120,7 +120,8 @@ BEGIN
 END;
 $fn$;
 
-CREATE FUNCTION public.atlas_push_remove(p_user_id uuid,p_endpoint text)
+CREATE FUNCTION public.atlas_push_remove(p_user_id uuid,p_endpoint text,
+  p_expected_relay text DEFAULT NULL,p_expected_enrollment uuid DEFAULT NULL)
 RETURNS boolean LANGUAGE plpgsql SECURITY INVOKER SET search_path = ''
 AS $fn$
 DECLARE current_id text;
@@ -128,8 +129,12 @@ BEGIN
   PERFORM 1 FROM public.fedizen_connections WHERE user_id = p_user_id FOR UPDATE;
   SELECT relay_id INTO current_id FROM public.atlas_push_relays WHERE user_id = p_user_id FOR UPDATE;
   IF current_id IS NULL THEN RETURN true; END IF;
+  -- The asynchronous Gone path is an exact CAS, unlike explicit owner removal.
+  IF (p_expected_relay IS NULL) <> (p_expected_enrollment IS NULL) THEN RETURN false; END IF;
+  IF p_expected_relay IS NOT NULL AND (p_endpoint IS NULL OR current_id <> p_expected_relay) THEN RETURN false; END IF;
   DELETE FROM public.atlas_push_devices WHERE user_id = p_user_id AND relay_id = current_id
-    AND (p_endpoint IS NULL OR endpoint = p_endpoint);
+    AND (p_endpoint IS NULL OR endpoint = p_endpoint)
+    AND (p_expected_enrollment IS NULL OR enrollment_id = p_expected_enrollment);
   IF NOT EXISTS (SELECT 1 FROM public.atlas_push_devices WHERE user_id = p_user_id AND relay_id = current_id) THEN
     DELETE FROM public.atlas_push_relays WHERE user_id = p_user_id AND relay_id = current_id;
   END IF;
@@ -154,21 +159,23 @@ $fn$;
 REVOKE ALL ON FUNCTION public.atlas_push_retire_grant() FROM PUBLIC,anon,authenticated;
 REVOKE ALL ON FUNCTION public.atlas_push_reserve(uuid,uuid,text,jsonb,jsonb,uuid) FROM PUBLIC,anon,authenticated;
 REVOKE ALL ON FUNCTION public.atlas_push_finish(uuid,uuid,text,text,text,jsonb,text,jsonb,uuid) FROM PUBLIC,anon,authenticated;
-REVOKE ALL ON FUNCTION public.atlas_push_remove(uuid,text) FROM PUBLIC,anon,authenticated;
+REVOKE ALL ON FUNCTION public.atlas_push_remove(uuid,text,text,uuid) FROM PUBLIC,anon,authenticated;
 REVOKE ALL ON FUNCTION public.atlas_push_current_devices(uuid,text,uuid,text) FROM PUBLIC,anon,authenticated;
 GRANT EXECUTE ON FUNCTION public.atlas_push_retire_grant() TO service_role;
 GRANT EXECUTE ON FUNCTION public.atlas_push_reserve(uuid,uuid,text,jsonb,jsonb,uuid) TO service_role;
 GRANT EXECUTE ON FUNCTION public.atlas_push_finish(uuid,uuid,text,text,text,jsonb,text,jsonb,uuid) TO service_role;
-GRANT EXECUTE ON FUNCTION public.atlas_push_remove(uuid,text) TO service_role;
+GRANT EXECUTE ON FUNCTION public.atlas_push_remove(uuid,text,text,uuid) TO service_role;
 GRANT EXECUTE ON FUNCTION public.atlas_push_current_devices(uuid,text,uuid,text) TO service_role;
 CREATE FUNCTION public.atlas_push_current_relay(
-  p_user_id uuid,p_relay_id text,p_generation uuid,p_hash text
+  p_user_id uuid,p_relay_id text,p_generation uuid,p_hash text,p_enrollment uuid DEFAULT NULL
 ) RETURNS boolean LANGUAGE sql STABLE SECURITY INVOKER SET search_path = ''
 AS $fn$
   SELECT EXISTS (SELECT 1 FROM public.atlas_push_relays r
     WHERE r.user_id = p_user_id AND r.relay_id = p_relay_id AND r.grant_generation = p_generation
-      AND r.grant_sha256 = p_hash AND public.atlas_fedizen_grant_matches(p_user_id,p_hash,p_generation));
+      AND r.grant_sha256 = p_hash AND public.atlas_fedizen_grant_matches(p_user_id,p_hash,p_generation)
+      AND (p_enrollment IS NULL OR EXISTS (SELECT 1 FROM public.atlas_push_devices d
+        WHERE d.user_id = p_user_id AND d.relay_id = p_relay_id AND d.enrollment_id = p_enrollment)));
 $fn$;
-REVOKE ALL ON FUNCTION public.atlas_push_current_relay(uuid,text,uuid,text) FROM PUBLIC,anon,authenticated;
-GRANT EXECUTE ON FUNCTION public.atlas_push_current_relay(uuid,text,uuid,text) TO service_role;
+REVOKE ALL ON FUNCTION public.atlas_push_current_relay(uuid,text,uuid,text,uuid) FROM PUBLIC,anon,authenticated;
+GRANT EXECUTE ON FUNCTION public.atlas_push_current_relay(uuid,text,uuid,text,uuid) TO service_role;
 COMMIT;
