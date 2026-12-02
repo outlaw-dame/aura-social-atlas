@@ -445,19 +445,25 @@ async function timelinePage(token: string, path: string, max: string | undefined
 }
 
 /** The connection for a personal read or write; writes need a grant that includes `write`. */
-async function connection(userId: string, write = false): Promise<{ error: Problem } | { token: string; grant: { access_token: string; cache_generation?: string | null } }> {
+async function connection(userId: string, write = false): Promise<
+  { error: Problem } | {
+    token: string; grant: { access_token: string; cache_generation?: string | null };
+    /** Only write=true captures a valid owner/generation. Always false on reads. */
+    mayWrite: import('./owner-write-guard.server').OwnerWriteGuard;
+  }
+> {
   const { tokenFor } = await import('./fedizen.server');
   const t = await tokenFor(userId);
   if (!t) return { error: 'not-connected' as const };
   if (write && !hasScope(t.scope, 'write')) return { error: 'needs-permission' as const };
-  if (write) {
-    // Strict admission BEFORE any non-repeatable Fedizen mutation. A
-    // 15-second cached token from another Railway replica is not current
-    // consent; SQL errors and same-bearer reconsent fail closed. No retries.
-    const { beginOwnerReadBatch } = await import('./fedizen-owner-batch-witness.server');
-    if (!(await beginOwnerReadBatch(userId, t))) return { error: 'unavailable' as const };
-  }
-  return { token: t.access_token, grant: t };
+  const { ownerWriteGuard } = await import('./owner-write-guard.server');
+  if (!write) return { token: t.access_token, grant: t, mayWrite: ownerWriteGuard(null) };
+  // Preflight after cached token lookup is NOT enough for delayed writes:
+  // capture this exact initial SQL witness and carry its owner/grant epoch.
+  const { beginOwnerReadBatch } = await import('./fedizen-owner-batch-witness.server');
+  const batch = await beginOwnerReadBatch(userId, t);
+  if (!batch) return { error: 'unavailable' as const };
+  return { token: t.access_token, grant: t, mayWrite: ownerWriteGuard(batch) };
 }
 
 /** Your Fedizen bookmarks, newest first. Each post keeps the audience its author gave it. */
