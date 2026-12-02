@@ -55,9 +55,9 @@ describe('owner-private endpoint drift prevention', () => {
               : 'assertFedizenSessionIntent(data.expectedAtlasUserId, context.userId)'
           );
         }
-        expect(section).toMatch(/ownerPersonalRead\(context\.userId, (?:c\.grant|t|connected|grant|conn), async \(\) => \{/);
+        expect(section).toMatch(/ownerPersonalRead(?:<[^\n]*>)?\(context\.userId, (?:c\.grant|t|connected|grant|conn), async \(\) => \{/);
         expect(section).toMatch(/return authorized\.ok \? authorized\.value :/);
-        expect(section.indexOf('ownerPersonalRead(context.userId')).toBeLessThan(section.lastIndexOf('return authorized.ok'));
+        expect(section.indexOf('ownerPersonalRead')).toBeLessThan(section.lastIndexOf('return authorized.ok'));
       });
     }
   }
@@ -85,7 +85,7 @@ describe('owner-private endpoint drift prevention', () => {
         if (!body.includes('requireSupabaseAuth')) continue;
         if (!/(?:tokenFor\(|connection\(context\.userId|fedizenGet\()/.test(body)) continue;
         expect(
-          /ownerPersonalRead\(context\.userId|beginOwnerReadBatch\(|verifiedNativeBonfireConnection\(/.test(body)
+          /ownerPersonalRead(?:<[^\n]*>)?\(context\.userId|beginOwnerReadBatch\(|verifiedNativeBonfireConnection\(/.test(body)
         ).toBe(true);
       }
     }
