@@ -43,8 +43,8 @@ try {
   for (const signature of [
     'atlas_push_reserve(uuid,uuid,text,jsonb,jsonb,uuid)',
     'atlas_push_finish(uuid,uuid,text,text,text,jsonb,text,jsonb,uuid)',
-    'atlas_push_remove(uuid,text)',
-    'atlas_push_current_relay(uuid,text,uuid,text)',
+    'atlas_push_remove(uuid,text,text,uuid)',
+    'atlas_push_current_relay(uuid,text,uuid,text,uuid)',
     'atlas_push_current_devices(uuid,text,uuid,text)',
     'atlas_push_retire_grant()',
   ]) {
@@ -65,6 +65,12 @@ try {
   assert.equal(await remove(a,ownerA,d2.endpoint),true);
   assert.equal(await finish(b,ownerA,ga,digest,relay1,d2,n2),false,'withdrawn pending device cannot resurrect');
   assert.equal((await devices(b,ownerA,ga,digest,relay1)).length,1);
+  const renewed=randomUUID();
+  assert.equal((await reserve(a,ownerA,ga,digest,relay1,d1,renewed)).relay_id,relay1);
+  assert.equal(await finish(a,ownerA,ga,digest,relay1,d1,renewed),true);
+  await b.unsafe('SELECT public.atlas_push_remove($1::uuid,$2::text,$3::text,$4::uuid)',[ownerA,d1.endpoint,relay1,n1]);
+  assert.equal((await devices(b,ownerA,ga,digest,relay1)).length,1,'old Gone response cannot delete renewed device');
+  assert.equal((await b.unsafe('SELECT public.atlas_push_current_relay($1::uuid,$2::text,$3::uuid,$4::text,$5::uuid) AS current',[ownerA,relay1,ga,digest,n2]))[0].current,false,'removed nonce loses dispatch permit');
   // Both operations are committed from independent sessions; either order is safe.
   await Promise.all([remove(a,ownerA,null),reserve(b,ownerA,ga,digest,relay2,d3,n3)]);
   const live=await b.unsafe('SELECT relay_id FROM public.atlas_push_relays WHERE user_id=$1::uuid',[ownerA]);
