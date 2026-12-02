@@ -11,6 +11,7 @@
  * ATLAS_VAPID_PRIVATE_KEY (scripts/vapid-keys.ts makes a pair) and ATLAS_VAPID_SUBJECT (mailto: or https: contact).
  */
 import type { Json } from '@/integrations/supabase/types';
+import type { OwnerWriteGuard } from '../owner-write-guard.server';
 import { b64u, decryptPush, encryptPush, newKeyPair, unb64u, vapidHeader, verifyVapid } from './webpush';
 
 /** Storage and Fedizen, swappable in tests. */
@@ -95,11 +96,15 @@ const PUSH_HOSTS = /^https:\/\/([a-z0-9-]+\.)*(push\.services\.mozilla\.com|fcm\
 export const pushEndpointAllowed = (u: string) => u.length <= 1024 && PUSH_HOSTS.test(u);
 
 /** Adds this browser and makes sure Fedizen pushes to the relay. */
-export async function addDevice(userId: string, token: string, origin: string, device: { endpoint: string; p256dh: string; auth: string }, choice?: { alerts: PushAlerts; policy: PushPolicy }): Promise<{ ok: true } | { ok: false; error: PushProblem }> {
+export async function addDevice(userId: string, token: string, origin: string, device: { endpoint: string; p256dh: string; auth: string },
+  choice: { alerts: PushAlerts; policy: PushPolicy } | undefined, ownerPermit: OwnerWriteGuard,
+): Promise<{ ok: true } | { ok: false; error: PushProblem }> {
+  const mayWrite = async () => { try { return (await ownerPermit()) === true; } catch { return false; } };
   const v = vapid();
   if (!v) return { ok: false, error: 'not-configured' };
   if (!pushEndpointAllowed(device.endpoint)) return { ok: false, error: 'bad-subscription' };
   try { if (unb64u(device.p256dh).length !== 65 || unb64u(device.auth).length !== 16) return { ok: false, error: 'bad-subscription' }; } catch { return { ok: false, error: 'bad-subscription' }; }
+  if (!(await mayWrite())) return { ok: false, error: 'unavailable' };
   const db = await admin();
   // This service client bypasses RLS. Never permit upsert(onConflict: 'endpoint') to
   // silently reassign another user's push subscription to this account (IDOR).
@@ -110,6 +115,7 @@ export async function addDevice(userId: string, token: string, origin: string, d
   const { data: existing, error: relayLookupError } = await db.from('atlas_push_relays').select('*').eq('user_id', userId).maybeSingle();
   if (relayLookupError) return { ok: false, error: 'unavailable' };
   let row = existing as RelayRow | null;
+  if (!(await mayWrite())) return { ok: false, error: 'unavailable' };
   if (!row) {
     // Reserve one immutable relay ID/key pair per account *before* contacting Fedizen.
     // Concurrent device enrollments may both see no row; ignoreDuplicates preserves
@@ -125,10 +131,12 @@ export async function addDevice(userId: string, token: string, origin: string, d
   }
   const alerts = choice?.alerts ?? (row.alerts as PushAlerts) ?? DEFAULT_ALERTS, policy = choice?.policy ?? (row.policy as PushPolicy) ?? 'all';
   // (Re)subscribe at Fedizen: Mastodon replaces the token's previous subscription, so this is safe to repeat.
+  if (!(await mayWrite())) return { ok: false, error: 'unavailable' };
   const r = await relayDeps.send(token, 'POST', '/api/v1/push/subscription', {
     subscription: { endpoint: `${origin}/api/push/relay/${row.relay_id}`, keys: { p256dh: row.public_key, auth: row.auth_secret } },
     data: { alerts, policy },
-  }).catch(() => ({ status: 503, data: null }));
+  }, mayWrite).catch(() => ({ status: 503, data: null }));
+  if (!(await mayWrite())) return { ok: false, error: 'unavailable' };
   if (r.status === 401 || r.status === 403) return { ok: false, error: r.status === 403 ? 'needs-permission' : 'not-connected' };
   if (r.status < 200 || r.status >= 300) return { ok: false, error: 'unavailable' };
   const serverKey = typeof r.data?.server_key === 'string' ? r.data.server_key : row.server_key;
@@ -136,7 +144,7 @@ export async function addDevice(userId: string, token: string, origin: string, d
   if (!serverKey) return { ok: false, error: 'unavailable' };
   row = { ...row, server_key: serverKey, alerts, policy };
   const saved = await db.from('atlas_push_relays').upsert({ ...row, alerts: alerts as unknown as Json });
-  if (saved.error) return { ok: false, error: 'unavailable' };
+  if (saved.error || !(await mayWrite())) return { ok: false, error: 'unavailable' };
   // The UNIQUE(endpoint) index closes the concurrent-registration race:
   // an INSERT that loses to a different owner fails, never overwrites user_id.
   // A same-owner refresh is filtered by both row ID and authenticated owner.
@@ -144,26 +152,50 @@ export async function addDevice(userId: string, token: string, origin: string, d
     ? await db.from('atlas_push_devices').update({ p256dh: device.p256dh, auth: device.auth })
       .eq('id', existingDevice.id).eq('user_id', userId)
     : await db.from('atlas_push_devices').insert({ user_id: userId, endpoint: device.endpoint, p256dh: device.p256dh, auth: device.auth });
-  return dev.error ? { ok: false, error: 'unavailable' } : { ok: true };
+  return dev.error || !(await mayWrite()) ? { ok: false, error: 'unavailable' } : { ok: true };
 }
 
-/** Removes a browser; with none left, Fedizen stops pushing and the relay goes. */
-export async function removeDevice(userId: string, token: string | null, endpoint: string | null) {
-  const db = await admin();
-  if (endpoint) await db.from('atlas_push_devices').delete().eq('user_id', userId).eq('endpoint', endpoint);
-  else await db.from('atlas_push_devices').delete().eq('user_id', userId);
-  const { count } = await db.from('atlas_push_devices').select('id', { count: 'exact', head: true }).eq('user_id', userId);
-  if (count) return;
-  if (token) await relayDeps.send(token, 'DELETE', '/api/v1/push/subscription').catch(() => null);
-  await db.from('atlas_push_relays').delete().eq('user_id', userId);
+/** Local unsubscribe is authoritative. Any DB ambiguity is a failure, and
+ * no slow remote OAuth call may delay withdrawal of the local relay. Never
+ * let a stale/replaced grant send a DELETE that could affect new consent.
+ */
+export async function removeDevice(userId: string, token: string | null, endpoint: string | null,
+  ownerPermit: OwnerWriteGuard,
+): Promise<{ ok: true } | { ok: false; error: 'unavailable' }> {
+  try {
+    const db = await admin();
+    const removed = endpoint
+      ? await db.from('atlas_push_devices').delete().eq('user_id', userId).eq('endpoint', endpoint)
+      : await db.from('atlas_push_devices').delete().eq('user_id', userId);
+    if (removed.error) return { ok: false, error: 'unavailable' };
+    const { count, error } = await db.from('atlas_push_devices').select('id', { count: 'exact', head: true }).eq('user_id', userId);
+    if (error || typeof count !== 'number') return { ok: false, error: 'unavailable' };
+    if (count > 0) return { ok: true };
+    // Atlas stops accepting pushes before attempting remote revocation.
+    const withdrawn = await db.from('atlas_push_relays').delete().eq('user_id', userId);
+    if (withdrawn.error) return { ok: false, error: 'unavailable' };
+    if (token) {
+      let allowed = false;
+      try { allowed = (await ownerPermit()) === true; } catch { /* deny */ }
+      if (allowed) await relayDeps.send(token, 'DELETE', '/api/v1/push/subscription', undefined, ownerPermit).catch(() => null);
+    }
+    return { ok: true };
+  } catch {
+    return { ok: false, error: 'unavailable' };
+  }
 }
 
 /** Which notifications push, and from whom (Mastodon alerts and policy). */
-export async function setChoice(userId: string, token: string, alerts: PushAlerts, policy: PushPolicy): Promise<boolean> {
-  const r = await relayDeps.send(token, 'PUT', '/api/v1/push/subscription', { data: { alerts, policy } }).catch(() => ({ status: 503 }));
-  if (r.status < 200 || r.status >= 300) return false;
+export async function setChoice(userId: string, token: string, alerts: PushAlerts, policy: PushPolicy,
+  ownerPermit: OwnerWriteGuard,
+): Promise<boolean> {
+  const mayWrite = async () => { try { return (await ownerPermit()) === true; } catch { return false; } };
+  if (!(await mayWrite())) return false;
+  const r = await relayDeps.send(token, 'PUT', '/api/v1/push/subscription', { data: { alerts, policy } }, mayWrite).catch(() => ({ status: 503 }));
+  if (r.status < 200 || r.status >= 300 || !(await mayWrite())) return false;
   const db = await admin();
-  return !(await db.from('atlas_push_relays').update({ alerts: alerts as unknown as Json, policy }).eq('user_id', userId)).error;
+  const saved = await db.from('atlas_push_relays').update({ alerts: alerts as unknown as Json, policy }).eq('user_id', userId);
+  return !saved.error && (await mayWrite());
 }
 
 export async function pushState(userId: string, endpoint: string | null) {
