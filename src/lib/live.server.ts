@@ -133,7 +133,12 @@ export function openUpstream(
     if (closed) return; // local disconnect may happen while SQL is pending
     if (e.type === 'post') {
       const st = check?.(e.status);
-      const post = st ? fromStatuses([st as never])[0] : undefined;
+      const mapped = st ? fromStatuses([st as never])[0] : undefined;
+      // Bonfire builds streamed statuses "lightweight", without reading the post's boundaries, and then calls every
+      // one public (bonfire_api_graphql Mappers.Status map_visibility; bonfire_notify masto_streaming/event_formatter.ex),
+      // so a followers-only or mentioned-only post would arrive marked public. Its audience is left unknown instead:
+      // Reply and Boost read it from Fedizen when tapped (getFedizenPostAudience), and cloud translation waits for it.
+      const post = mapped ? withoutStreamAudience(mapped) : undefined;
       if (post) out({ type: 'post', post, ...(e.edited ? { edited: true } : {}) });
       return;
     }
@@ -305,4 +310,10 @@ export function liveStream(
     },
     cancel() { finish(); },
   });
+}
+
+/** A streamed post without the audience Bonfire's stream claims for it (see `send`). */
+export function withoutStreamAudience<T extends { visibility?: unknown }>(p: T): Omit<T, 'visibility'> {
+  const { visibility: _claimed, ...rest } = p;
+  return rest;
 }

@@ -17,6 +17,7 @@ const confidential = {
     'getFedizenCircles','getRecentHashtags','getFollowedTags',
     'getFedizenComposeLimits','getFedizenPoll','getRelayFollows',
     'getFollowedHandles','suggestHashtags','searchFedizenPeople',
+    'getFedizenPostAudience',
   ],
   'src/lib/fedi-profile.functions.ts': [
     'getFediFollow','getFediCircles','getProfilePosts',
