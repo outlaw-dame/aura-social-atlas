@@ -286,7 +286,7 @@ async function walkMemberships(userId: string, state: JoinedState, connection: O
     // channel can prove `true` while joined groups aren't listed): lists stop being trusted and the walk goes on.
     const unlisted = dir.groups.map((g, i) => ({ g, i, at: mine.get(g.id)?.at ?? 0 })).filter(x => !listed.has(x.g.id))
       .sort((a, b) => a.at - b.at || a.i - b.i).slice(0, BATCH).map(x => x.g);
-    const spot = unlisted.length ? await readMemberships(connection, unlisted.map(g => g.id), { background: true }, mayPublish).catch(() => null) : null;
+    const spot = unlisted.length ? await readMemberships(userId, connection, unlisted.map(g => g.id), { background: true }, mayPublish).catch(() => null) : null;
     if (joinedStates.get(userId) !== state) return null;
     if (spot?.ok) for (const g of unlisted) mine.set(g.id, { member: spot.memberships[g.id] === 'member', at: started });
     if (!unlisted.some(g => spot?.ok && spot.memberships[g.id] === 'member')) {
