@@ -56,7 +56,7 @@ describe('owner-private endpoint drift prevention', () => {
               : 'assertFedizenSessionIntent(data.expectedAtlasUserId, context.userId)'
           );
         }
-        expect(section).toMatch(/ownerPersonalRead(?:<[^\n]*>)?\(context\.userId, (?:c\.grant|t|connected|grant|conn), async \(\) => \{/);
+        expect(section).toMatch(/ownerPersonalRead(?:<[^\n]*>)?\(context\.userId, (?:c\.grant|t|connected|grant|conn), async \(\) => (?:\{|\()/);
         expect(section).toMatch(/return authorized\.ok \? authorized\.value :/);
         expect(section.indexOf('ownerPersonalRead')).toBeLessThan(section.lastIndexOf('return authorized.ok'));
       });
