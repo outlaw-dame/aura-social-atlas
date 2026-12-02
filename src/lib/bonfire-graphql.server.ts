@@ -52,6 +52,12 @@ export type BonfireGraphQLRequest<T> = {
   fetchImpl?: typeof fetch;
   /** Test seam for deterministic retry assertions. */
   waitImpl?: (milliseconds: number, signal?: AbortSignal) => Promise<void>;
+  /** Server-only captured canonical owner-grant check for mutations.
+   * Invoked after GraphQL budget admission, immediately before outbound
+   * fetch; never client input, never a grant inferred from a bearer alone.
+   * SQL denial means zero mutation egress, with no automatic retry.
+   */
+  authorizeMutation?: () => Promise<boolean>;
   /**
    * Files for an `Upload` argument (mutations only), sent as Absinthe.Plug takes them: a multipart form with `query`,
    * `variables` (JSON) and one part per file, where the variable's value is that part's name.
@@ -138,9 +144,10 @@ async function readBoundedJson(response: Response): Promise<unknown> {
 export async function requestBonfireGraphQL<T>(request: BonfireGraphQLRequest<T>): Promise<T> {
   const {
     document, operation, variables, accessToken, validate, signal,
-    fetchImpl = fetch, waitImpl = wait, files, tolerateNotFound,
+    fetchImpl = fetch, waitImpl = wait, files, tolerateNotFound, authorizeMutation,
   } = request;
-  if (!document.trim() || (operation !== 'query' && operation !== 'mutation')) {
+  if (!document.trim() || (operation !== 'query' && operation !== 'mutation') ||
+    (authorizeMutation && operation !== 'mutation')) {
     throw new BonfireGraphQLError('invalid-response');
   }
   const fileParts = files ? Object.entries(files) : [];
@@ -185,6 +192,14 @@ export async function requestBonfireGraphQL<T>(request: BonfireGraphQLRequest<T>
           : null;
         if (stop) { room.cancel(); throw stop; }
         room.commit();
+      }
+      // Budget admission and 429 waits are not an authorization lease. The
+      // provider mutation may be non-idempotent, so check this exact owner
+      // and consent generation once more AT dispatch and never retry it.
+      if (operation === 'mutation' && authorizeMutation) {
+        let permitted = false;
+        try { permitted = (await authorizeMutation()) === true; } catch { /* deny */ }
+        if (!permitted) throw new BonfireGraphQLError('http', 401);
       }
       const pause = () => waitImpl(Math.random() * Math.min(1000, 200 * 2 ** attempt), signal);
       let response: Response;
