@@ -8,21 +8,37 @@ import { readFileSync, existsSync } from 'node:fs';
  */
 const confidential = {
   'src/lib/fedizen.functions.ts': [
-    'getFedizenSaved','getFedizenBlocks','getFedizenCircleMembers',
-    'getFedizenAudiences','getForYou','getFedizenPostSource',
-    'getFollowRequests','getMutedAccounts','getLikedPosts',
-    'getWhoReacted','searchFedizenPosts','getFedizenCircles',
-    'getRecentHashtags',
+    'getFedizenViewer','getFedizenStatus',
+    'getNotificationMarker','getHomeMarker','getFedizenSaved',
+    'getFedizenBlocks','getFedizenCircleMembers','getFedizenAudiences',
+    'getForYou','getFedizenTagFeed','getFedizenLocal','getCircleFeed',
+    'getFedizenPostSource','getFollowRequests','getMutedAccounts',
+    'getLikedPosts','getWhoReacted','searchFedizenPosts',
+    'getFedizenCircles','getRecentHashtags','getFollowedTags',
+    'getFedizenComposeLimits','getFedizenPoll','getRelayFollows',
+    'getFollowedHandles','suggestHashtags','searchFedizenPeople',
   ],
   'src/lib/fedi-profile.functions.ts': [
     'getFediFollow','getFediCircles','getProfilePosts',
   ],
+  'src/lib/spotlight.functions.ts': ['getViewerSpotlight'],
+  'src/lib/origin-replies.functions.ts': ['getOriginReplies'],
+  'src/lib/translation.functions.ts': [
+    'verifyPublicTranslationPost','getInstanceTranslationSupport','translateWithInstance',
+  ],
 };
+const noBrowserIntent = new Set([
+  'getFedizenViewer','getFedizenStatus','getInstanceTranslationSupport',
+]);
+const translationRoutes = new Set(['verifyPublicTranslationPost','translateWithInstance']);
+
 function routeOf(source: string, name: string): string {
   const begin = source.indexOf('export const ' + name + ' =');
   if (begin < 0) throw Error('Missing owner-sensitive route: '+name);
-  const end = source.indexOf('\n  });', begin);
-  if (end < 0) throw Error('Missing route terminator: '+name);
+  const handlerEnd = source.indexOf('\n  });', begin);
+  const nextExport = source.indexOf('\nexport const ', begin + 16);
+  const end = Math.min(...[handlerEnd, nextExport].filter(n => n > begin));
+  if (!Number.isFinite(end)) throw Error('Missing route terminator: '+name);
   return source.slice(begin,end);
 }
 describe('owner-private endpoint drift prevention', () => {
@@ -32,13 +48,49 @@ describe('owner-private endpoint drift prevention', () => {
       test(file + ': ' + name + ' preflights and postflights the original owner grant', () => {
         const section = routeOf(source,name);
         expect(section).toContain('requireSupabaseAuth');
-        expect(section).toContain('assertFedizenSessionIntent(data.expectedAtlasUserId, context.userId)');
-        expect(section).toMatch(/ownerPersonalRead\(context\.userId, (?:c\.grant|t), async \(\) => \{/);
+        if (!noBrowserIntent.has(name)) {
+          expect(section).toContain(
+            translationRoutes.has(name)
+              ? 'sameSession(data.expectedAtlasUserId, context.userId)'
+              : 'assertFedizenSessionIntent(data.expectedAtlasUserId, context.userId)'
+          );
+        }
+        expect(section).toMatch(/ownerPersonalRead\(context\.userId, (?:c\.grant|t|connected|grant|conn), async \(\) => \{/);
         expect(section).toMatch(/return authorized\.ok \? authorized\.value :/);
         expect(section.indexOf('ownerPersonalRead(context.userId')).toBeLessThan(section.lastIndexOf('return authorized.ok'));
       });
     }
   }
+  test('mutating Fedizen handlers share the canonical grant preflight; no retry on failed admission', () => {
+    const src=readFileSync('src/lib/fedizen.functions.ts','utf8');
+    const beginning=src.slice(
+      src.indexOf('async function connection(userId: string, write = false)'),
+      src.indexOf('/** Your Fedizen bookmarks, newest first.')
+    );
+    expect(beginning).toContain('if (write && !hasScope(t.scope,');
+    expect(beginning).toContain('if (write) {');
+    expect(beginning).toContain('beginOwnerReadBatch(userId, t)');
+    expect(beginning).toContain("return { error: 'unavailable' as const }");
+    expect(beginning).not.toContain('setTimeout(');
+  });
+
+  test('new authenticated Fedizen GET routes cannot silently omit a canonical owner boundary', () => {
+    for (const file of ['src/lib/fedizen.functions.ts','src/lib/fedi-profile.functions.ts',
+      'src/lib/spotlight.functions.ts','src/lib/origin-replies.functions.ts',
+      'src/lib/translation.functions.ts']) {
+      const source=readFileSync(file,'utf8');
+      const routes=[...source.matchAll(/export const (\w+)\s*=\s*createServerFn\(\{\s*method:\s*['"]GET['"]/g)];
+      for (const [idx, match] of routes.entries()) {
+        const body=routeOf(source,match[1]);
+        if (!body.includes('requireSupabaseAuth')) continue;
+        if (!/(?:tokenFor\(|connection\(context\.userId|fedizenGet\()/.test(body)) continue;
+        expect(
+          /ownerPersonalRead\(context\.userId|beginOwnerReadBatch\(|verifiedNativeBonfireConnection\(/.test(body)
+        ).toBe(true);
+      }
+    }
+  });
+
   test('provider-wide revision contract is present on main but never falsely marked implemented', () => {
     expect(existsSync('docs/FEDIZEN_VIEWER_FEED_REVISION_CONTRACT.md')).toBe(true);
     const text=readFileSync('docs/FEDIZEN_VIEWER_FEED_REVISION_CONTRACT.md','utf8');
