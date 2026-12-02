@@ -435,11 +435,11 @@ export type Database = {
         Returns: boolean
       }
       atlas_push_remove: {
-        Args: { p_user_id: string; p_endpoint: string | null }
+        Args: { p_user_id: string; p_endpoint: string | null; p_expected_relay?: string; p_expected_enrollment?: string }
         Returns: boolean
       }
       atlas_push_current_relay: {
-        Args: { p_user_id: string; p_relay_id: string; p_generation: string; p_hash: string }
+        Args: { p_user_id: string; p_relay_id: string; p_generation: string; p_hash: string; p_enrollment?: string }
         Returns: boolean
       }
       atlas_push_current_devices: {
