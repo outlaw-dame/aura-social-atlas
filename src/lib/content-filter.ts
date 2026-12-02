@@ -126,7 +126,10 @@ export function keywordPattern(keyword: string): RegExp | null {
   const anywhere = NO_SPACES.test(k);
   // An open end takes in the rest of the word, so "why it was filtered" can name the whole word ("spoilers").
   const rest = '[\\p{L}\\p{N}_]*';
-  return new RegExp(`${anywhere ? '' : open.start ? rest : BEFORE}${body}${anywhere ? '' : open.end ? rest : AFTER}`, 'u');
+  // A whole word also catches its plural and possessive ("cumslut" → "cumsluts", "spoiler" → "spoiler's"), as people
+  // expect of a word filter, for words in the Latin script.
+  const plural = !anywhere && !open.end && /^[a-z]/.test(words[words.length - 1]!) ? "(?:e?s|['’]s)?" : '';
+  return new RegExp(`${anywhere ? '' : open.start ? rest : BEFORE}${body}${anywhere ? '' : open.end ? rest : plural + AFTER}`, 'u');
 }
 
 /** Splits a hashtag's words: #ClimateChange → "climate change", #covid_19 → "covid 19". */

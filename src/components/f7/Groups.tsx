@@ -3,7 +3,7 @@ import { Block, BlockFooter, BlockTitle, Button, Card, CardContent, CardFooter, 
 import { useState } from 'react';
 import { useGroup, useGroupMembership, useGroupsDirectory, useLatestInGroups } from '@/components/social/useGroups';
 import { groupAccessLabel, groupHandle, groupMembersLine, matchesGroup, membershipLabel, type Group, type GroupPost } from '@/lib/groups';
-import { FilterPlaceProvider } from '@/components/social/useIntelligence';
+import { FilterPlaceProvider, useVisibleGroups } from '@/components/social/useIntelligence';
 import { MobileFilterGate } from './FilterGate';
 import { SensitiveMedia } from '@/components/social/SensitiveMedia';
 import { PostBody } from '@/components/social/PostBody';
@@ -54,7 +54,9 @@ export function MobileGroups({ onOpen }: { onOpen: (g: Group) => void }) {
   const [query, setQuery] = useState('');
   const dir = useGroupsDirectory();
   const latest = useLatestInGroups(view === 'latest');
-  const shown = dir.groups.filter(g => matchesGroup(g, query));
+  // Your keyword filters and blocked servers apply to groups as to posts: a group they catch isn't listed.
+  const visible = useVisibleGroups(dir.groups);
+  const shown = visible.filter(g => matchesGroup(g, query));
   return <>
     <Block className="atlas-group-segment">
       <Segmented strong round>
@@ -125,6 +127,7 @@ function MembershipButton({ g }: { g: Group }) {
 export function GroupPopup({ group, onClose, onOpen }: { group: Group | null; onClose: () => void; onOpen: (g: Group) => void }) {
   const q = useGroup(group?.id);
   const g = (q.data && q.data.group) || group;
+  const topics = useVisibleGroups(q.data && q.data.group ? q.data.topics : NO_GROUPS);
   const handle = g ? groupHandle(g) : undefined;
   const share = async () => {
     if (!g) return;
@@ -156,10 +159,10 @@ export function GroupPopup({ group, onClose, onOpen }: { group: Group | null; on
         </header>
         {g.summary.length > 0 && <><BlockTitle>About</BlockTitle><Block strong inset className="atlas-group-about">{g.summary.map((t, i) => <p key={i}>{t}</p>)}</Block></>}
         {g.membersOnlyContent && <Block strong inset>Posts here are for members. Join to read them.</Block>}
-        {!!detail?.topics.length && <>
+        {!!topics.length && <>
           <BlockTitle>Topics</BlockTitle>
           <List strong inset dividers>
-            {detail.topics.map(t => <ListItem key={t.id} link="#" title={t.name} footer={t.summary[0]} onClick={() => onOpen(t)}>
+            {topics.map(t => <ListItem key={t.id} link="#" title={t.name} footer={t.summary[0]} onClick={() => onOpen(t)}>
               <Icon slot="media" ios="f7:number" md="material:tag" />
             </ListItem>)}
           </List>
@@ -174,3 +177,4 @@ export function GroupPopup({ group, onClose, onOpen }: { group: Group | null; on
     </Page>
   </Popup>;
 }
+const NO_GROUPS: Group[] = [];

@@ -533,6 +533,19 @@ export function useFilteredOut(posts: (FilterablePost & { handle?: string })[], 
   }, [env, posts, place, revision]); // eslint-disable-line react-hooks/exhaustive-deps
 }
 
+/**
+ * Groups as your filters see them: a group's name and description are read like a post's text, and a group on a
+ * server you block is left out, in `place` (the directory is public). A filter that hides or warns leaves the group out
+ * of lists; one that only blurs media keeps it.
+ */
+export function useVisibleGroups<G extends { id: string; name: string; summary: string[]; host: string; username?: string }>(groups: G[], place: FilterPlace = 'public'): G[] {
+  const subjects = useMemo(() => groups.map(g => ({
+    id: `group:${g.id}`, paragraphs: [g.name, ...g.summary], handle: `@${g.username ?? 'group'}@${g.host}`,
+  })), [groups]);
+  const out = useFilteredOut(subjects, place);
+  return useMemo(() => (out.size ? groups.filter(g => !out.has(`group:${g.id}`)) : groups), [groups, out]);
+}
+
 /** What a feed should do with this post: show it, hide it, show it behind a notice, or blur its media. */
 export function usePostFilter(post: FilterablePost & { handle?: string }): { verdict: Verdict; place: FilterPlace; product: string | null } {
   const env = useContext(EngineContext);

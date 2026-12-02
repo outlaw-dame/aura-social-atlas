@@ -126,3 +126,28 @@ describe('Mastodon import and export', () => {
 test('a two-character word in a script without spaces is not "very short"', () => {
   expect(lintFilters([f('政治')])).toEqual([]);
 });
+
+describe('a whole-word filter catches plurals and possessives', () => {
+  const hit = (k: string, t: string) => keywordPattern(k)!.test(fold(t));
+  test('plural and possessive forms', () => {
+    expect(hit('Cumslut', 'Cumsluts')).toBe(true);
+    expect(hit('spoiler', 'no spoilers here')).toBe(true);
+    expect(hit('box', 'boxes')).toBe(true);
+    expect(hit('spoiler', 'the spoiler’s end')).toBe(true);
+  });
+  test('still whole words: no other longer words', () => {
+    expect(hit('Cum', 'cucumber')).toBe(false);
+    expect(hit('Cum', 'cumulative')).toBe(false);
+    expect(hit('Sex', 'Sussex')).toBe(false);
+    expect(hit('Trans', 'transit')).toBe(false);
+  });
+});
+
+describe('groups are read like posts', () => {
+  test('the group hook reads the name and description and is used on every group list', () => {
+    const src = (f: string) => require('node:fs').readFileSync(f, 'utf8');
+    expect(src('src/components/social/useIntelligence.tsx')).toContain('paragraphs: [g.name, ...g.summary]');
+    for (const f of ['src/components/social/GroupsPage.tsx', 'src/components/f7/Groups.tsx', 'src/components/social/ProfilePage.tsx', 'src/components/f7/ProfileView.tsx'])
+      expect(src(f)).toContain('useVisibleGroups(');
+  });
+});

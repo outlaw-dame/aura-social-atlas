@@ -5,7 +5,7 @@ import { ArrowLeft, ArrowUpRight, Check, Copy, Hash, Lock, Megaphone, Search, Us
 import { Button } from '@/components/ui/button';
 import { useGroup, useGroupMembership, useGroupsDirectory, useLatestInGroups } from './useGroups';
 import { groupAccessLabel, groupHandle, groupMembersLine, matchesGroup, membershipLabel, type Group, type GroupPost } from '@/lib/groups';
-import { FilterPlaceProvider } from './useIntelligence';
+import { FilterPlaceProvider, useVisibleGroups } from './useIntelligence';
 import { FilterGate } from './FilterGate';
 import { SensitiveMedia } from '@/components/social/SensitiveMedia';
 import { PostBody as PostText } from './PostBody';
@@ -90,7 +90,9 @@ function Directory() {
   const [query, setQuery] = useState('');
   const dir = useGroupsDirectory();
   const latest = useLatestInGroups(view === 'latest');
-  const shown = dir.groups.filter(g => matchesGroup(g, query));
+  // Your keyword filters and blocked servers apply to groups as to posts: a group they catch isn't listed.
+  const visible = useVisibleGroups(dir.groups);
+  const shown = visible.filter(g => matchesGroup(g, query));
   const tab = (v: typeof view, label: string) => <button type="button" role="tab" aria-selected={view === v} onClick={() => setView(v)}
     className={`h-8 rounded-full px-4 text-sm transition-colors ${view === v ? 'social-selected font-medium text-foreground' : 'text-muted-foreground hover:text-foreground'}`}>{label}</button>;
   return <>
@@ -123,10 +125,19 @@ function Directory() {
 
 function Detail({ id }: { id: string }) {
   const q = useGroup(id);
+  const [showAnyway, setShowAnyway] = useState(false);
+  const loaded = q.data?.group ? [q.data.group] : NO_GROUPS;
+  const filteredOut = useVisibleGroups(loaded).length < loaded.length;
+  const visibleTopics = useVisibleGroups(q.data?.group ? q.data.topics : NO_GROUPS);
   const back = <Button asChild variant="ghost" size="sm" className="mb-4 -ml-2 text-muted-foreground"><Link to="/groups"><ArrowLeft />All groups</Link></Button>;
   if (q.isLoading) return <>{back}{note('Loading group…')}</>;
   if (!q.data || !q.data.group) return <>{back}{note(q.data?.error === 'not-found' ? 'This group can’t be opened. It may be private or archived.' : 'Fedizen couldn’t be reached right now.')}</>;
-  const { group: g, topics, posts } = q.data;
+  // Opened on purpose (a link): a group your filters catch says so first, as a filtered post does on a profile.
+  if (filteredOut && !showAnyway) return <>{back}<div className="py-16 text-center"><h2 className="font-serif text-2xl">Hidden by your filters</h2>
+    <p className="mx-auto mt-3 max-w-xs text-sm text-muted-foreground">This group’s name or description matches one of your keyword filters, or it is on a server you block.</p>
+    <Button variant="outline" className="mt-5 rounded-full" onClick={() => setShowAnyway(true)}>Show anyway</Button></div></>;
+  const { group: g, posts } = q.data;
+  const topics = visibleTopics;
   const handle = groupHandle(g);
   return <div className="animate-float-up">
     {back}
@@ -171,3 +182,4 @@ export function GroupCard({ g }: { g: Group }) {
       </Link>
   );
 }
+const NO_GROUPS: Group[] = [];
