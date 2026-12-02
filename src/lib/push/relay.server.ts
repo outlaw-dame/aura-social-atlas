@@ -115,12 +115,12 @@ function dispatchPermit(row: RelayRow, ownerPermit: OwnerWriteGuard): OwnerWrite
     catch { return false; }
   };
 }
-async function finishRelay(row: RelayRow, serverKey: string, alerts: PushAlerts, policy: PushPolicy, device: Json) {
+async function finishRelay(row: RelayRow, serverKey: string, alerts: PushAlerts, policy: PushPolicy, device: Json, enrollment: string | null) {
   const db = await admin();
   const { data, error } = await db.rpc('atlas_push_finish', {
     p_user_id: row.user_id, p_generation: row.grant_generation, p_hash: row.grant_sha256,
     p_relay_id: row.relay_id, p_server_key: serverKey, p_alerts: alerts as unknown as Json,
-    p_policy: policy, p_device: device,
+    p_policy: policy, p_device: device, p_enrollment: enrollment,
   }).abortSignal(bounded());
   return !error && data === true;
 }
@@ -142,8 +142,10 @@ export async function addDevice(userId: string, token: string, origin: string, d
     if (existing && existing.user_id !== userId) return { ok: false, error: 'bad-subscription' };
     const hash = await grantSha256(token);
     const candidate = await newRelay(userId, v);
+    const enrollment = crypto.randomUUID();
     const { data, error } = await db.rpc('atlas_push_reserve', {
       p_user_id: userId, p_generation: generation, p_hash: hash, p_candidate: candidate as unknown as Json,
+      p_device: device, p_enrollment: enrollment,
     }).abortSignal(bounded());
     const row = data as unknown as RelayRow | null;
     if (error || !row || row.user_id !== userId || row.grant_generation !== generation || row.grant_sha256 !== hash) return unavailable;
@@ -160,7 +162,7 @@ export async function addDevice(userId: string, token: string, origin: string, d
     if (r.status < 200 || r.status >= 300) return unavailable;
     const serverKey = typeof r.data?.server_key === 'string' ? r.data.server_key : row.server_key;
     if (!serverKey || unb64u(serverKey).length !== 65 || unb64u(serverKey)[0] !== 4) return unavailable;
-    return await finishRelay(row, serverKey, alerts, policy, device) && await mayWrite() ? { ok: true } : unavailable;
+    return await finishRelay(row, serverKey, alerts, policy, device, enrollment) && await mayWrite() ? { ok: true } : unavailable;
   } catch { return unavailable; }
 }
 
@@ -187,7 +189,7 @@ export async function setChoice(userId: string, token: string, alerts: PushAlert
     if (!(await mayWrite())) return false;
     const r = await relayDeps.send(token, 'PUT', '/api/v1/push/subscription', { data: { alerts, policy } }, mayWrite);
     if (r.status < 200 || r.status >= 300 || !(await mayWrite())) return false;
-    return await finishRelay(row, row.server_key, alerts, policy, null) && await mayWrite();
+    return await finishRelay(row, row.server_key, alerts, policy, null, null) && await mayWrite();
   } catch { return false; }
 }
 
@@ -195,7 +197,7 @@ export async function pushState(userId: string, endpoint: string | null) {
   const db = await admin();
   const [{ data: relay }, { data: dev }] = await Promise.all([
     db.from('atlas_push_relays').select('alerts, policy').eq('user_id', userId).maybeSingle(),
-    endpoint ? db.from('atlas_push_devices').select('id').eq('user_id', userId).eq('endpoint', endpoint).maybeSingle() : Promise.resolve({ data: null }),
+    endpoint ? db.from('atlas_push_devices').select('id').eq('user_id', userId).eq('endpoint', endpoint).eq('ready', true).maybeSingle() : Promise.resolve({ data: null }),
   ]);
   return { thisDevice: !!dev, alerts: { ...DEFAULT_ALERTS, ...((relay?.alerts as Partial<PushAlerts>) ?? {}) }, policy: ((relay?.policy as PushPolicy) ?? 'all') };
 }
@@ -290,7 +292,7 @@ export async function relay(relayId: string, request: Request): Promise<Response
     await Promise.all(prepared.map(async p => {
       if (!p) return;
       const d = p.d, now = eligible.get(d.id);
-      if (!now || now.endpoint !== d.endpoint || now.p256dh !== d.p256dh || now.auth !== d.auth) return;
+      if (!now || now.endpoint !== d.endpoint || now.p256dh !== d.p256dh || now.auth !== d.auth || now.enrollment_id !== d.enrollment_id) return;
       try {
         const res = await fetch(d.endpoint, { method: 'POST', redirect: 'manual',
           signal: AbortSignal.timeout(10_000), headers: p.headers, body: p.body });
@@ -299,7 +301,7 @@ export async function relay(relayId: string, request: Request): Promise<Response
           ? db.from('atlas_push_devices').delete()
           : res.ok ? db.from('atlas_push_devices').update({ last_ok_at: new Date().toISOString() }) : null;
         if (operation) await operation.eq('id', d.id).eq('user_id', row.user_id).eq('relay_id', row.relay_id)
-          .eq('endpoint', d.endpoint).eq('p256dh', d.p256dh).eq('auth', d.auth).abortSignal(bounded());
+          .eq('endpoint', d.endpoint).eq('p256dh', d.p256dh).eq('auth', d.auth).eq('enrollment_id', d.enrollment_id).abortSignal(bounded());
       } catch { /* bounded single attempt, no retry of ambiguous network writes */ }
     }));
   } catch { return new Response(null, { status: 503 }); }
