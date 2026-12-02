@@ -580,7 +580,7 @@ export const getFedizenAudiences = createServerFn({ method: 'GET' }).middleware(
     const c = await connection(context.userId);
     if ('error' in c) return { audiences: [], error: c.error };
     const { ownerPersonalRead } = await import('./owner-personal-read.server');
-    const authorized = await ownerPersonalRead(context.userId, c.grant, async () => {
+    const authorized = await ownerPersonalRead<{ audiences: import('./fedizen-circles').FedizenAudience[]; error?: Problem }>(context.userId, c.grant, async () => {
     try {
       const { readMyAudiences } = await import('./fedizen-circles.server');
       return { audiences: await readMyAudiences(c.token) };
@@ -721,7 +721,7 @@ export const getForYou = createServerFn({ method: 'GET' }).middleware([requireSu
     const c = await connection(context.userId);
     if ('error' in c) return { posts: [], tags: [], groups: [], missing: [], error: c.error };
     const { ownerPersonalRead } = await import('./owner-personal-read.server');
-    const authorized = await ownerPersonalRead(context.userId, c.grant, async () => {
+    const authorized = await ownerPersonalRead<{ posts: ForYouPost[]; tags: string[]; groups: string[]; missing: ('following' | 'tags' | 'groups')[]; next?: ForYouCursors; error?: Problem }>(context.userId, c.grant, async () => {
     if (data.older) return olderForYou(c.token, data.older);
     const [{ fedizenGet }, { joinedGroups, popularInGroups }, { rankForYou, fromGroupPost }] = await Promise.all([import('./fedizen.server'), import('./groups.server'), import('./feed-types')]);
     const missing: ('following' | 'tags' | 'groups')[] = [];
@@ -1009,7 +1009,7 @@ export const getCircleFeed = createServerFn({ method: 'GET' }).middleware([requi
     const c = await connection(context.userId);
     if ('error' in c) return { posts: [], error: c.error };
     const { ownerPersonalRead } = await import('./owner-personal-read.server');
-    const authorized = await ownerPersonalRead(context.userId, c.grant, async () => {
+    const authorized = await ownerPersonalRead<{ posts: FedizenPost[]; next?: string; error?: Problem | 'not-found' }>(context.userId, c.grant, async () => {
     const r = await timelinePage(c.token, `/api/v1/timelines/list/${data.id}?limit=20`, data.max);
     if (r.status === 404) return { posts: [], error: 'not-found' };
     if (r.status !== 200) return { posts: [], error: r.status ? problem(r.status) : 'unavailable' };
@@ -1290,7 +1290,7 @@ export const getFedizenPostSource = createServerFn({ method: 'GET' }).middleware
     const c = await connection(context.userId, true);
     if ('error' in c) return { ok: false, error: c.error };
     const { ownerPersonalRead } = await import('./owner-personal-read.server');
-    const authorized = await ownerPersonalRead(context.userId, c.grant, async () => {
+    const authorized = await ownerPersonalRead<{ ok: true; text: string; cw: string } | { ok: false; error: Problem | 'not-found' }>(context.userId, c.grant, async () => {
     const { fedizenGet } = await import('./fedizen.server');
     const { htmlToParagraphs } = await import('./spotlight');
     const r = await fedizenGet(c.token, `/api/v1/statuses/${data.statusId}/source`).catch(() => null);
@@ -1610,7 +1610,7 @@ export const getRecentHashtags = createServerFn({ method: 'GET' }).middleware([r
     if (!t?.account_handle) return { tags: [] };
     const { ownerPersonalRead } = await import('./owner-personal-read.server');
     const authorized = await ownerPersonalRead(context.userId, t, async () => {
-    const id = await accountIdFor(t.access_token, { acct: t.account_handle });
+    const id = await accountIdFor(t.access_token, { acct: t.account_handle ?? undefined });
     if (typeof id !== 'string') return { tags: [] };
     const r = await fedizenGet(t.access_token, `/api/v1/accounts/${id}/statuses?limit=40&exclude_reblogs=true`).catch(() => null);
     if (r?.status !== 200) return { tags: [] };
