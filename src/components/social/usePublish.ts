@@ -11,7 +11,7 @@ import { useAtlasAuth } from './AuthState';
 import { LIBRARY_PROBLEM } from './useFedizenLibrary';
 import { AI_PROBLEM, useAiRunner } from './useIntelligence';
 import { useFedizenAudiences, useFedizenCircles } from './useFedizenLibrary';
-import { AUDIENCE_REACH, replyMentions, replyVisibility } from '@/lib/post-actions';
+import { AUDIENCE_REACH, canReplyTo as canReplyToPost, replyMentions, replyVisibility } from '@/lib/post-actions';
 
 export type Audience = 'public' | 'unlisted' | 'local' | 'private' | 'circle' | 'saved' | 'direct';
 export const AUDIENCES: { id: Audience; label: string; note: string }[] = [
@@ -195,6 +195,7 @@ export function usePublish() {
   /** Start a reply to a post, as Mastodon's composer does: its author and the people it mentions first, its content
    *  warning carried over, and its audience. */
   const startReply = (p: FedizenPost) => {
+    if (!canReplyToPost(p)) { setNotice(REPLY_AUDIENCE_UNKNOWN); return; }
     reset();
     setReplyToRaw(p);
     setText(replyMentions(p, status.data?.handle));
@@ -206,7 +207,7 @@ export function usePublish() {
   const send = async (): Promise<{ url?: string; id?: string; note?: string } | null> => {
     if (!user || !ready) return null;
     // Never send a reply as a new post: a post Atlas can't answer on Fedizen has no id to answer.
-    if (replyTo && !replyTo.statusId) { setNotice('This post can’t be answered from Atlas.'); return null; }
+    if (replyTo && !canReplyToPost(replyTo)) { setNotice(REPLY_AUDIENCE_UNKNOWN); return null; }
     if (GRAPH_ONLY.has(audience) && sensitiveOnly) { setNotice(GRAPH_SENSITIVE); return null; }
     if (audience === 'circle' && !circleId) { setNotice('Make a circle first, in Profile → Circles.'); return null; }
     if (audience === 'saved' && !savedAudienceId) { setNotice(NO_AUDIENCE); return null; }
