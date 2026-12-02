@@ -1,10 +1,21 @@
 -- #325: generation-bound push relay, with local transactional enrollment/withdrawal.
--- Legacy subscriptions have no provable grant generation. Retire them rather
--- than silently binding them to whichever account happens to be connected now.
+-- Legacy subscriptions have no provable grant generation. Never silently
+-- bind or delete them. This migration requires empty push storage; if it is
+-- nonempty, stop and arrange a separately reviewed retirement/re-enrollment.
 -- Apply only after reviewed migration acceptance and coordinated web rollout.
 BEGIN;
-DELETE FROM public.atlas_push_devices;
-DELETE FROM public.atlas_push_relays;
+SET LOCAL lock_timeout = '5s';
+SET LOCAL statement_timeout = '30s';
+LOCK TABLE public.fedizen_connections IN SHARE ROW EXCLUSIVE MODE;
+LOCK TABLE public.atlas_push_relays, public.atlas_push_devices IN ACCESS EXCLUSIVE MODE;
+DO $guard$
+BEGIN
+  IF EXISTS (SELECT 1 FROM public.atlas_push_devices)
+    OR EXISTS (SELECT 1 FROM public.atlas_push_relays) THEN
+    RAISE EXCEPTION 'ATLAS_PUSH_LEGACY_STATE_REQUIRES_REVIEW';
+  END IF;
+END;
+$guard$;
 ALTER TABLE public.atlas_push_relays
   ADD COLUMN grant_generation uuid NOT NULL,
   ADD COLUMN grant_sha256 text NOT NULL CHECK (grant_sha256 ~ '^[0-9a-f]{64}$'),
