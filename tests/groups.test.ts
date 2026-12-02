@@ -273,7 +273,14 @@ describe("membership", () => {
       mayWrite: async () => true, mayPublish: async () => false,
     });
     expect(await memberships("u1", ["g1"])).toEqual({ ok: false, reason: "failed" });
-    expect(fetched).toBe(1);
+    expect(fetched).toBe(0); // denied before provider dispatch
+    let checks = 0;
+    membershipNet.begin = async () => ({
+      mayWrite: async () => true, mayPublish: async () => ++checks === 1,
+    });
+    expect(await memberships("u1", ["g1"])).toEqual({ ok: false, reason: "failed" });
+    expect(fetched).toBe(1); // admitted, then revoked before publishing
+    expect(checks).toBe(2);
   });
 
   test("reads memberships from relationships", async () => {
