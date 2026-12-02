@@ -99,19 +99,19 @@ export const pushEndpointAllowed = (u: string) => u.length <= 1024 && PUSH_HOSTS
 const unavailable = { ok: false, error: 'unavailable' } as const;
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 function bounded() { return AbortSignal.timeout(2_500); }
-async function currentRelay(row: RelayRow): Promise<boolean> {
+async function currentRelay(row: RelayRow, enrollment?: string): Promise<boolean> {
   try {
     const db = await admin();
     const { data, error } = await db.rpc('atlas_push_current_relay', {
       p_user_id: row.user_id, p_relay_id: row.relay_id,
-      p_generation: row.grant_generation, p_hash: row.grant_sha256,
+      p_generation: row.grant_generation, p_hash: row.grant_sha256, ...(enrollment ? { p_enrollment: enrollment } : {}),
     }).abortSignal(bounded());
     return !error && data === true;
   } catch { return false; }
 }
-function dispatchPermit(row: RelayRow, ownerPermit: OwnerWriteGuard): OwnerWriteGuard {
+function dispatchPermit(row: RelayRow, ownerPermit: OwnerWriteGuard, enrollment?: string): OwnerWriteGuard {
   return async () => {
-    try { return (await ownerPermit()) === true && await currentRelay(row); }
+    try { return (await ownerPermit()) === true && await currentRelay(row, enrollment); }
     catch { return false; }
   };
 }
@@ -149,7 +149,7 @@ export async function addDevice(userId: string, token: string, origin: string, d
     }).abortSignal(bounded());
     const row = data as unknown as RelayRow | null;
     if (error || !row || row.user_id !== userId || row.grant_generation !== generation || row.grant_sha256 !== hash) return unavailable;
-    const mayWrite = dispatchPermit(row, ownerPermit);
+    const mayWrite = dispatchPermit(row, ownerPermit, enrollment);
     const alerts = choice?.alerts ?? { ...DEFAULT_ALERTS, ...((row.alerts as Partial<PushAlerts>) ?? {}) };
     const policy = choice?.policy ?? (row.policy as PushPolicy) ?? 'all';
     if (!(await mayWrite())) return unavailable;
@@ -297,11 +297,14 @@ export async function relay(relayId: string, request: Request): Promise<Response
         const res = await fetch(d.endpoint, { method: 'POST', redirect: 'manual',
           signal: AbortSignal.timeout(10_000), headers: p.headers, body: p.body });
         // Never erase a refreshed or re-enrolled device because an old request returned Gone.
-        const operation = res.status === 404 || res.status === 410
-          ? db.from('atlas_push_devices').delete()
-          : res.ok ? db.from('atlas_push_devices').update({ last_ok_at: new Date().toISOString() }) : null;
-        if (operation) await operation.eq('id', d.id).eq('user_id', row.user_id).eq('relay_id', row.relay_id)
-          .eq('endpoint', d.endpoint).eq('p256dh', d.p256dh).eq('auth', d.auth).eq('enrollment_id', d.enrollment_id).abortSignal(bounded());
+        if (res.status === 404 || res.status === 410) {
+          await db.rpc('atlas_push_remove', { p_user_id: row.user_id, p_endpoint: d.endpoint,
+            p_expected_relay: row.relay_id, p_expected_enrollment: d.enrollment_id }).abortSignal(bounded());
+        } else if (res.ok) {
+          await db.from('atlas_push_devices').update({ last_ok_at: new Date().toISOString() })
+            .eq('id', d.id).eq('user_id', row.user_id).eq('relay_id', row.relay_id)
+            .eq('enrollment_id', d.enrollment_id).abortSignal(bounded());
+        }
       } catch { /* bounded single attempt, no retry of ambiguous network writes */ }
     }));
   } catch { return new Response(null, { status: 503 }); }
