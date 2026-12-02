@@ -124,10 +124,10 @@ $fn$;
 -- The caller must compare the snapshot's device keys as well (no stale refresh).
 CREATE FUNCTION public.atlas_push_current_devices(
   p_user_id uuid,p_relay_id text,p_generation uuid,p_hash text
-) RETURNS TABLE(id uuid,endpoint text,p256dh text,auth text)
+) RETURNS TABLE(id uuid,endpoint text,p256dh text,auth text,enrollment_id uuid)
 LANGUAGE sql STABLE SECURITY INVOKER SET search_path = ''
 AS $fn$
-  SELECT d.id,d.endpoint,d.p256dh,d.auth FROM public.atlas_push_devices d
+  SELECT d.id,d.endpoint,d.p256dh,d.auth,d.enrollment_id FROM public.atlas_push_devices d
   JOIN public.atlas_push_relays r ON r.user_id = d.user_id AND r.relay_id = d.relay_id
   WHERE r.user_id = p_user_id AND r.relay_id = p_relay_id AND r.grant_generation = p_generation
     AND r.grant_sha256 = p_hash AND r.server_key IS NOT NULL AND d.ready
