@@ -155,7 +155,12 @@ export async function requestBonfireGraphQL<T>(request: BonfireGraphQLRequest<T>
     throw new BonfireGraphQLError('invalid-response');
   }
   // Signed-out reads share one allowance; each account has its own (fedizen-rate-limit.ts).
+  const readScope = operation === 'query' && accessToken
+    ? (await import('./owner-read-dispatch.server')).currentOwnerReadDispatch()
+    : undefined;
   const account = accessToken ? await accountKey(accessToken) : 'signed-out';
+  if (readScope && (readScope.account !== account || !readScope.active()))
+    throw new BonfireGraphQLError('http', 401);
   if (accessToken && !isUsableAccountGrant(account)) throw new BonfireGraphQLError('http', 401);
   // A new OAuth consent might reissue the *same* bearer: the hash can be
   // usable again, but a query/mutation from its prior generation may not
@@ -186,8 +191,14 @@ export async function requestBonfireGraphQL<T>(request: BonfireGraphQLRequest<T>
         if (!room) throw new BonfireGraphQLError('http', 429);
         // The wait for room can outlast a disconnect, a new consent, a cancellation or a 429 someone else met:
         // then nothing is sent, and the place in the minute is given back, since no request used it.
+        // Revalidate on EVERY query attempt, after admission and any backoff.
+        // A revoked private grant returns its unused local reservation.
+        if (readScope && !(await readScope.mayDispatch())) {
+          room.cancel();
+          throw new BonfireGraphQLError('http', 401);
+        }
         const stop = signal?.aborted ? new BonfireGraphQLError('cancelled')
-          : !grantCurrent() ? new BonfireGraphQLError('http', 401)
+          : !grantCurrent() || (readScope && !readScope.active()) ? new BonfireGraphQLError('http', 401)
           : waitLeft(account) > 0 || fedizenGraphqlBudget.isCoolingDown() ? new BonfireGraphQLError('http', 429)
           : null;
         if (stop) { room.cancel(); throw stop; }
@@ -292,7 +303,7 @@ export async function requestBonfireGraphQL<T>(request: BonfireGraphQLRequest<T>
         const result = validate(obj.data);
         // An old grant can be retired while a query's response streams in.
         // Never hand that owner-bound payload to its awaiting caller.
-        if (!grantCurrent()) throw new BonfireGraphQLError('http', 401);
+        if (!grantCurrent() || (readScope && !readScope.active())) throw new BonfireGraphQLError('http', 401);
         return result;
       } catch (e) {
         if (e instanceof BonfireGraphQLError && e.kind === 'http') throw e;

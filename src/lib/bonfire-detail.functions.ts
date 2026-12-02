@@ -56,17 +56,17 @@ export const getNativeBonfireDetail = createServerFn({ method: 'GET' })
       }
 
       if (data.kind === 'profile') {
-        const profile = await detailReads.readNativeBonfireProfile(
+        const profile = await connection.read(() => detailReads.readNativeBonfireProfile(
           connection.accessToken, data.selector,
-        );
+        ));
         if (!(await connection.ownerBatch.mayPublish()))
           return { ...base, status: 'authorization-required' };
         return { ...base, status: 'available', profile };
       }
 
-      const post = await detailReads.readNativeBonfirePost(
+      const post = await connection.read(() => detailReads.readNativeBonfirePost(
         connection.accessToken, data.id,
-      );
+      ));
       if (!(await connection.ownerBatch.mayPublish()))
         return { ...base, status: 'authorization-required' };
       return { ...base, status: 'available', post };

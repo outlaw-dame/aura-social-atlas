@@ -28,13 +28,29 @@ async function hydratedHome(
   native: typeof import('./bonfire-private.server'),
   page: Parameters<typeof import('./bonfire-private.server').hydrateNativeBonfireHome>[0],
   accessToken: string,
+  accountHandle: string | null | undefined,
 ): Promise<FedizenPost[]> {
-  const [{ fedizenGet }, { fromStatuses }, { withArticleAuthors }] = await Promise.all([
-    import('./fedizen.server'), import('./fedizen-feed'), import('./feed-enrich.server'),
+  const [{ fedizenGet }, { fromStatuses }, { withArticleAuthors }, { readStatusBatch, STATUS_BATCH_MAX }] = await Promise.all([
+    import('./fedizen.server'), import('./fedizen-feed'), import('./feed-enrich.server'), import('./bonfire-status-batch.server'),
   ]);
   const posts = await native.hydrateNativeBonfireHome(page, async statusId => {
-    const r = await fedizenGet(accessToken, `/api/v1/statuses/${statusId}`).catch(() => null);
+    const r = await fedizenGet(accessToken, `/api/v1/statuses/${statusId}`, { freshProvider: true }).catch(() => null);
+    if (r && (r.status === 401 || r.status === 403 || r.status === 404)) return native.NATIVE_STATUS_DENIED;
     return r?.status === 200 ? fromStatuses(r.data as never)[0] : undefined;
+  }, undefined, undefined, async missing => {
+    const out = new Map<string, FedizenPost | null>();
+    for (let i = 0; i < missing.length && i < 3 * STATUS_BATCH_MAX; i += STATUS_BATCH_MAX) {
+      const ids = missing.slice(i, i + STATUS_BATCH_MAX);
+      const got = await readStatusBatch(accessToken, accountHandle ?? null, ids);
+      if (!got) break; // transient or inconclusive whole-batch failure
+      for (const id of ids) {
+        // Successful batch: missing alias is a conclusive absence.
+        // A present null is an unsupported card shape, not a denial.
+        if (!got.has(id)) out.set(id, null);
+        else { const post = got.get(id); if (post) out.set(id, post); }
+      }
+    }
+    return out;
   });
   return withArticleAuthors(posts, 2000, accessToken);
 }
@@ -76,15 +92,15 @@ export const getNativeBonfireSnapshot = createServerFn({ method: 'GET' })
       const connection = await verifiedNativeBonfireConnection(data.expectedAtlasUserId, context.userId);
       if (connection.status !== 'available') return { ...base, status: connection.status };
       const [home, notifications] = await Promise.all([
-        native.readNativeBonfirePage(connection.accessToken, 'myFeed', data.homeAfter ?? null),
-        native.readNativeBonfirePage(connection.accessToken, 'notifications', data.notificationsAfter ?? null),
+        connection.read(() => native.readNativeBonfirePage(connection.accessToken, 'myFeed', data.homeAfter ?? null)),
+        connection.read(() => native.readNativeBonfirePage(connection.accessToken, 'notifications', data.notificationsAfter ?? null)),
       ]);
       if (!home || !notifications) return { ...base, status: 'authorization-required' };
       if (home.viewerAccountId !== connection.identity?.accountId) {
         return { ...base, status: 'identity-unverified' };
       }
       const normalizedNotifications = native.normalizeNativeBonfireNotifications(notifications);
-      const posts = await hydratedHome(native, home, connection.accessToken);
+      const posts = await connection.read(() => hydratedHome(native, home, connection.accessToken, connection.accountHandle));
       if (!(await connection.ownerBatch.mayPublish()))
         return { ...base, status: 'authorization-required' };
       return {
@@ -138,7 +154,7 @@ export const getNativeBonfireHomeContinuation = createServerFn({ method: 'GET' }
       const connection = await verifiedNativeBonfireConnection(data.expectedAtlasUserId, context.userId);
       if (connection.status !== 'available') return { ...base, status: connection.status };
 
-      const home = await native.readNativeBonfirePage(connection.accessToken, 'myFeed', data.after);
+      const home = await connection.read(() => native.readNativeBonfirePage(connection.accessToken, 'myFeed', data.after));
       if (!home) return { ...base, status: 'authorization-required' };
       if (home.viewerAccountId !== connection.identity?.accountId) {
         return { ...base, status: 'identity-unverified' };
@@ -149,7 +165,7 @@ export const getNativeBonfireHomeContinuation = createServerFn({ method: 'GET' }
         (!home.pageInfo.endCursor || home.pageInfo.endCursor === data.after)) {
         return { ...base, status: 'unavailable' };
       }
-      const posts = await hydratedHome(native, home, connection.accessToken);
+      const posts = await connection.read(() => hydratedHome(native, home, connection.accessToken, connection.accountHandle));
       if (!(await connection.ownerBatch.mayPublish()))
         return { ...base, status: 'authorization-required' };
       return {
@@ -176,7 +192,7 @@ const STATUS_IDS = z.array(z.string().regex(/^[A-Za-z0-9_-]{1,64}$/)).min(1).max
 export const getNativeHomeDetails = createServerFn({ method: 'POST' })
   .middleware([requireSupabaseAuth])
   .inputValidator(input => z.object({ expectedAtlasUserId: z.string().uuid(), statusIds: STATUS_IDS }).strict().parse(input))
-  .handler(async ({ data, context }): Promise<{ status: NativeBonfireSnapshot['status']; posts: Record<string, FedizenPost> }> => {
+  .handler(async ({ data, context }): Promise<{ status: NativeBonfireSnapshot['status']; posts: Record<string, FedizenPost>; deniedStatusIds?: string[] }> => {
     assertFedizenSessionIntent(data.expectedAtlasUserId, context.userId);
     if (!nativeBonfireReadEnabled(process.env['ATLAS_BONFIRE_NATIVE_GRAPHQL_READS'])) return { status: 'disabled', posts: {} };
     try {
@@ -186,15 +202,17 @@ export const getNativeHomeDetails = createServerFn({ method: 'POST' })
       ]);
       const connection = await verifiedNativeBonfireConnection(data.expectedAtlasUserId, context.userId);
       if (connection.status !== 'available') return { status: connection.status, posts: {} };
-      const found = await native.readStatuses(data.statusIds, async id => {
-        const r = await fedizenGet(connection.accessToken, `/api/v1/statuses/${id}`).catch(() => null);
+      const denied = new Set<string>();
+      const found = await connection.read(() => native.readStatuses(data.statusIds, async id => {
+        const r = await fedizenGet(connection.accessToken, `/api/v1/statuses/${id}`, { freshProvider: true }).catch(() => null);
+        if (r && (r.status === 401 || r.status === 403 || r.status === 404)) denied.add(id);
         return r?.status === 200 ? fromStatuses(r.data as never)[0] : undefined;
-      }, 8000);
+      }, 8000));
       const ids = [...found.keys()];
-      const enriched = await withArticleAuthors(ids.map(id => found.get(id)!), 2000, connection.accessToken);
+      const enriched = await connection.read(() => withArticleAuthors(ids.map(id => found.get(id)!), 2000, connection.accessToken));
       if (!(await connection.ownerBatch.mayPublish()))
         return { status: 'authorization-required', posts: {} };
-      return { status: 'available', posts: Object.fromEntries(ids.map((id, i) => [id, enriched[i]])) };
+      return { status: 'available', posts: Object.fromEntries(ids.map((id, i) => [id, enriched[i]])), deniedStatusIds: [...denied] };
     } catch {
       return { status: 'unavailable', posts: {} };
     }
@@ -216,7 +234,7 @@ export const getNativeBonfireHomeLatest = createServerFn({ method: 'GET' })
       ]);
       const connection = await verifiedNativeBonfireConnection(data.expectedAtlasUserId, context.userId);
       if (connection.status !== 'available') return { status: connection.status, posts: [] };
-      const home = await native.readNativeBonfirePage(connection.accessToken, 'myFeed', null);
+      const home = await connection.read(() => native.readNativeBonfirePage(connection.accessToken, 'myFeed', null));
       if (!home) return { status: 'authorization-required', posts: [] };
       if (home.viewerAccountId !== connection.identity?.accountId) {
         return { status: 'identity-unverified', posts: [] };

@@ -105,7 +105,10 @@ export function useFedizen() {
     queryFn: async () => {
       if (!id) throw new Error('Atlas user is not signed in.');
       const r = await nativeDetails({ data: { expectedAtlasUserId: id, statusIds: toRead } });
-      return r.status === 'available' ? r.posts : {};
+      if (r.status !== 'available' && r.status !== 'unavailable') {
+        qc.setQueryData<FedizenHome | undefined>(key, previous => reconcileNativeContinuationStatus(previous, r.status));
+      }
+      return r;
     },
     enabled: !!id && toRead.length > 0 && !!safeHome,
     // A prior enrichment from GraphQL/REST may have become invisible after
@@ -126,7 +129,8 @@ export function useFedizen() {
     data: safeHome,
     /** When the first page was fetched (or saved on this device, when Home opened on that). */
     updatedAt: q.dataUpdatedAt,
-    native: withNativeDetails(merged, verifiedDetails),
+    native: verifiedDetails && verifiedDetails.status !== 'available' && verifiedDetails.status !== 'unavailable'
+      ? undefined : withNativeDetails(merged, verifiedDetails?.posts, verifiedDetails?.deniedStatusIds),
     /** Reads native Home again from its first page (after new posts were found). */
     refreshNative: () => (shouldRequestNativeBonfireHome(!!id, safeHome) ? nativeQuery.refetch().then(() => undefined) : Promise.resolve()),
     loadingMoreNative: nativeQuery.isFetchingNextPage,

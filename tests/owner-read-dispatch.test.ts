@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
+import { requestBonfireGraphQL } from '../src/lib/bonfire-graphql.server';
 import { fedizenGet } from '../src/lib/fedizen.server';
 import { ownerPersonalRead } from '../src/lib/owner-personal-read.server';
 import { withOwnerReadDispatch } from '../src/lib/owner-read-dispatch.server';
@@ -72,4 +73,28 @@ describe('original grant at actual private REST dispatch',()=>{
     expect((await detached).status).toBe(401);
     expect(calls).toBe(0);
   });
+  test('native GraphQL query denied at dispatch after grant withdrawal',async()=>{
+    let live=true,calls=0;
+    const authority=await beginOwnerReadBatch(A,grant(),async()=>live,true);
+    live=false;
+    await expect(withOwnerReadDispatch(A,grant(),authority!,()=>requestBonfireGraphQL({
+      document:'query { me { id } }',operation:'query',accessToken:token,
+      validate:v=>v,fetchImpl:(async()=>{calls++;return new Response('{"data":{}}');}) as typeof fetch,
+    }))).rejects.toMatchObject({kind:'http',status:401});
+    expect(calls).toBe(0);
+  });
+
+  test('native GraphQL retry after canonical withdrawal never dispatches a second attempt',async()=>{
+    let live=true,calls=0,waits=0;
+    const authority=await beginOwnerReadBatch(A,grant(),async()=>live,true);
+    await expect(withOwnerReadDispatch(A,grant(),authority!,()=>requestBonfireGraphQL({
+      document:'query { me { id } }',operation:'query',accessToken:token,
+      validate:v=>v,
+      fetchImpl:(async()=>{calls++;return new Response(null,{status:503});}) as typeof fetch,
+      waitImpl:async()=>{waits++;live=false;},
+    }))).rejects.toMatchObject({kind:'http',status:401});
+    expect(calls).toBe(1);
+    expect(waits).toBe(1);
+  });
+
 });

@@ -286,22 +286,53 @@ export function withRestDetails(native: Pick<FedizenPost, 'id' | 'boostedBy' | '
  * Native Home with the same cards as the REST feed. GraphQL decides which posts are on the page, their order and the
  * next cursor; each post's details come from its REST status (the GraphQL post id is the status id), because
  * Bonfire rc.1's GraphQL doesn't carry visibility, language, mentions, polls, link cards, video or quotes. A boost
- * keeps the booster GraphQL names. A post not read within the budget stays the GraphQL-only card (Share only) with
- * its statusRef, so the browser can ask for its details right after (getNativeHomeDetails) without holding up the
- * page.
+ * keeps the booster GraphQL names. A post not read within the budget (Fedizen's minute is shared by every reader:
+ * fedizen-instance-budget.ts refuses single-post reads past its share) comes from `fill` instead: the posts read
+ * together in one GraphQL request (bonfire-status-batch.server.ts), which carry the post's id, the reader's like,
+ * boost and bookmark and the counts, so its actions work, but no link card or audience. Such a card keeps its
+ * statusRef, so the browser still asks for its full details right after (getNativeHomeDetails). Only a post neither
+ * could read stays the GraphQL-only card (Share only).
  */
+/** A conclusive REST denial is not a transient read failure. */
+export const NATIVE_STATUS_DENIED = 'denied' as const;
+export type NativeHydrationRead = (id: string) => Promise<FedizenPost | undefined | typeof NATIVE_STATUS_DENIED>;
+
 export async function hydrateNativeBonfireHome(
   page: NativeBonfirePage,
-  read: NativeStatusRead,
+  read: NativeHydrationRead,
   budgetMs = 2500,
   concurrency = PER_ACCOUNT_READS,
+  fill?: (missing: string[]) => Promise<Map<string, FedizenPost | null>>,
 ): Promise<FedizenPost[]> {
   const nodes = distinctNodes(page.nodes);
-  const found = await readStatuses(nodes.flatMap(n => (n.object?.id ? [n.object.id] : [])), read, budgetMs, concurrency);
+  const ids = nodes.flatMap(n => (n.object?.id ? [n.object.id] : []));
+  const pending = new Set<string>(), denied = new Set<string>();
+  const found = await readStatuses(ids, async id => {
+    pending.add(id);
+    try {
+      const result = await read(id);
+      if (result === NATIVE_STATUS_DENIED) { denied.add(id); return undefined; }
+      return result;
+    } finally { pending.delete(id); }
+  }, budgetMs, concurrency);
+  // Never race a still-running REST decision with a fallback request.
+  // Snapshot unresolved IDs at the budget boundary: a late success must not
+  // change the output of this page, and a late denial must not leak a card.
+  const unresolved = new Set(pending);
+  const missing = [...new Set(ids)].filter(id =>
+    STATUS_ID.test(id) && !found.has(id) && !denied.has(id) && !unresolved.has(id));
+  const batched = fill && missing.length ? await fill(missing).catch(() => new Map<string, FedizenPost | null>()) : new Map<string, FedizenPost | null>();
   return nodes.flatMap((node): FedizenPost[] => {
-    const rest = node.object?.id ? found.get(node.object.id) : undefined;
+    const id = node.object?.id;
+    if (id && (denied.has(id) || unresolved.has(id))) return [];
+    const rest = id ? found.get(id) : undefined;
     const booster = isBoost(node) ? boosterOf(node) : undefined;
-    return rest ? [withRestDetails({ id: node.id, ...boostFields(booster) }, rest)] : nativeOnlyCard(node);
+    if (rest) return [withRestDetails({ id: node.id, ...boostFields(booster) }, rest)];
+    const partial = id ? batched.get(id) : undefined;
+    // A successful batch explicitly marked this alias not visible/gone.
+    if (id && batched.has(id) && partial === null) return [];
+    if (id && partial?.statusId === id) return [{ ...withRestDetails({ id: node.id, ...boostFields(booster) }, partial), statusRef: id }];
+    return nativeOnlyCard(node);
   });
 }
 

@@ -262,7 +262,7 @@ async function walkMemberships(userId: string, state: JoinedState, connection: O
     // Every batch uses the ORIGINAL captured bearer and its publication
     // witness, not a new tokenFor lookup that could bind to new consent.
     const results = await Promise.all(batches.slice(i, i + 4).map(b =>
-      readMemberships(connection, b.map(g => g.id), { background: true }, mayPublish).catch(() => null)));
+      readMemberships(userId, connection, b.map(g => g.id), { background: true }, mayPublish).catch(() => null)));
     if (joinedStates.get(userId) !== state) return null;
     results.forEach((m, k) => {
       if (!m?.ok) { failed++; return; }
@@ -314,15 +314,18 @@ export async function memberships(userId: string, ids: string[], opts: { backgro
   // bounded relationship batch, and one postflight before releasing the body.
   const authority = await ownerBatch(userId, t).catch(() => null);
   if (!authority) return { ok: false, reason: 'failed' };
-  return readMemberships(t, ids, opts, () => authority.mayPublish().catch(() => false));
+  return readMemberships(userId, t, ids, opts, () => authority.mayPublish().catch(() => false));
 }
 
-async function readMemberships(t: OwnerConnection, ids: string[], opts: { background?: boolean },
+async function readMemberships(userId: string, t: OwnerConnection, ids: string[], opts: { background?: boolean },
   mayPublish: () => Promise<boolean>,
 ): Promise<{ ok: true; memberships: Record<string, Membership> } | { ok: false; reason: MembershipProblem }> {
   if (!(await mayPublish())) return { ok: false, reason: 'failed' };
   const q = ids.map(id => `id%5B%5D=${encodeURIComponent(id)}`).join('&');
-  const r = await (membershipNet.get ?? (await fz()).fedizenGet)(t.access_token, `/api/v1/accounts/relationships?${q}`, opts.background ? { background: true } : {});
+  const { withOwnerReadDispatch } = await import('./owner-read-dispatch.server');
+  const get = membershipNet.get ?? (await fz()).fedizenGet;
+  const r = await withOwnerReadDispatch(userId, t, { mayPublish, mayWrite: async () => false },
+    () => get(t.access_token, `/api/v1/accounts/relationships?${q}`, opts.background ? { background: true } : {}));
   if (r.status !== 200) return { ok: false, reason: problemFromStatus(r.status) };
   if (!Array.isArray(r.data)) return { ok: false, reason: 'failed' };
   const out: Record<string, Membership> = {};

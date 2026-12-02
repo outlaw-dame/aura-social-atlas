@@ -90,8 +90,8 @@ export function MobileFedizenFeed() {
   const tl = useHomeTimeline(f.data, live, list, f.updatedAt);
   // Opens where the reader left Home, on this device or another (Fedizen's marker); keeps where they are.
   useReadingPosition(f.userId, 'home', tl.posts, list, live, { has: tl.hasOlder, loading: tl.loadingOlder, load: tl.loadOlder });
+  // No heading: the Following tab already names this feed.
   return <>
-    <BlockTitle>Your Fedizen feed</BlockTitle>
     {actions.error && <Block strong inset><p role="alert" style={{ margin: 0 }}>{actions.error}</p></Block>}
     {!f.signedIn ? <Block strong inset>Sign in to Atlas to see your Fedizen feed. <Link href="/auth" external>Sign in</Link></Block>
       : f.loading ? <Block strong inset>Loading your Fedizen feed…</Block>

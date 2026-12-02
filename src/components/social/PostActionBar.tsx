@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import { Bookmark, Heart, MessageCircle, Quote, RefreshCw } from 'lucide-react';
 import { requestQuote } from '@/lib/compose-intent';
 import type { FedizenPost } from '@/lib/fedizen-feed';
+import { canReplyTo } from '@/lib/post-actions';
 import type { useSaveToggle } from './useFedizenLibrary';
 import { compactCount, type useReactions } from './usePostActions';
 
@@ -23,18 +24,22 @@ export function PostActionBar({ post: p, save, reactions, onReply, more }: { pos
   const acts = !!p.statusId && reactions.canAct;
   const like = reactions.state(p, 'like'), boost = reactions.state(p, 'boost');
   const saved = save.isSaved(p);
-  const boostable = p.visibility !== 'private' && p.visibility !== 'direct';
+  // Who may see it must be known before answering or boosting it (canReplyTo).
+  const replyable = canReplyTo(p);
+  const boostable = replyable && p.visibility !== 'private' && p.visibility !== 'direct';
   // Which action was just turned on, so only that one animates.
   const [pop, setPop] = useState<'like' | 'boost' | 'save' | null>(null);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const celebrate = (k: 'like' | 'boost' | 'save') => { setPop(k); if (timer.current) clearTimeout(timer.current); timer.current = setTimeout(() => setPop(null), 1200); };
   return <div className="atlas-actbar" role="group" aria-label="Post actions">
     {acts ? <>
-      <button type="button" className="atlas-act" data-kind="reply" onClick={() => onReply(p)} aria-label={`Reply${p.counts?.replies ? `, ${p.counts.replies} replies` : ''}`}>
+      <button type="button" className="atlas-act" data-kind="reply" onClick={() => onReply(p)} disabled={!replyable}
+        title={replyable ? undefined : 'Checking who can see this post…'}
+        aria-label={`Reply${p.counts?.replies ? `, ${p.counts.replies} replies` : ''}${replyable ? '' : ' (checking who can see this post)'}`}>
         <MessageCircle aria-hidden="true" /><span>{p.counts?.replies ? compactCount(p.counts.replies) : ''}</span>
       </button>
       <BoostMenu on={boost.on} disabled={boost.pending || !boostable} count={boost.count} pop={pop === 'boost'}
-        title={boostable ? undefined : 'Only public posts can be boosted or quoted'}
+        title={boostable ? undefined : replyable ? 'Only public posts can be boosted or quoted' : 'Checking who can see this post…'}
         onBoost={() => { if (!boost.on) celebrate('boost'); void reactions.toggle(p, 'boost'); }}
         onQuote={() => requestQuote(p)} />
       <button type="button" className={`atlas-act${pop === 'like' ? ' pop' : ''}`} data-kind="like" aria-pressed={like.on} disabled={like.pending}

@@ -217,19 +217,25 @@ export function nativeDetailsQueryKey(
 export function withNativeDetails(
   native: NativeBonfireSnapshot | undefined,
   details: Readonly<Record<string, FedizenPost>> | undefined,
+  deniedStatusIds: readonly string[] = [],
 ): NativeBonfireSnapshot | undefined {
-  if (!native || !details || native.status !== 'available') return native;
+  if (!native || native.status !== 'available' || (!details && !deniedStatusIds.length)) return native;
+  const denied = new Set(deniedStatusIds);
   let changed = false;
-  const posts = native.posts.map(p => {
-    const rest = p.statusRef ? details[p.statusRef] : undefined;
-    if (!rest) return p;
+  const posts = native.posts.flatMap(p => {
+    if ((p.statusRef && denied.has(p.statusRef)) || (p.statusId && denied.has(p.statusId))) {
+      changed = true;
+      return [];
+    }
+    const rest = p.statusRef ? details?.[p.statusRef] : undefined;
+    if (!rest) return [p];
     changed = true;
     const { statusRef: _drop, ...card } = rest;
-    return {
+    return [{
       ...card,
       id: p.id,
       ...(p.relayed ? { relayed: p.relayed } : boostFields(p.booster, p.boostedBy)),
-    };
+    }];
   });
   return changed ? { ...native, posts } : native;
 }
@@ -237,7 +243,10 @@ export function withNativeDetails(
 /** Status ids of native Home cards still waiting for their details, at most 20, in feed order. */
 export function nativeCardsToRead(native: NativeBonfireSnapshot | undefined): string[] {
   if (!native || native.status !== 'available') return [];
-  return [...new Set(native.posts.flatMap(p => (p.statusRef && !p.statusId ? [p.statusRef] : [])))].slice(0, 20);
+  // GraphQL-only cards, and cards read together in one GraphQL request (they have a statusId already, so their actions
+  // work, but no link card or audience): both still want their full REST details. Unread ones first.
+  const refs = native.posts.flatMap(p => (p.statusRef ? [{ ref: p.statusRef, partial: !!p.statusId }] : []));
+  return [...new Set([...refs.filter(r => !r.partial), ...refs.filter(r => r.partial)].map(r => r.ref))].slice(0, 20);
 }
 
 /**
