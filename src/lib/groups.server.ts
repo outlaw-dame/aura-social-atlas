@@ -187,104 +187,103 @@ async function allGroups(): Promise<{ groups: Group[]; complete: boolean } | nul
 /* A person's memberships, kept so each For You load doesn't re-check the whole directory. A partial answer is kept
    too, for less time: not keeping it meant every load walked the directory again, and on a busy minute each walk was
    cut short again (fedizen-instance-budget.ts), so it never finished and took the posts' share of the minute. */
-const joinedCache = new Map<string, { at: number; ttl: number; value: { groups: Group[]; complete: boolean } }>();
-// Opaque consent identity only, never a token or positive authorization result.
-// A reconsent / new Fedizen account must not reuse older joined-group cache.
-const joinedGrantIdentity = new Map<string, string>();
+type JoinedValue = { groups: Group[]; complete: boolean };
+type JoinedState = {
+  grantId: string;
+  cached?: { at: number; ttl: number; value: JoinedValue };
+  walking?: Promise<JoinedValue | null>;
+  known: Map<string, { member: boolean; at: number }>;
+};
+// One bounded owner state, with object identity as the in-process flight fence.
+// An old promise may finish after invalidation but cannot alter a new state.
+const joinedStates = new Map<string, JoinedState>();
 const JOINED_TTL = 5 * 60_000, PARTIAL_TTL = 2 * 60_000, JOINED_MAX = 500;
-/** Walks under way, so two loads at once share one. */
-const walking = new Map<string, Promise<{ groups: Group[]; complete: boolean } | null>>();
-/**
- * What each group's last check said, per person, and when. A walk checks the groups checked longest ago first (never
- * checked first of all), so walks cut short by the budget carry on where the last one stopped instead of re-checking
- * the start of the directory every time: with 10 background requests a minute and 40 groups each, a directory of
- * more than 400 groups is still covered within a few walks.
- */
-const known = new Map<string, Map<string, { member: boolean; at: number }>>();
 const BATCH = 40;
 
-/**
- * The groups this person has joined. Bonfire's groups index has no member filter, so this walks the whole directory
- * and asks relationships about 40 groups at a time (four requests at once). `complete` is false when part of the
- * directory or of the membership checks couldn't be read; null when none of it could.
- */
-export async function joinedGroups(userId: string): Promise<{ groups: Group[]; complete: boolean } | null> {
-  // Do NOT serve a previously cached joined list before an owner/grant check.
-  // Fast tab/navigation paths must be fenced just like uncached reads.
+/** The groups this person has joined, with bounded background relationship batches. */
+export async function joinedGroups(userId: string): Promise<JoinedValue | null> {
+  const observed = joinedStates.get(userId);
+  const forgetObserved = () => {
+    if (joinedStates.get(userId) === observed) joinedStates.delete(userId);
+  };
   const connection = await (membershipNet.token ?? (await fz()).tokenFor)(userId).catch(() => null);
-  if (!connection) { forgetJoinedGroups(userId); return null; }
+  if (!connection) { forgetObserved(); return null; }
   const authority = await ownerBatch(userId, connection).catch(() => null);
-  if (!authority) { forgetJoinedGroups(userId); return null; }
-  const grantId = connection.cache_generation ?? await accountKey(connection.access_token).catch(() => '');
-  if (!grantId) { forgetJoinedGroups(userId); return null; }
-  const prior = joinedGrantIdentity.get(userId);
-  if (prior && prior !== grantId) forgetJoinedGroups(userId);
-  if (!joinedGrantIdentity.has(userId) && joinedGrantIdentity.size >= JOINED_MAX)
-    forgetJoinedGroups(joinedGrantIdentity.keys().next().value as string);
-  joinedGrantIdentity.set(userId, grantId);
+  if (!authority) { forgetObserved(); return null; }
+  const key = await accountKey(connection.access_token).catch(() => '');
+  if (!key) { forgetObserved(); return null; }
+  const grantId = `${connection.cache_generation ?? 'legacy'}:${key}`;
+  // This await may race with a reconnect. Recheck the observed state rather
+  // than letting an older lookup overwrite the state installed meanwhile.
+  if (!(await authority.mayPublish().catch(() => false))) { forgetObserved(); return null; }
+  let state = joinedStates.get(userId);
+  if (state?.grantId !== grantId) {
+    if (state !== observed) return null;
+    if (!state && joinedStates.size >= JOINED_MAX)
+      joinedStates.delete(joinedStates.keys().next().value as string);
+    state = { grantId, known: new Map() };
+    joinedStates.set(userId, state);
+  }
+  const captured = state;
   const mayPublish = async () => {
-    const valid = joinedGrantIdentity.get(userId) === grantId &&
-      (await authority.mayPublish().catch(() => false));
-    if (!valid) forgetJoinedGroups(userId);
+    if (joinedStates.get(userId) !== captured) return false;
+    const valid = await authority.mayPublish().catch(() => false);
+    if (joinedStates.get(userId) !== captured) return false;
+    if (!valid) joinedStates.delete(userId);
     return valid;
   };
-
-  const hit = joinedCache.get(userId);
+  const hit = captured.cached;
   if (hit && Date.now() - hit.at < hit.ttl) return (await mayPublish()) ? hit.value : null;
-  const running = walking.get(userId);
-  if (running) {
-    const result = await running.catch(() => null);
-    return (await mayPublish()) ? result : null;
+  if (!captured.walking) {
+    const walk = walkMemberships(userId, captured, connection, mayPublish)
+      .finally(() => { if (captured.walking === walk) captured.walking = undefined; });
+    captured.walking = walk;
   }
-  const walk = walkMemberships(userId, grantId).finally(() => walking.delete(userId));
-  walking.set(userId, walk);
-  const result = await walk.catch(() => null);
+  const result = await captured.walking.catch(() => null);
   return (await mayPublish()) ? result : null;
 }
 
-async function walkMemberships(userId: string, grantId: string): Promise<{ groups: Group[]; complete: boolean } | null> {
+async function walkMemberships(userId: string, state: JoinedState, connection: OwnerConnection,
+  mayPublish: () => Promise<boolean>,
+): Promise<JoinedValue | null> {
   const dir = await allGroups();
-  if (!dir || joinedGrantIdentity.get(userId) !== grantId) return null;
-  let mine = known.get(userId);
-  if (!mine) {
-    if (known.size >= JOINED_MAX) known.delete(known.keys().next().value as string);
-    mine = new Map();
-    known.set(userId, mine);
-  }
+  if (!dir || !(await mayPublish())) return null;
+  // Stage changes privately. Never let an invalidated walk mutate the shared
+  // previous result or publish partial work before its original grant check.
+  const mine = new Map(state.known);
   const started = Date.now();
-  // Oldest check first (never checked: 0), directory order otherwise.
-  const order = dir.groups.map((g, i) => ({ g, i, at: mine!.get(g.id)?.at ?? 0 })).sort((a, b) => a.at - b.at || a.i - b.i).map(x => x.g);
+  const order = dir.groups.map((g, i) => ({ g, i, at: mine.get(g.id)?.at ?? 0 }))
+    .sort((a, b) => a.at - b.at || a.i - b.i).map(x => x.g);
   const batches: Group[][] = [];
   for (let i = 0; i < order.length; i += BATCH) batches.push(order.slice(i, i + BATCH));
   let failed = 0;
   for (let i = 0; i < batches.length; i += 4) {
-    // Background work: the checks wait their turn behind the posts on screen (fedizen-instance-budget.ts).
-    const results = await Promise.all(batches.slice(i, i + 4).map(b => memberships(userId, b.map(g => g.id), { background: true }).catch(() => null)));
+    if (joinedStates.get(userId) !== state) return null;
+    // Every batch uses the ORIGINAL captured bearer and its publication
+    // witness, not a new tokenFor lookup that could bind to new consent.
+    const results = await Promise.all(batches.slice(i, i + 4).map(b =>
+      readMemberships(connection, b.map(g => g.id), { background: true }, mayPublish).catch(() => null)));
+    if (joinedStates.get(userId) !== state) return null;
     results.forEach((m, k) => {
       if (!m?.ok) { failed++; return; }
-      for (const g of batches[i + k]!) mine!.set(g.id, { member: m.memberships[g.id] === 'member', at: started });
+      for (const g of batches[i + k]!) mine.set(g.id, { member: m.memberships[g.id] === 'member', at: started });
     });
   }
-  // A reconsent could finish while many background pages were loading.
-  // Old walks must not write their results into a different grant's cache.
-  if (joinedGrantIdentity.get(userId) !== grantId) return null;
-  // Groups no longer in the directory are forgotten.
   const inDir = new Set(dir.groups.map(g => g.id));
   for (const id of mine.keys()) if (!inDir.has(id)) mine.delete(id);
-  const anyKnown = dir.groups.some(g => mine!.has(g.id));
+  const anyKnown = dir.groups.some(g => mine.has(g.id));
   if (batches.length && !anyKnown) return null;
-  // Joined: what the latest check of each group said, this walk's or an earlier one's.
-  const value = {
-    groups: dir.groups.filter(g => mine!.get(g.id)?.member),
-    // Complete only when this walk checked everything: a group checked only earlier may have changed since.
-    complete: dir.complete && !failed,
-  };
-  if (joinedCache.size >= JOINED_MAX && !joinedCache.has(userId)) joinedCache.delete(joinedCache.keys().next().value as string);
-  joinedCache.set(userId, { at: Date.now(), ttl: value.complete ? JOINED_TTL : PARTIAL_TTL, value });
+  const value = { groups: dir.groups.filter(g => mine.get(g.id)?.member), complete: dir.complete && !failed };
+  if (!(await mayPublish()) || joinedStates.get(userId) !== state) return null;
+  state.known = mine;
+  state.cached = { at: Date.now(), ttl: value.complete ? JOINED_TTL : PARTIAL_TTL, value };
   return value;
 }
-/** Forget cached memberships (after joining or leaving a group, and in tests). */
-export function forgetJoinedGroups(userId?: string) { if (userId) { joinedCache.delete(userId); walking.delete(userId); known.delete(userId); joinedGrantIdentity.delete(userId); } else { joinedCache.clear(); walking.clear(); known.clear(); joinedGrantIdentity.clear(); directory = null; } }
+/** Invalidate the whole flight identity, not just the currently cached list. */
+export function forgetJoinedGroups(userId?: string) {
+  if (userId) joinedStates.delete(userId);
+  else { joinedStates.clear(); directory = null; }
+}
 
 /** The latest posts across every group Fedizen knows (Bonfire's "All known groups" feed). */
 export async function latestInGroups(): Promise<GroupPost[] | null> {
@@ -315,12 +314,20 @@ export async function memberships(userId: string, ids: string[], opts: { backgro
   // bounded relationship batch, and one postflight before releasing the body.
   const authority = await ownerBatch(userId, t).catch(() => null);
   if (!authority) return { ok: false, reason: 'failed' };
+  return readMemberships(t, ids, opts, () => authority.mayPublish().catch(() => false));
+}
+
+async function readMemberships(t: OwnerConnection, ids: string[], opts: { background?: boolean },
+  mayPublish: () => Promise<boolean>,
+): Promise<{ ok: true; memberships: Record<string, Membership> } | { ok: false; reason: MembershipProblem }> {
+  if (!(await mayPublish())) return { ok: false, reason: 'failed' };
   const q = ids.map(id => `id%5B%5D=${encodeURIComponent(id)}`).join('&');
   const r = await (membershipNet.get ?? (await fz()).fedizenGet)(t.access_token, `/api/v1/accounts/relationships?${q}`, opts.background ? { background: true } : {});
   if (r.status !== 200) return { ok: false, reason: problemFromStatus(r.status) };
+  if (!Array.isArray(r.data)) return { ok: false, reason: 'failed' };
   const out: Record<string, Membership> = {};
   for (const rel of r.data) if (rel && typeof rel === 'object' && typeof (rel as { id?: unknown }).id === 'string') out[(rel as { id: string }).id] = membershipFrom(rel);
-  if (!(await authority.mayPublish().catch(() => false))) return { ok: false, reason: 'failed' };
+  if (!(await mayPublish())) return { ok: false, reason: 'failed' };
   return { ok: true, memberships: out };
 }
 
