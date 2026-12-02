@@ -121,6 +121,64 @@ describe("native Home shows the same cards as the REST feed", () => {
     }
   });
 
+  test("posts the single reads didn't reach get their actions from one GraphQL request, and are still read in full later", async () => {
+    // Seen on staging (2 Dec 2026): with Fedizen's minute taken, single-post reads were refused (114 a minute) and
+    // whole pages of native Home showed only the More button.
+    const asked: string[][] = [];
+    const posts = await hydrateNativeBonfireHome(
+      page([post("act-1", "01READ"), post("act-2", "01REFUSED", { verb: { verb: "Boost" }, subject: booster }), post("act-3", "01NEITHER")]),
+      async (id) => (id === "01READ" ? restPost(id) : undefined),
+      undefined, undefined,
+      async (missing) => {
+        asked.push(missing);
+        const partial = { ...restPost("01REFUSED"), visibility: undefined, language: undefined, paragraphs: ["batched"] };
+        return new Map([["01REFUSED", partial]]);
+      },
+    );
+    expect(asked).toEqual([["01REFUSED", "01NEITHER"]]);
+    // Read in full: no statusRef.
+    expect(posts[0]).toMatchObject({ id: "act-1", statusId: "01READ", visibility: "public" });
+    expect(posts[0].statusRef).toBeUndefined();
+    // From the batch: actions and the reader's state now, its full card still wanted (statusRef), booster kept.
+    expect(posts[1]).toMatchObject({ id: "act-2", statusId: "01REFUSED", statusRef: "01REFUSED", liked: true, bookmarked: true, boostedBy: "Ben" });
+    expect(posts[1].visibility).toBeUndefined();
+    // Neither: the GraphQL card, Share only, as before.
+    expect(posts[2].statusId).toBeUndefined();
+    expect(posts[2].statusRef).toBe("01NEITHER");
+  });
+
+  test("a failed batch leaves the GraphQL cards as they were", async () => {
+    const posts = await hydrateNativeBonfireHome(page([post("act-1", "01X")]), async () => undefined, undefined, undefined,
+      async () => { throw new Error("graphql down"); });
+    expect(posts[0].statusId).toBeUndefined();
+    expect(posts[0].statusRef).toBe("01X");
+  });
+
+  test("a conclusive REST denial cannot be restored by either GraphQL fallback", async () => {
+    const asked: string[][] = [];
+    const posts = await hydrateNativeBonfireHome(page([
+      post("act-1", "01DENIED"), post("act-2", "01TEMP"), post("act-3", "01ABSENT"),
+    ]), async id => id === "01DENIED" ? "denied" as const : undefined,
+    undefined, undefined, async ids => {
+      asked.push(ids);
+      return new Map<string, FedizenPost | null>([["01DENIED", restPost("01DENIED")], ["01TEMP", restPost("01TEMP")], ["01ABSENT", null]]);
+    });
+    expect(asked).toEqual([["01TEMP", "01ABSENT"]]);
+    expect(posts.map(p => p.statusId)).toEqual(["01TEMP"]);
+  });
+
+  test("a still-running REST authorization cannot race the GraphQL fallback or leak an old card", async () => {
+    let release!: (value: "denied") => void;
+    const pending = new Promise<"denied">(resolve => { release = resolve; });
+    let batchCalls = 0;
+    try {
+      const posts = await hydrateNativeBonfireHome(page([post("act-1", "01LATE")]), async () => pending,
+        10, 1, async () => { batchCalls++; return new Map([["01LATE", restPost("01LATE")]]); });
+      expect(posts).toEqual([]);
+      expect(batchCalls).toBe(0);
+    } finally { release("denied"); }
+  });
+
   test("an unsafe id is never read", async () => {
     const reads: string[] = [];
     await hydrateNativeBonfireHome(page([post("act-x", "a/b?c")]), async (id) => {

@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import { AUDIENCE_REACH, compactCount, replyMention, replyMentions, replyVisibility } from "../src/lib/post-actions";
+import { AUDIENCE_REACH, canReplyTo, compactCount, replyMention, replyMentions, replyVisibility } from "../src/lib/post-actions";
+import { readFileSync } from "node:fs";
 import { _clearSeenForTests, _readSeenForTests, hasNew, markFeedSeen, newestOf, shortAgo } from "../src/lib/feed-types";
 import { fromStatuses } from "../src/lib/fedizen-feed";
 
@@ -9,6 +10,20 @@ describe("Post actions", () => {
     expect(replyVisibility({ id: "1", visibility: "direct" })).toBe("direct");
     expect(replyVisibility({ id: "1" })).toBe("unlisted");
     expect(replyVisibility({ id: "g-1" })).toBe("public");
+  });
+  test("a reply can be started only when who may see the post is known; the server checks again", () => {
+    expect(canReplyTo({ id: "1", statusId: "1", visibility: "direct" })).toBe(true);
+    expect(canReplyTo({ id: "g-1", statusId: "1" })).toBe(true); // a group post read from Fedizen's public feed
+    // A native Home card read through GraphQL (no audience): not until its full details arrive.
+    expect(canReplyTo({ id: "act-1", statusId: "01X" })).toBe(false);
+    expect(canReplyTo({ id: "act-1" })).toBe(false);
+    const fn = readFileSync(new URL("../src/lib/fedizen.functions.ts", import.meta.url), "utf8");
+    const post = fn.slice(fn.indexOf("export const postOnFedizen"), fn.indexOf("export const createPostOnFedizen"));
+    expect(post).toContain("{ freshProvider: true, foreground: true }");
+    expect(post).toContain("if (!seen?.success) return { ok: false, error: 'reply-audience-unknown' };");
+    expect(post).toContain("if (AUDIENCE_REACH[data.visibility] > AUDIENCE_REACH[seen.data]) return { ok: false, error: 'reply-too-wide' };");
+    // Checked before anything is sent.
+    expect(post.indexOf("reply-too-wide")).toBeLessThan(post.indexOf("c.send('POST', '/api/v1/statuses'"));
   });
   test("the reply starts with the author's handle, short for Fedizen's own", () => {
     expect(replyMention("@rosa@fedizen.net")).toBe("@rosa ");
