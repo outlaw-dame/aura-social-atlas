@@ -67,6 +67,15 @@ describe("cards not read in time are read right after", () => {
     expect(nativeCardsToRead(snapshot([card]))).toEqual(["01SLOW"]);
   });
 
+  test("cards from the GraphQL batch (actions, no link card) are read in full too, after the unread ones", () => {
+    const partial: FedizenPost = { id: "act-p", statusId: "01PART", statusRef: "01PART", author: "A", handle: "@a", paragraphs: ["b"], url: "u" };
+    const unread: FedizenPost = { id: "act-u", statusRef: "01UNREAD", author: "A", handle: "@a", paragraphs: ["g"], url: "u" };
+    expect(nativeCardsToRead(snapshot([partial, unread]))).toEqual(["01UNREAD", "01PART"]);
+    const out = withNativeDetails(snapshot([partial]), { "01PART": rest("01PART") })!;
+    expect(out.posts[0]).toMatchObject({ id: "act-p", statusId: "01PART", visibility: "public" });
+    expect(out.posts[0].statusRef).toBeUndefined();
+  });
+
   test("its details replace it in place, keeping the GraphQL id and booster", () => {
     const unread: FedizenPost = {
       id: "act-1",

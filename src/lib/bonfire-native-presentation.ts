@@ -237,7 +237,10 @@ export function withNativeDetails(
 /** Status ids of native Home cards still waiting for their details, at most 20, in feed order. */
 export function nativeCardsToRead(native: NativeBonfireSnapshot | undefined): string[] {
   if (!native || native.status !== 'available') return [];
-  return [...new Set(native.posts.flatMap(p => (p.statusRef && !p.statusId ? [p.statusRef] : [])))].slice(0, 20);
+  // GraphQL-only cards, and cards read together in one GraphQL request (they have a statusId already, so their actions
+  // work, but no link card or audience): both still want their full REST details. Unread ones first.
+  const refs = native.posts.flatMap(p => (p.statusRef ? [{ ref: p.statusRef, partial: !!p.statusId }] : []));
+  return [...new Set([...refs.filter(r => !r.partial), ...refs.filter(r => r.partial)].map(r => r.ref))].slice(0, 20);
 }
 
 /**

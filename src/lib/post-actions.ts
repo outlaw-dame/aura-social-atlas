@@ -39,3 +39,12 @@ export const AUDIENCE_REACH: Record<NonNullable<FedizenPost['visibility']>, numb
 
 /** 1234 → "1.2K", as in the app's other counts. */
 export const compactCount = (n: number) => (n <= 0 ? '' : new Intl.NumberFormat(undefined, { notation: 'compact', maximumFractionDigits: 1 }).format(n));
+
+/**
+ * Whether a reply may be started: only when who may see the post is known (Fedizen said so with the post, or it is a
+ * group post read from Fedizen's public feed). A post read without its audience (native Home's GraphQL cards, posts
+ * read together in one GraphQL request) can't be answered until its full details arrive; postOnFedizen checks the
+ * audience again with Fedizen before sending in any case.
+ */
+export const canReplyTo = (p: Pick<FedizenPost, 'visibility' | 'id' | 'statusId'>): boolean =>
+  !!p.statusId && (!!p.visibility || p.id.startsWith('g-'));

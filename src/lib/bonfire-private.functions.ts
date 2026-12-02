@@ -28,13 +28,29 @@ async function hydratedHome(
   native: typeof import('./bonfire-private.server'),
   page: Parameters<typeof import('./bonfire-private.server').hydrateNativeBonfireHome>[0],
   accessToken: string,
+  accountHandle: string | null | undefined,
 ): Promise<FedizenPost[]> {
-  const [{ fedizenGet }, { fromStatuses }, { withArticleAuthors }] = await Promise.all([
-    import('./fedizen.server'), import('./fedizen-feed'), import('./feed-enrich.server'),
+  const [{ fedizenGet }, { fromStatuses }, { withArticleAuthors }, { readStatusBatch, STATUS_BATCH_MAX }] = await Promise.all([
+    import('./fedizen.server'), import('./fedizen-feed'), import('./feed-enrich.server'), import('./bonfire-status-batch.server'),
   ]);
   const posts = await native.hydrateNativeBonfireHome(page, async statusId => {
-    const r = await fedizenGet(accessToken, `/api/v1/statuses/${statusId}`).catch(() => null);
+    const r = await fedizenGet(accessToken, `/api/v1/statuses/${statusId}`, { freshProvider: true }).catch(() => null);
+    if (r && (r.status === 401 || r.status === 403 || r.status === 404)) return native.NATIVE_STATUS_DENIED;
     return r?.status === 200 ? fromStatuses(r.data as never)[0] : undefined;
+  }, undefined, undefined, async missing => {
+    const out = new Map<string, FedizenPost | null>();
+    for (let i = 0; i < missing.length && i < 3 * STATUS_BATCH_MAX; i += STATUS_BATCH_MAX) {
+      const ids = missing.slice(i, i + STATUS_BATCH_MAX);
+      const got = await readStatusBatch(accessToken, accountHandle ?? null, ids);
+      if (!got) break; // transient or inconclusive whole-batch failure
+      for (const id of ids) {
+        // Successful batch: missing alias is a conclusive absence.
+        // A present null is an unsupported card shape, not a denial.
+        if (!got.has(id)) out.set(id, null);
+        else { const post = got.get(id); if (post) out.set(id, post); }
+      }
+    }
+    return out;
   });
   return withArticleAuthors(posts, 2000, accessToken);
 }
@@ -84,7 +100,7 @@ export const getNativeBonfireSnapshot = createServerFn({ method: 'GET' })
         return { ...base, status: 'identity-unverified' };
       }
       const normalizedNotifications = native.normalizeNativeBonfireNotifications(notifications);
-      const posts = await connection.read(() => hydratedHome(native, home, connection.accessToken));
+      const posts = await connection.read(() => hydratedHome(native, home, connection.accessToken, connection.accountHandle));
       if (!(await connection.ownerBatch.mayPublish()))
         return { ...base, status: 'authorization-required' };
       return {
@@ -149,7 +165,7 @@ export const getNativeBonfireHomeContinuation = createServerFn({ method: 'GET' }
         (!home.pageInfo.endCursor || home.pageInfo.endCursor === data.after)) {
         return { ...base, status: 'unavailable' };
       }
-      const posts = await connection.read(() => hydratedHome(native, home, connection.accessToken));
+      const posts = await connection.read(() => hydratedHome(native, home, connection.accessToken, connection.accountHandle));
       if (!(await connection.ownerBatch.mayPublish()))
         return { ...base, status: 'authorization-required' };
       return {

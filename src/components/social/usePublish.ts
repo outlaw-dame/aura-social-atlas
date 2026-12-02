@@ -38,6 +38,8 @@ const GRAPH_ONLY: ReadonlySet<Audience> = new Set(['local', 'circle', 'saved']);
 export const GRAPH_SENSITIVE = 'On a Fedizen-only, circle or saved-audience post, add a content warning to mark media sensitive.';
 /** After a circle post, when Fedizen doesn't confirm the circle may read it. */
 export const NO_AUDIENCE = 'That audience isn’t on Fedizen any more. Choose another.';
+export const REPLY_AUDIENCE_UNKNOWN = 'Fedizen couldn’t say just now who can see that post, so the reply wasn’t sent. Try again in a moment.';
+export const REPLY_TOO_WIDE = 'That post reaches fewer people than this reply would. Choose an audience no wider than the post’s.';
 export const CIRCLE_SHARED_NOTE = {
   missing: 'Posted, but Fedizen doesn’t show that the circle can read it.',
   unknown: 'Posted. Atlas couldn’t check that the circle can read it.',
@@ -245,7 +247,11 @@ export function usePublish() {
           .catch(() => ({ ok: false as const, error: 'unavailable' as const }))
         : await post({ data: { expectedAtlasUserId: user.id, ...(replyTo?.statusId ? { inReplyToId: replyTo.statusId } : {}), text: text.trim(), visibility: audience as 'public' | 'unlisted' | 'private' | 'direct', ...(warning ? { cw: warning.slice(0, MAX_CW) } : {}), mediaIds: ids, sensitive, ...(poll ? { poll: { options: pollChoices, expiresIn: poll.expiresIn, multiple: poll.multiple } } : {}) } })
           .catch(() => ({ ok: false as const, error: 'unavailable' as const }));
-      if (!r.ok) { setNotice(r.error === 'no-audience' ? NO_AUDIENCE : LIBRARY_PROBLEM[r.error]); return null; }
+      if (!r.ok) {
+        setNotice(r.error === 'no-audience' ? NO_AUDIENCE : r.error === 'reply-audience-unknown' ? REPLY_AUDIENCE_UNKNOWN
+          : r.error === 'reply-too-wide' ? REPLY_TOO_WIDE : LIBRARY_PROBLEM[r.error]);
+        return null;
+      }
       const wasReply = !!replyTo;
       reset();
       void qc.invalidateQueries({ queryKey: ['fedizen-home', user.id] });

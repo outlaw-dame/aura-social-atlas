@@ -1124,6 +1124,8 @@ export const uploadFedizenMedia = createServerFn({ method: 'POST' }).middleware(
     return { ok: true, id: r.id, ...(r.preview ? { preview: r.preview } : {}) };
   });
 
+const AUDIENCE = z.enum(['public', 'unlisted', 'private', 'direct']);
+
 /**
  * Publishes a new post or a reply on Fedizen: text, an optional content warning, an audience, up to 4 uploaded media
  * or a poll. Replies go this way too, so they can carry everything a post can.
@@ -1140,10 +1142,24 @@ export const postOnFedizen = createServerFn({ method: 'POST' }).middleware([requ
     sensitive: z.boolean().default(false),
     poll: z.object({ options: z.array(z.string().trim().min(1).max(200)).min(2).max(4), expiresIn: z.number().int().min(300).max(2_629_746), multiple: z.boolean() }).optional(),
   }).refine(p => p.text.length > 0 || p.mediaIds.length > 0 || !!p.poll, 'empty post').refine(p => !(p.poll && p.mediaIds.length), 'a poll has no media').parse(d))
-  .handler(async ({ data, context }): Promise<{ ok: true; url?: string; id?: string } | { ok: false; error: Problem }> => {
+  .handler(async ({ data, context }): Promise<{ ok: true; url?: string; id?: string } | { ok: false; error: Problem | 'reply-audience-unknown' | 'reply-too-wide' }> => {
     assertFedizenSessionIntent(data.expectedAtlasUserId, context.userId);
     const c = await connection(context.userId, true);
     if ('error' in c) return { ok: false, error: c.error };
+    if (data.inReplyToId) {
+      // Who may see what this answers, read now from Fedizen as the reader and never taken from the card: a reply may
+      // not reach wider than its post (a mentioned-only post's reply stays mentioned-only). No answer, no reply.
+      const { fedizenGet } = await import('./fedizen.server');
+      const { AUDIENCE_REACH } = await import('./post-actions');
+      const { ownerPersonalRead } = await import('./owner-personal-read.server');
+      const proof = await ownerPersonalRead(context.userId, c.grant, () =>
+        fedizenGet(c.token, `/api/v1/statuses/${data.inReplyToId}`, { freshProvider: true, foreground: true }));
+      const parent = proof.ok ? proof.value : null;
+      if (parent?.status === 429) return { ok: false, error: 'rate-limited' };
+      const seen = parent?.status === 200 ? AUDIENCE.safeParse((parent.data[0] as { visibility?: unknown } | undefined)?.visibility) : null;
+      if (!seen?.success) return { ok: false, error: 'reply-audience-unknown' };
+      if (AUDIENCE_REACH[data.visibility] > AUDIENCE_REACH[seen.data]) return { ok: false, error: 'reply-too-wide' };
+    }
     const media = data.mediaIds.length > 0;
     const r = await c.send('POST', '/api/v1/statuses', {
       status: data.text, visibility: data.visibility,
