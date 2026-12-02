@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
-import { _resetHubs, _sweep, closeHubForOwner, hubDeps, hubFor, IDLE_MS, readerOpened, releaseOnEnd, readyHubFor, RENEW_MS, ROTATE_MS, STREAM_TTL_SECONDS, touchHub } from '../src/lib/live-hub.server';
+import { _resetHubs, _sweep, closeHubForOwner, hubDeps, hubFor, IDLE_MS, readerOpened, releaseOnEnd, readyHubFor, RENEW_MS, ROTATE_MS, STREAM_TTL_SECONDS, touchHub, watchConversation, WATCH_LEASE_MS, WATCH_MAX } from '../src/lib/live-hub.server';
 import type { FedizenPost } from '../src/lib/fedizen-feed';
 import type { Outgoing } from '../src/lib/live.server';
 import { hubUrl } from '../src/components/social/LiveUpdates';
@@ -12,7 +12,7 @@ type Fake = { url: string; created?: unknown; appended: Outgoing[]; closed: bool
 let streams: Fake[] = [];
 let upstreams: { userId: string; out: (e: Outgoing) => void; done: () => void; closed: boolean }[] = [];
 let now = 0;
-const realOpen = hubDeps.open, realStream = hubDeps.stream, realNow = hubDeps.now, realHome = hubDeps.home, realEnrich = hubDeps.enrich;
+const realOpen = hubDeps.open, realStream = hubDeps.stream, realNow = hubDeps.now, realHome = hubDeps.home, realEnrich = hubDeps.enrich, realContext = hubDeps.context;
 
 beforeEach(() => {
   streams = []; upstreams = []; now = 1_000_000;
@@ -32,7 +32,7 @@ beforeEach(() => {
     return () => { u.closed = true; };
   }) as never;
 });
-afterEach(() => { _resetHubs(); hubDeps.open = realOpen; hubDeps.stream = realStream; hubDeps.now = realNow; hubDeps.home = realHome; hubDeps.enrich = realEnrich; hubDeps.pollMinMs = 30_000; hubDeps.pollMaxMs = 120_000; });
+afterEach(() => { _resetHubs(); hubDeps.open = realOpen; hubDeps.stream = realStream; hubDeps.now = realNow; hubDeps.home = realHome; hubDeps.enrich = realEnrich; hubDeps.pollMinMs = 30_000; hubDeps.pollMaxMs = 120_000; hubDeps.context = realContext; hubDeps.watchMinMs = 20_000; hubDeps.watchMaxMs = 120_000; });
 const tick = () => new Promise(r => setTimeout(r, 5));
 
 describe('one live hub per person, on a Durable Stream', () => {
@@ -388,5 +388,167 @@ describe('the browser side', () => {
     const route = readFileSync('src/routes/api/live-stream/$hubId.ts', 'utf8');
     expect(route).toMatch(/if \(!session\) return new Response/);
     expect(route).toContain('if (!(await authorizedTouchHub(userId, params.hubId, authority)))');
+  });
+});
+
+// Fedizen's API has no stream for one conversation, so every open tab read it again every 45 s (two reads each).
+describe('open conversations are watched by the hub, once for all tabs', () => {
+  const TAB = '00000000-0000-4000-8000-000000000001', TAB2 = '00000000-0000-4000-8000-000000000002';
+  const wait = (ms: number) => new Promise(r => setTimeout(r, ms));
+  let sig = 'a';
+  let reads: string[] = [];
+  beforeEach(() => {
+    sig = 'a'; reads = [];
+    hubDeps.context = async (_u, id) => { reads.push(id); return sig; };
+    hubDeps.watchMinMs = 20; hubDeps.watchMaxMs = 40;
+  });
+  const threads = () => streams[0].appended.filter(e => e.type === 'thread');
+
+  test('a change in its posts goes on the stream as `thread`; no change, nothing', async () => {
+    const { id } = hubFor(cfg, 'u1');
+    const done = readerOpened('u1', id);
+    expect(watchConversation('u1', id, 's1', true, TAB, 'a')).toEqual({ ok: true });
+    await wait(30);
+    expect(reads).toEqual(['s1']);
+    expect(threads()).toEqual([]);
+    sig = 'b';
+    await wait(60);
+    expect(threads()).toEqual([{ type: 'thread', statusId: 's1' }]);
+    done();
+  });
+
+  test('two tabs (or devices) with it open: one watch, one read per check', async () => {
+    const { id } = hubFor(cfg, 'u1');
+    const done = readerOpened('u1', id);
+    watchConversation('u1', id, 's1', true, TAB, 'a');
+    watchConversation('u1', id, 's1', true, TAB2, 'a');
+    await wait(30);
+    expect(reads).toEqual(['s1']);
+    done();
+  });
+
+  test('one tab closing it (or hiding) leaves the watch for the other', async () => {
+    const { id } = hubFor(cfg, 'u1');
+    const done = readerOpened('u1', id);
+    watchConversation('u1', id, 's1', true, TAB, 'a');
+    watchConversation('u1', id, 's1', true, TAB2, 'a');
+    watchConversation('u1', id, 's1', false, TAB);
+    await wait(30);
+    expect(reads).toEqual(['s1']);
+    sig = 'b';
+    await wait(60);
+    expect(threads()).toEqual([{ type: 'thread', statusId: 's1' }]);
+    // The last tab leaving ends it.
+    watchConversation('u1', id, 's1', false, TAB2);
+    const after = reads.length;
+    await wait(60);
+    expect(reads.length).toBe(after);
+    done();
+  });
+
+  test("a tab's lease running out doesn't end another tab's", async () => {
+    const { id } = hubFor(cfg, 'u1');
+    const done = readerOpened('u1', id);
+    watchConversation('u1', id, 's1', true, TAB, 'a');
+    now += WATCH_LEASE_MS - 10;
+    watchConversation('u1', id, 's1', true, TAB2, 'a');
+    now += 20; // TAB's lease is over, TAB2's isn't
+    await wait(30);
+    expect(reads).toEqual(['s1']);
+    done();
+  });
+
+  test('without what the tab read, the first read only notes where it is', async () => {
+    const { id } = hubFor(cfg, 'u1');
+    const done = readerOpened('u1', id);
+    watchConversation('u1', id, 's1', true, TAB);
+    await wait(10);
+    expect(reads).toEqual(['s1']);
+    expect(threads()).toEqual([]);
+    done();
+  });
+
+  test('gone: said once, and the watch ends', async () => {
+    const { id } = hubFor(cfg, 'u1');
+    const done = readerOpened('u1', id);
+    watchConversation('u1', id, 's1', true, TAB, 'a');
+    sig = 'gone';
+    await wait(80);
+    expect(threads()).toEqual([{ type: 'thread', statusId: 's1', gone: true }]);
+    expect(reads).toEqual(['s1']);
+    done();
+  });
+
+  test('no tab reading: no reads; a lease not renewed ends; closing it stops at once', async () => {
+    const { id } = hubFor(cfg, 'u1');
+    watchConversation('u1', id, 's1', true, TAB, 'a');
+    await wait(50);
+    expect(reads).toEqual([]);
+    const done = readerOpened('u1', id);
+    await wait(30);
+    expect(reads.length).toBe(1);
+    watchConversation('u1', id, 's1', false, TAB);
+    const after = reads.length;
+    await wait(60);
+    expect(reads.length).toBe(after);
+    // A lease that runs out: the next check ends the watch instead of reading.
+    watchConversation('u1', id, 's2', true, TAB, 'a');
+    now += WATCH_LEASE_MS + 1;
+    await wait(30);
+    expect(reads.filter(r => r === 's2')).toEqual([]);
+    done();
+  });
+
+  test('when the owner withdraws (the hub closes), watching stops and nothing more is read', async () => {
+    const { id } = hubFor(cfg, 'u1');
+    const done = readerOpened('u1', id);
+    watchConversation('u1', id, 's1', true, TAB, 'a');
+    expect(closeHubForOwner('u1')).toBe(true);
+    sig = 'b';
+    await wait(60);
+    expect(reads).toEqual([]);
+    expect(watchConversation('u1', id, 's1', true, TAB, 'a')).toEqual({ ok: false, reason: 'no-hub' });
+    done();
+  });
+
+  test("a withdrawn grant stops the next check before it reads anything", async () => {
+    let allowed = true;
+    const { id } = hubFor(cfg, 'u1', { generation: 'g1', fingerprint: 'f1', mayPublish: async () => allowed });
+    const done = readerOpened('u1', id);
+    allowed = false;
+    watchConversation('u1', id, 's1', true, TAB, 'a');
+    await wait(40);
+    expect(reads).toEqual([]);
+    done();
+  });
+
+  test("a change found after the owner's grant went is never published: the hub closes instead", async () => {
+    let allowed = true;
+    const { id } = hubFor(cfg, 'u1', { generation: 'g1', fingerprint: 'f1', mayPublish: async () => allowed });
+    const done = readerOpened('u1', id);
+    watchConversation('u1', id, 's1', true, TAB, 'a');
+    allowed = false;
+    sig = 'b';
+    await wait(60);
+    expect(threads()).toEqual([]);
+    expect(watchConversation('u1', id, 's1', true, TAB, 'a')).toEqual({ ok: false, reason: 'no-hub' });
+    done();
+  });
+
+  test("only the person's own open hub, and only so many at once", () => {
+    const { id } = hubFor(cfg, 'u1');
+    expect(watchConversation('u2', id, 's1', true, TAB)).toEqual({ ok: false, reason: 'no-hub' });
+    expect(watchConversation('u1', crypto.randomUUID(), 's1', true, TAB)).toEqual({ ok: false, reason: 'no-hub' });
+    for (let i = 0; i < WATCH_MAX; i++) expect(watchConversation('u1', id, `s${i}`, true, TAB, 'a').ok).toBe(true);
+    expect(watchConversation('u1', id, 'one-more', true, TAB, 'a')).toEqual({ ok: false, reason: 'too-many' });
+  });
+
+  test('the watch route checks the person, the hub and every field', () => {
+    const src = readFileSync(new URL('../src/routes/api/live-stream/watch.ts', import.meta.url), 'utf8');
+    expect(src).toContain('liveSessionFromRequest(request)');
+    expect(src).toContain('currentLiveOwnerAuthority(userId)');
+    expect(src).toContain('authorizedTouchHub(userId, hubId, authority)');
+    expect(src).toContain('watchConversation(userId, hubId, statusId, on,');
+    expect(src).toContain('text.length > 512');
   });
 });
