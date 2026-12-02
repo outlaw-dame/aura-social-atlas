@@ -42,7 +42,10 @@ describe('P0 owner-grant write-path drift protection',()=>{
       expect(s).not.toContain('retryBonfireMutation(');
     }
     const circle=route('createCirclePostOnFedizen');
-    expect((circle.match(/c\.mayWrite\(\)/g)??[]).length).toBeGreaterThanOrEqual(4);
+    // Three handler guards surround the create/grants sequence. The fourth
+    // canonical check is inside GraphQL's authorizeMutation transport callback.
+    expect((circle.match(/c\\.mayWrite\\(\\)/g)??[]).length).toBeGreaterThanOrEqual(3);
+    expect(circle.lastIndexOf('c.mayWrite()')).toBeGreaterThan(circle.indexOf('const grants ='));
     expect(circle.indexOf('if (!(await c.mayWrite()))',circle.indexOf('const grants ='))).toBeGreaterThan(-1);
     expect(circle).toContain('authorizeMutation: c.mayWrite');
   });
