@@ -57,9 +57,9 @@ describe('Push relay', () => {
   const browser = { keys: null as null | Awaited<ReturnType<typeof newKeyPair>>, auth: crypto.getRandomValues(new Uint8Array(16)) };
   test('a browser on a known push service is added, and Fedizen is told to push to the relay', async () => {
     browser.keys = await newKeyPair();
-    const bad = await relayMod.addDevice('u1', 'tok', 'https://atlas.example', { endpoint: 'https://evil.example/hook', p256dh: b64u(browser.keys.pub), auth: b64u(browser.auth) });
+    const bad = await relayMod.addDevice('u1', 'tok', 'https://atlas.example', { endpoint: 'https://evil.example/hook', p256dh: b64u(browser.keys.pub), auth: b64u(browser.auth) }, undefined, async () => true);
     expect(bad).toEqual({ ok: false, error: 'bad-subscription' });
-    const r = await relayMod.addDevice('u1', 'tok', 'https://atlas.example', { endpoint: 'https://fcm.googleapis.com/fcm/send/abc', p256dh: b64u(browser.keys.pub), auth: b64u(browser.auth) });
+    const r = await relayMod.addDevice('u1', 'tok', 'https://atlas.example', { endpoint: 'https://fcm.googleapis.com/fcm/send/abc', p256dh: b64u(browser.keys.pub), auth: b64u(browser.auth) }, undefined, async () => true);
     expect(r).toEqual({ ok: true });
     const sub = sends.at(-1)!;
     expect(sub.method).toBe('POST');
@@ -76,7 +76,7 @@ describe('Push relay', () => {
     expect(owner?.user_id).toBe('u1');
     const before = sends.length;
     const response = await relayMod.addDevice('u2', 'different-token', 'https://atlas.example',
-      { endpoint: sameEndpoint, p256dh: b64u(browser.keys!.pub), auth: b64u(browser.auth) });
+      { endpoint: sameEndpoint, p256dh: b64u(browser.keys!.pub), auth: b64u(browser.auth) }, undefined, async () => true);
     expect(response).toEqual({ ok: false, error: 'bad-subscription' });
     expect(sends).toHaveLength(before);
     expect(tables.atlas_push_devices.find(r => r.endpoint === sameEndpoint)?.user_id).toBe('u1');
@@ -86,7 +86,7 @@ describe('Push relay', () => {
     const endpoint = 'https://fcm.googleapis.com/fcm/send/abc';
     const originalId = tables.atlas_push_devices.find(r => r.endpoint === endpoint)?.id;
     const result = await relayMod.addDevice('u1', 'tok', 'https://atlas.example',
-      { endpoint, p256dh: b64u(browser.keys!.pub), auth: b64u(browser.auth) });
+      { endpoint, p256dh: b64u(browser.keys!.pub), auth: b64u(browser.auth) }, undefined, async () => true);
     expect(result).toEqual({ ok: true });
     expect(tables.atlas_push_devices.filter(r => r.endpoint === endpoint)).toHaveLength(1);
     expect(tables.atlas_push_devices.find(r => r.endpoint === endpoint)).toMatchObject({ id: originalId, user_id: 'u1' });
@@ -132,7 +132,7 @@ describe('Push relay', () => {
     const body = await encryptPush(new TextEncoder().encode(JSON.stringify({ title: 'x', body: 'y', notification_type: 'follow' })), unb64u(relay.public_key), unb64u(relay.auth_secret));
     await relayMod.relay(relay.relay_id, new Request(url, { method: 'POST', headers: { 'content-encoding': 'aes128gcm', authorization: await vapidHeader(url, 'mailto:a@b.c', fedizen.d, fedizen.pub) }, body }));
     expect(tables.atlas_push_devices).toHaveLength(0);
-    await relayMod.removeDevice('u1', 'tok', null);
+    await relayMod.removeDevice('u1', 'tok', null, async () => true);
     expect(sends.at(-1)).toMatchObject({ method: 'DELETE', path: '/api/v1/push/subscription' });
     expect(tables.atlas_push_relays).toHaveLength(0);
   });
@@ -145,9 +145,9 @@ describe('Push relay', () => {
     const before = sends.length;
     const [first, second] = await Promise.all([
       relayMod.addDevice('u3', 'token-u3', 'https://atlas.example',
-        { endpoint: firstEndpoint, p256dh: b64u(keys.pub), auth }),
+        { endpoint: firstEndpoint, p256dh: b64u(keys.pub), auth }, undefined, async () => true),
       relayMod.addDevice('u3', 'token-u3', 'https://atlas.example',
-        { endpoint: secondEndpoint, p256dh: b64u(keys.pub), auth }),
+        { endpoint: secondEndpoint, p256dh: b64u(keys.pub), auth }, undefined, async () => true),
     ]);
     expect(first).toEqual({ ok: true });
     expect(second).toEqual({ ok: true });
@@ -158,6 +158,68 @@ describe('Push relay', () => {
     const urls = concurrentSubs.map(send => (send.body!.subscription as { endpoint: string }).endpoint);
     expect(new Set(urls).size).toBe(1);
     expect(urls[0]).toContain((tables.atlas_push_relays.find(row => row.user_id === 'u3') as { relay_id: string }).relay_id);
+  });
+
+  test('withdrawn consent and SQL errors stop push subscription writes before network', async () => {
+    const before = sends.length;
+    const dev = { endpoint: 'https://fcm.googleapis.com/fcm/send/deny-1',
+      p256dh: b64u(browser.keys!.pub), auth: b64u(browser.auth) };
+    expect(await relayMod.addDevice('u-denied', 'old-grant', 'https://atlas.example', dev, undefined, async () => false))
+      .toEqual({ ok: false, error: 'unavailable' });
+    expect(await relayMod.addDevice('u-denied', 'old-grant', 'https://atlas.example', dev, undefined, async () => { throw Error('SQL offline'); }))
+      .toEqual({ ok: false, error: 'unavailable' });
+    expect(sends).toHaveLength(before);
+    expect(tables.atlas_push_relays.some(row => row.user_id === 'u-denied')).toBe(false);
+    expect(await relayMod.setChoice('u-denied', 'old-grant', relayMod.DEFAULT_ALERTS, 'all', async () => false)).toBe(false);
+    expect(sends).toHaveLength(before);
+  });
+
+  test('last-device withdrawal clears Atlas relay before sending optional remote DELETE', async () => {
+    const row = { user_id: 'u-local-first', relay_id: 'local-first', alerts: relayMod.DEFAULT_ALERTS, policy: 'all' };
+    tables.atlas_push_relays.push(row);
+    const originalSend = relayMod.relayDeps.send;
+    const operations: string[] = [];
+    relayMod.relayDeps.send = (async (_t: string, method: string, path: string, _body: unknown, permit?: () => Promise<boolean>) => {
+      expect(tables.atlas_push_relays.some(r => r.user_id === 'u-local-first')).toBe(false);
+      expect(await permit?.()).toBe(true);
+      operations.push(method + ' ' + path);
+      return { status: 200, data: null };
+    }) as never;
+    try {
+      expect(await relayMod.removeDevice('u-local-first', 'token', null, async () => true)).toEqual({ ok: true });
+      expect(operations).toEqual(['DELETE /api/v1/push/subscription']);
+    } finally {
+      relayMod.relayDeps.send = originalSend;
+    }
+  });
+
+  test('local unsubscribe reports database rejection instead of a false success', async () => {
+    const originalDb = relayMod.relayDeps.db;
+    const before = sends.length;
+    try {
+      relayMod.relayDeps.db = (async () => ({
+        from: () => ({ delete: () => ({
+          eq: async () => ({ error: { code: 'synthetic-db-reject' } }),
+        }) }),
+      })) as never;
+      expect(await relayMod.removeDevice('u-sql-reject', 'token', null, async () => true))
+        .toEqual({ ok: false, error: 'unavailable' });
+      relayMod.relayDeps.db = (async () => { throw Error('SQL disconnected'); }) as never;
+      expect(await relayMod.removeDevice('u-sql-offline', 'token', null, async () => true))
+        .toEqual({ ok: false, error: 'unavailable' });
+      expect(sends).toHaveLength(before);
+    } finally {
+      relayMod.relayDeps.db = originalDb;
+    }
+  });
+
+  test('a denied owner still locally unsubscribes without a remote stale-grant DELETE', async () => {
+    const row = { user_id: 'u-removed', relay_id: 'local-only', alerts: relayMod.DEFAULT_ALERTS, policy: 'all' };
+    tables.atlas_push_relays.push(row);
+    const before = sends.length;
+    expect(await relayMod.removeDevice('u-removed', 'expired-token', null, async () => false)).toEqual({ ok: true });
+    expect(tables.atlas_push_relays.some(r => r.user_id === 'u-removed')).toBe(false);
+    expect(sends).toHaveLength(before);
   });
 
   test('a long message stays within what push services take, shortening the body', () => {
