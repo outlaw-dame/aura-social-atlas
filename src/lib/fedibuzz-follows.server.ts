@@ -8,6 +8,7 @@
 import { fedizenGet, fedizenSend, PAGE_CURSOR } from './fedizen.server';
 import { relayFromAcct, tagRelay, type Relayed, type TagRelay } from './fedibuzz';
 import { webfingerActor } from './fedi-profile.server';
+import type { OwnerWriteGuard } from './owner-write-guard.server';
 
 const PAGES = 25; // 25 × 80 accounts: far past what a person follows by hand
 const TTL = 10 * 60_000;
@@ -77,12 +78,17 @@ export async function relayFollows(userId: string, token: string, handle: string
  * Follows (or unfollows) a hashtag's relay from the person's Fedizen account, once FediBuzz's WebFinger confirms the
  * handle is that relay. 'none' when it isn't followed afterwards; 'failed' when it couldn't be changed.
  */
-export async function followRelay(token: string, relay: TagRelay, on: boolean): Promise<'following' | 'requested' | 'none' | 'failed'> {
+export async function followRelay(token: string, relay: TagRelay, on: boolean, mayWrite: OwnerWriteGuard): Promise<'following' | 'requested' | 'none' | 'failed'> {
+  if (!(await mayWrite())) return 'failed';
   if ((await webfingerActor(relay.acct).catch(() => null)) !== relay.actor) return 'failed';
   const found = await fedizenGet(token, `/api/v1/accounts/lookup?acct=${encodeURIComponent(relay.acct)}`).catch(() => null);
   const id = found?.status === 200 ? (found.data[0] as { id?: string } | undefined)?.id : undefined;
   if (!id || !/^[A-Za-z0-9_-]{1,64}$/.test(id)) return on ? 'failed' : 'none';
+  // A revoked/reconsented grant must never dispatch after a slow WebFinger
+  // or account lookup. The provider mutation itself is sent at most once.
+  if (!(await mayWrite())) return 'failed';
   const r = await fedizenSend(token, 'POST', `/api/v1/accounts/${id}/${on ? 'follow' : 'unfollow'}`).catch(() => null);
+  if (!(await mayWrite())) return 'failed';
   if (!r || r.status < 200 || r.status >= 300) return 'failed';
   const rel = r.data as { following?: boolean | null; requested?: boolean | null } | null;
   return rel?.following ? 'following' : rel?.requested ? 'requested' : on ? 'requested' : 'none';
@@ -149,34 +155,40 @@ async function dropVariants(userId: string, tag: string) {
  * Following `tag`: finds its other spellings in recent public posts and follows their relays too, then keeps the list.
  * Returns the spellings followed. Best effort: nothing here can undo the hashtag follow itself.
  */
-export async function followSpellings(userId: string, token: string, tag: string): Promise<string[]> {
+export async function followSpellings(userId: string, token: string, tag: string, mayWrite: OwnerWriteGuard): Promise<string[]> {
+  if (!(await mayWrite())) return [];
   const { findSpellings } = await import('./tag-variants');
   const key = tag.toLowerCase();
   const found = findSpellings(key, await variantDeps.samples(token, key).catch(() => []), tag);
   const followedRelays: string[] = [];
   for (const v of found) {
+    if (!(await mayWrite())) return []; // no further writes or local variants
     const relay = tagRelay(v);
     if (!relay) continue;
-    const state = await followRelay(token, relay, true).catch(() => 'failed' as const);
+    const state = await followRelay(token, relay, true, mayWrite).catch(() => 'failed' as const);
     if (state === 'following' || state === 'requested') followedRelays.push(v);
   }
+  if (!(await mayWrite())) return [];
   await saveVariants(userId, key, followedRelays).catch(() => undefined);
-  return followedRelays;
+  return (await mayWrite()) ? followedRelays : [];
 }
 
 /**
  * Unfollowing `tag`: unfollows the relays of its spellings, except any another followed hashtag still brings in or
  * the person follows as a hashtag of its own, and forgets the list.
  */
-export async function unfollowSpellings(userId: string, token: string, tag: string, followedTags: string[]) {
+export async function unfollowSpellings(userId: string, token: string, tag: string, followedTags: string[], mayWrite: OwnerWriteGuard) {
+  if (!(await mayWrite())) return;
   const key = tag.toLowerCase();
   const all = await storedVariants(userId);
   const mine = all.get(key) ?? [];
   const keep = new Set([...followedTags.map(t => t.toLowerCase()), ...[...all.entries()].filter(([t]) => t !== key).flatMap(([, v]) => v)]);
   for (const v of mine) {
+    if (!(await mayWrite())) return;
     if (keep.has(v)) continue;
     const relay = tagRelay(v);
-    if (relay) await followRelay(token, relay, false).catch(() => 'failed');
+    if (relay) await followRelay(token, relay, false, mayWrite).catch(() => 'failed');
   }
+  if (!(await mayWrite())) return;
   await dropVariants(userId, key).catch(() => undefined);
 }
