@@ -273,6 +273,30 @@ describe('Push relay', () => {
     expect(sends).toHaveLength(before);
   });
 
+  test('streamed relay body is bounded even with absent or misleading length', async () => {
+    let cancelled = false;
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) { controller.enqueue(new Uint8Array(4096)); controller.enqueue(new Uint8Array(4097)); },
+      cancel() { cancelled = true; },
+    });
+    const req = new Request('https://atlas.example/relay',{method:'POST',body:stream,headers:{'content-length':'1'},duplex:'half'} as RequestInit);
+    expect(await relayMod.readRelayBody(req)).toEqual({status:413});
+    expect(cancelled).toBe(true);
+    const exact = await relayMod.readRelayBody(new Request('https://atlas.example/relay',{method:'POST',body:new Uint8Array(8192)}));
+    expect('bytes' in exact && exact.bytes.byteLength).toBe(8192);
+  });
+
+  test('stalled or aborted relay body is cancelled without unbounded wait', async () => {
+    let cancelled=false;
+    const controller=new AbortController();
+    const stream=new ReadableStream<Uint8Array>({cancel(){cancelled=true;}});
+    const req=new Request('https://atlas.example/relay',{method:'POST',body:stream,duplex:'half'} as RequestInit);
+    const result=relayMod.readRelayBody(req,controller.signal);
+    controller.abort();
+    expect(await result).toEqual({status:408});
+    expect(cancelled).toBe(true);
+  });
+
   test('a long message stays within what push services take, shortening the body', () => {
     const notice = { title: '😀'.repeat(120), body: '😀'.repeat(240), kind: 'mention' };
     const out = relayMod.pushMessage(notice, 'https://atlas.example');
