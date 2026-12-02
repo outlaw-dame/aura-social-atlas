@@ -88,7 +88,24 @@ try {
   assert.equal((await devices(b,ownerA,next,digest,relay1)).length,0);
   assert.equal((await b.unsafe('SELECT id FROM public.atlas_push_devices WHERE user_id=$1::uuid',[ownerA])).length,0);
   assert.equal(await finish(b,ownerA,next,digest,relay1,d1,freshNonce),false);
-  assert.equal((await reserve(b,ownerB,gb,other,relay3,d1,randomUUID())).relay_id,relay3);
+  const bNonce=randomUUID();
+  assert.equal((await reserve(b,ownerB,gb,other,relay3,d1,bNonce)).relay_id,relay3);
+  assert.equal(await finish(b,ownerB,gb,other,relay3,d1,bNonce),true);
+  // Restricted auth deletion must use FK cascade, not acquire push table ACLs.
+  await a.unsafe('CREATE ROLE atlas_push_test_auth_admin NOLOGIN');
+  await a.unsafe('GRANT USAGE ON SCHEMA auth TO atlas_push_test_auth_admin');
+  await a.unsafe('GRANT SELECT, DELETE ON auth.users TO atlas_push_test_auth_admin');
+  try {
+    await a.begin(async tx => {
+      await tx.unsafe('SET LOCAL ROLE atlas_push_test_auth_admin');
+      await tx.unsafe('DELETE FROM auth.users WHERE id=$1::uuid',[ownerB]);
+    });
+    assert.equal((await devices(b,ownerB,gb,other,relay3)).length,0);
+    assert.equal((await b.unsafe('SELECT relay_id FROM public.atlas_push_relays WHERE user_id=$1::uuid',[ownerB])).length,0);
+  } finally {
+    await a.unsafe('DROP OWNED BY atlas_push_test_auth_admin');
+    await a.unsafe('DROP ROLE atlas_push_test_auth_admin');
+  }
   console.log('PASS: relay generation, two SQL sessions, endpoint isolation, pending withdrawal, concurrent enrollment and same-bearer reconnect');
 } finally {
   await Promise.allSettled([a.end({timeout:3}),b.end({timeout:3})]);
