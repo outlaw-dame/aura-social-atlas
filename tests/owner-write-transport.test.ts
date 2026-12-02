@@ -1,7 +1,7 @@
 import {afterEach,beforeEach,describe,expect,test} from 'bun:test';
 import {fedizenSend,fedizenUpload} from '../src/lib/fedizen.server';
 import {requestBonfireGraphQL} from '../src/lib/bonfire-graphql.server';
-import {resetRateLimitState} from '../src/lib/fedizen-rate-limit';
+import {accountKey,noteRateLimited,resetRateLimitState} from '../src/lib/fedizen-rate-limit';
 
 const realFetch=globalThis.fetch;
 beforeEach(resetRateLimitState);
@@ -89,6 +89,31 @@ describe('actual transport last-mile owner-grant write admission',()=>{
     })).rejects.toMatchObject({kind:'http',status:503});
     expect(checks).toBe(1);
     expect(sent).toBe(1);
+  });
+
+  test('REST never dispatches when another in-flight request publishes Retry-After during owner SQL',async()=>{
+    const token='rest-retry-after-during-sql';
+    const key=await accountKey(token);
+    let sent=0;
+    globalThis.fetch=(async()=>{sent++;return new Response('{}');}) as typeof fetch;
+    const result=await fedizenSend(token,'POST','/api/v1/statuses/01ABC/bookmark',undefined,async()=>{
+      noteRateLimited(key,'30');return true;
+    });
+    expect(result).toEqual({status:429,data:null});
+    expect(sent).toBe(0);
+  });
+
+  test('GraphQL never dispatches a mutation when Retry-After lands during owner SQL',async()=>{
+    const token='graphql-retry-after-during-sql';
+    const key=await accountKey(token);
+    let sent=0;
+    await expect(requestBonfireGraphQL({
+      operation:'mutation',document:'mutation AtlasTest { ok }',accessToken:token,
+      authorizeMutation:async()=>{noteRateLimited(key,'30');return true;},
+      validate:(v:unknown)=>v,
+      fetchImpl:(async()=>{sent++;return new Response('{"data":{"ok":true}}');}) as typeof fetch,
+    })).rejects.toMatchObject({kind:'http',status:429});
+    expect(sent).toBe(0);
   });
 
   test('a read never accepts a mutation-only authorization guard',async()=>{
