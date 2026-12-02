@@ -243,6 +243,44 @@ export function pushMessage(notice: { title: string; body: string; kind: string 
   return out;
 }
 
+const RELAY_BODY_MAX = 8192;
+const RELAY_BODY_TIMEOUT_MS = 5_000;
+
+/** Bound allocation and time even when Content-Length is absent or false.
+ * Cancellation is best effort and never awaited on a hostile stream.
+ */
+export async function readRelayBody(request: Request, signal: AbortSignal = AbortSignal.any([
+  request.signal, AbortSignal.timeout(RELAY_BODY_TIMEOUT_MS),
+])): Promise<{ bytes: Uint8Array } | { status: 400 | 408 | 413 }> {
+  if (signal.aborted) return { status: 408 };
+  const length = request.headers.get('content-length');
+  if (length !== null) {
+    if (!/^\d+$/.test(length)) return { status: 400 };
+    if (Number(length) > RELAY_BODY_MAX) return { status: 413 };
+  }
+  if (!request.body) return { bytes: new Uint8Array(0) };
+  const reader = request.body.getReader();
+  const bytes = new Uint8Array(RELAY_BODY_MAX);
+  let used = 0;
+  const cancel = () => { void reader.cancel().catch(() => {}); };
+  signal.addEventListener('abort', cancel, { once: true });
+  try {
+    if (signal.aborted) { cancel(); return { status: 408 }; }
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (signal.aborted) return { status: 408 };
+      if (done) return { bytes: bytes.subarray(0, used) };
+      if (value.byteLength > RELAY_BODY_MAX - used) { cancel(); return { status: 413 }; }
+      bytes.set(value, used);
+      used += value.byteLength;
+    }
+  } catch { return { status: signal.aborted ? 408 : 400 }; }
+  finally {
+    signal.removeEventListener('abort', cancel);
+    reader.releaseLock();
+  }
+}
+
 /**
  * A push from Fedizen to the relay. Answers 201 when handled (even when no device took it), 404 for an unknown relay,
  * 401 when the VAPID signature isn't Fedizen's, 400 for a message that doesn't decrypt.
@@ -251,17 +289,25 @@ export async function relay(relayId: string, request: Request): Promise<Response
   const v = vapid();
   if (!v || !/^[A-Za-z0-9_-]{22,64}$/.test(relayId)) return new Response(null, { status: 404 });
   if ((request.headers.get('content-encoding') ?? '').toLowerCase() !== 'aes128gcm') return new Response(null, { status: 415 });
-  const len = Number(request.headers.get('content-length') ?? '0');
-  if (len > 8192) return new Response(null, { status: 413 });
-  const db = await admin();
-  const { data, error } = await db.from('atlas_push_relays').select('*').eq('relay_id', relayId).abortSignal(bounded()).maybeSingle();
-  if (error) return new Response(null, { status: 503 });
-  const row = data as RelayRow | null;
+  const declared = request.headers.get('content-length');
+  if (declared !== null && (!/^\d+$/.test(declared) || Number(declared) > RELAY_BODY_MAX))
+    return new Response(null, { status: /^\d+$/.test(declared) ? 413 : 400 });
+  let db: Awaited<ReturnType<typeof admin>>, row: RelayRow | null;
+  try {
+    db = await admin();
+    const { data, error } = await db.from('atlas_push_relays').select('*').eq('relay_id', relayId).abortSignal(bounded()).maybeSingle();
+    if (error) return new Response(null, { status: 503 });
+    row = data as RelayRow | null;
+  } catch { return new Response(null, { status: 503 }); }
   if (!row || !row.grant_generation || !row.grant_sha256) return new Response(null, { status: 404 });
-  // Only Fedizen's signature counts (its key comes back when subscribing); without one, nothing is accepted.
-  if (!row.server_key || !(await verifyVapid(request.headers.get('authorization'), request.headers.get('crypto-key'), unb64u(row.server_key), new URL(request.url).origin))) return new Response(null, { status: 401 });
-  const body = new Uint8Array(await request.arrayBuffer());
-  if (body.length > 8192) return new Response(null, { status: 413 });
+  // Validate the provider signature before consuming any untrusted body.
+  try {
+    if (!row.server_key || !(await verifyVapid(request.headers.get('authorization'), request.headers.get('crypto-key'), unb64u(row.server_key), new URL(request.url).origin)))
+      return new Response(null, { status: 401 });
+  } catch { return new Response(null, { status: 401 }); }
+  const read = await readRelayBody(request);
+  if ('status' in read) return new Response(null, { status: read.status });
+  const body = read.bytes;
   let notice: ReturnType<typeof safeNotice>;
   try {
     const plain = await decryptPush(body, await relayPrivate(row, v), unb64u(row.public_key), unb64u(row.auth_secret));
