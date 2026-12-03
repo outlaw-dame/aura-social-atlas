@@ -527,6 +527,7 @@ export const tagFeed: Impl<typeof TagFeed> = {
 export const spotlight: Impl<typeof Spotlight> = {
   getSpotlight: () => ({ items: SPOTLIGHT, bonfireCount: 1 }),
   getSpotlightTrends: () => ({ items: [] }),
+  getHiddenAccounts: () => ({ state: 'ready' as const, accounts: [...blocked, ...muted].map(p => p.handle.replace(/^@/, '').toLowerCase()) }),
 };
 export const translation: Impl<typeof Translation> = {
   getTranslationKeys: () => ({ serverKeys: true, deepl: null }),

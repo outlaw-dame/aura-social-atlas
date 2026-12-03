@@ -12,7 +12,7 @@ import { extractHashtags, hashtagLabel, hashtagUrl, linkifyHashtags, TagText } f
 import { DesktopCollections } from './CollectionsDesktop';
 import { DesktopCircles, DesktopSaved } from './SavedAndCircles';
 import { FeedPostCard, useFeedPostActions } from './FeedPostCard';
-import { FilterPlaceProvider } from './useIntelligence';
+import { FilterPlaceProvider, useVisibleGroups } from './useIntelligence';
 import { OlderFooter } from './OlderFooter';
 import { useLoadMoreSentinel } from './useOlderPages';
 import { useMyActivity, useMyGroups } from './useMyActivity';
@@ -210,12 +210,14 @@ function MyActivity({ filter, empty }: { filter: ActivityFilter | 'media'; empty
 /** The groups you've joined on Fedizen. */
 function MyGroups({ empty }: { empty: React.ReactNode }) {
   const q = useMyGroups(true);
+  // Your filters apply to your own groups' names too.
+  const groups = useVisibleGroups(q.data?.groups ?? NO_GROUPS, 'account');
   if (q.isLoading) return <p className="flex items-center gap-2 py-8 text-sm text-muted-foreground"><Loader2 className="size-4 animate-spin" />Loading your groups…</p>;
   if (q.isError || q.data?.error) return <p className="py-8 text-sm text-muted-foreground">Fedizen couldn’t list your groups right now. <Button variant="link" size="sm" className="px-1" onClick={() => q.refetch()}>Try again</Button></p>;
-  const groups = q.data?.groups ?? [];
   if (!groups.length) return <>{empty}</>;
   return <>
     <ul className="grid grid-cols-[minmax(0,1fr)] gap-3 sm:grid-cols-2">{groups.map(g => <li key={g.id}><GroupCard g={g} /></li>)}</ul>
     {q.data && !q.data.complete && <p className="mt-4 text-xs text-muted-foreground">Fedizen is still checking some groups; more may appear shortly.</p>}
   </>;
 }
+const NO_GROUPS: import('@/lib/groups').Group[] = [];

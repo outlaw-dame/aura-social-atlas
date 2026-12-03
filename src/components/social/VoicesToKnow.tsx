@@ -15,6 +15,10 @@ import { VoiceAvatar } from './VoiceAvatar';
 import { VoiceCopy, useVoiceTranslationService } from './VoiceCopy';
 export { compactCount } from '@/lib/voices-format';
 import { readKeptPublic, writeKeptPublic } from '@/lib/kept-public';
+import { useVisibleItems, type ItemSubject } from './useVisibleItems';
+
+/** A suggested voice as your filters read it: its name, topic and bio, by its handle. */
+const voiceSubject = (v: Voice): ItemSubject => ({ id: `voice:${v.id}`, paragraphs: [v.name, v.topic, v.bio].filter(Boolean), handle: v.handle });
 
 const DAY = 24 * 3_600_000;
 
@@ -102,20 +106,24 @@ export function useVoicesToKnow() {
   });
   const activityDates = Object.assign({}, ...activityReads.map(read => read.data ?? {})) as Record<string, string | null>;
   const activeCandidates = recentlyActiveVoices(candidatePool, activityDates, clockNow);
-  const all: Voice[] = followStatus === 'public' ? activeCandidates
+  const eligible: Voice[] = useMemo(() => followStatus === 'public' ? activeCandidates
     : followStatus === 'verified'
       ? notFollowed(activeCandidates, followed?.handles ?? [], locallyExcluded)
-      : [];
+      : [], [followStatus, activeCandidates, followed?.handles, locallyExcluded]);
+  // Your filters, blocked servers, and the people you block or mute on Fedizen apply to suggestions too.
+  const moderation = useVisibleItems(eligible, voiceSubject);
+  const all = moderation.shown;
 
   // Fetch just the next bounded verification tranche when too few genuinely
   // active creators are known. Never scan every remote server per page load.
   const activityBusy = activityReads.some(read => read.isFetching || read.isPending);
   const eligibleInCategory = kind === 'all' ? all.length : all.filter(v => categoryOf(v) === kind).length;
   useEffect(() => {
-    if (!canVerify || activityBusy || eligibleInCategory >= (kind === 'all' ? 18 : 6)) return;
+    // Not while the block and mute lists are still read (nothing is shown then): that would read every tranche at once.
+    if (!canVerify || activityBusy || moderation.status !== 'ready' || eligibleInCategory >= (kind === 'all' ? 18 : 6)) return;
     const next = Math.min(96, candidatePool.length);
     if (checkedCandidateLimit < next) setCheckedCandidateLimit(n => Math.min(next, n + 24));
-  }, [canVerify, activityBusy, eligibleInCategory, checkedCandidateLimit, candidatePool.length, kind]);
+  }, [canVerify, activityBusy, moderation.status, eligibleInCategory, checkedCandidateLimit, candidatePool.length, kind]);
   // Date math must change while the app remains open overnight, not merely
   // when the build was released or the directory happened to be cached.
   useEffect(() => {
@@ -141,6 +149,8 @@ export function useVoicesToKnow() {
     voices: voicesPage(page, list).map(v => ({ ...v, avatar: v.avatar ?? avatars?.[v.id] ?? undefined, inAtlas: !!parseHandle(v.handle) })),
     fedidbDown: !!data && kind === 'popular' && !data.sources.fedidb,
     activityChecking: canVerify && activityBusy,
+    /** The block and mute lists: suggestions wait for them ('checking') and pause without them ('unavailable'). */
+    moderationStatus: moderation.status, retryModeration: moderation.retry,
     translation,
     followStatus, retryFollows: () => { forceNextFollowRead.current = true; void refetchFollows(); },
   };
@@ -148,7 +158,7 @@ export function useVoicesToKnow() {
 
 /** Rotating list of real open-web voices, six at a time; filter by kind. Each opens its profile in Atlas. */
 export function VoicesToKnow() {
-  const { kind, setKind, page, pages, next: nextPage, open, voices, fedidbDown, activityChecking, followStatus, retryFollows, translation } = useVoicesToKnow();
+  const { kind, setKind, page, pages, next: nextPage, open, voices, fedidbDown, activityChecking, followStatus, retryFollows, translation, moderationStatus, retryModeration } = useVoicesToKnow();
   return <div>
     <div role="tablist" aria-label="Kinds of voices" className="mb-3 flex flex-wrap gap-1.5">
       {VOICE_CATEGORIES.map(c => <button key={c.id} type="button" role="tab" aria-selected={kind === c.id} onClick={() => setKind(c.id)}
@@ -160,8 +170,10 @@ export function VoicesToKnow() {
     </div>
     {followStatus === 'checking' && <p className="text-xs text-muted-foreground">Checking your Fedizen following list before suggesting new creators…</p>}
     {followStatus === 'unavailable' && <p className="text-xs text-muted-foreground">Your complete Fedizen following list is unavailable, so Atlas has paused personalized suggestions rather than recommending accounts you already follow. <button type="button" onClick={retryFollows} className="underline">Retry</button></p>}
+    {moderationStatus === 'checking' && <p className="text-xs text-muted-foreground">Checking who you block and mute before suggesting creators…</p>}
+    {moderationStatus === 'unavailable' && <p className="text-xs text-muted-foreground">Atlas couldn’t read your complete block and mute lists, so suggestions are paused. <button type="button" onClick={retryModeration} className="underline">Retry</button></p>}
     {activityChecking && !voices.length && followStatus !== 'unavailable' && <p className="text-xs text-muted-foreground">Checking creators’ recent public posts before recommending them…</p>}
-    {!activityChecking && !voices.length && (followStatus === 'public' || followStatus === 'verified') && <p className="text-xs text-muted-foreground">No recently active public creators could be verified from the available directories.</p>}
+    {!activityChecking && !voices.length && moderationStatus === 'ready' && (followStatus === 'public' || followStatus === 'verified') && <p className="text-xs text-muted-foreground">No recently active public creators could be verified from the available directories.</p>}
     <ul className="space-y-5">{voices.map(v => {
       return <li key={v.id} className="border-b border-border pb-5 animate-in fade-in duration-500">
         <button type="button" onClick={() => open(v)} className="group flex w-full items-start gap-3 text-left" aria-label={`${v.name} on ${v.network}`}>

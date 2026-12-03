@@ -14,6 +14,7 @@ import { MobilePostCard, useMobilePostActions } from './MobilePostCard';
 import { GroupAvatar } from './Groups';
 import { useMyActivity, useMyGroups } from '@/components/social/useMyActivity';
 import { FEED_PROBLEM } from '@/components/social/useFeeds';
+import { useVisibleGroups } from '@/components/social/useIntelligence';
 import { groupMembersLine, type Group } from '@/lib/groups';
 import { activityLabel, DEFAULT_ACTIVITY_FILTER, type ActivityFilter } from '@/components/social/profile-sections';
 
@@ -219,9 +220,9 @@ function MyActivityList({ filter, empty }: { filter: ActivityFilter | 'media'; e
 /** The groups you've joined on Fedizen. */
 function MyGroupsList({ onOpen, empty }: { onOpen?: (g: Group) => void; empty: ReactNode }) {
   const q = useMyGroups(true);
+  const groups = useVisibleGroups(q.data?.groups ?? NO_GROUPS, 'account');
   if (q.isLoading) return <div className="atlas-profile-empty"><Preloader /></div>;
   if (q.isError || q.data?.error) return <Block><p>Fedizen couldn’t list your groups right now.</p><Button small onClick={() => q.refetch()}>Try again</Button></Block>;
-  const groups = q.data?.groups ?? [];
   if (!groups.length) return <>{empty}</>;
   return <List strong inset dividers mediaList>
     {groups.map(g => <ListItem key={g.id} link="#" title={g.name} subtitle={groupMembersLine(g) || undefined} text={g.summary[0]} onClick={() => onOpen?.(g)}>
@@ -229,3 +230,4 @@ function MyGroupsList({ onOpen, empty }: { onOpen?: (g: Group) => void; empty: R
     </ListItem>)}
   </List>;
 }
+const NO_GROUPS: Group[] = [];

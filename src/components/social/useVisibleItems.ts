@@ -1,0 +1,76 @@
+import { useMemo } from 'react';
+import { useQuery } from '@tanstack/react-query';
+import { useServerFn } from '@tanstack/react-start';
+import type { FilterablePost, FilterPlace } from '@/lib/content-filter';
+import { normalizedAccount } from '@/lib/spotlight-curation';
+import { getHiddenAccounts, type HiddenAccounts } from '@/lib/spotlight.functions';
+import { useAtlasAuth } from './AuthState';
+import { useFilteredOut } from './useIntelligence';
+import { hiddenAccountsKey } from './originRepliesCache';
+
+export type ItemSubject = FilterablePost & { handle?: string };
+
+/** Where the reader's block and mute lists stand. `checking` and `unavailable` show nothing: never a list read without them. */
+export type HiddenStatus = 'ready' | 'checking' | 'unavailable';
+
+/** Whether an item survives: no hiding or warning filter (or blocked server) matched it, and its author isn't someone you block or mute. */
+export function keepItem(subject: ItemSubject, filteredOut: ReadonlySet<string>, people: ReadonlySet<string>): boolean {
+  if (filteredOut.has(subject.id)) return false;
+  const who = subject.handle ? normalizedAccount(subject.handle) : null;
+  return !(who && people.has(who));
+}
+
+/** What the server's answer means for a list: whose posts to leave out, or that the list must wait. */
+export function hiddenFrom(signedIn: boolean, answer: HiddenAccounts | undefined, failed: boolean): { status: HiddenStatus; people: ReadonlySet<string> } {
+  if (!signedIn) return { status: 'ready', people: NO_ONE };
+  if (failed) return { status: 'unavailable', people: NO_ONE };
+  if (!answer) return { status: 'checking', people: NO_ONE };
+  if (answer.state === 'not-connected') return { status: 'ready', people: NO_ONE };
+  if (answer.state === 'unavailable') return { status: 'unavailable', people: NO_ONE };
+  return { status: 'ready', people: new Set(answer.accounts) };
+}
+const NO_ONE: ReadonlySet<string> = new Set();
+
+/**
+ * Everyone you block or mute on Fedizen — the complete lists, every page, read exactly as Spotlight reads them and
+ * shared with it (getHiddenAccounts). Signed out, or without Fedizen connected, there is no one.
+ */
+export function useHiddenAccounts() {
+  const { user } = useAtlasAuth();
+  const id = user?.id;
+  const read = useServerFn(getHiddenAccounts);
+  const q = useQuery({
+    queryKey: hiddenAccountsKey(id),
+    queryFn: () => { if (!id) throw new Error('Atlas user is not signed in.'); return read({ data: { expectedAtlasUserId: id } }); },
+    enabled: !!id,
+    // The server keeps them 3 minutes; a change made on Fedizen itself shows within that, as in Spotlight.
+    staleTime: 60_000, refetchInterval: 3 * 60_000, refetchOnWindowFocus: 'always', retry: 1,
+  });
+  const { status, people } = useMemo(() => hiddenFrom(!!id, q.data, q.isError), [id, q.data, q.isError]);
+  return { status, people, retry: () => void q.refetch() };
+}
+
+/**
+ * Things Atlas shows that aren't Fedizen timeline posts — Voices to know, Fedizen's articles, relay discovery — read
+ * the way posts are: left out when a keyword filter that hides or warns matches their words, when their author's
+ * server is one you block, or when you block or mute their author on Fedizen. (Fedizen leaves blocked and muted people
+ * out of its own timelines; these lists come from elsewhere, so Atlas does it.) Until the block and mute lists are
+ * known, nothing is shown (`status`). `subjectOf` must be stable (a module-level function), its ids unique.
+ */
+export function useVisibleItems<T>(items: readonly T[], subjectOf: (item: T) => ItemSubject, place: FilterPlace = 'public') {
+  const hidden = useHiddenAccounts();
+  const subjects = useMemo(() => items.map(subjectOf), [items, subjectOf]);
+  const out = useFilteredOut(subjects, place);
+  const shown = useMemo(() => {
+    if (hidden.status !== 'ready') return [] as T[];
+    if (!out.size && !hidden.people.size) return [...items];
+    return items.filter((_, i) => keepItem(subjects[i]!, out, hidden.people));
+  }, [items, subjects, out, hidden.status, hidden.people]);
+  return {
+    shown,
+    /** How many your filters and blocks left out (0 while the lists are still being read). */
+    hidden: hidden.status === 'ready' ? items.length - shown.length : 0,
+    status: hidden.status,
+    retry: hidden.retry,
+  };
+}
