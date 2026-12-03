@@ -111,6 +111,20 @@ describe('owner-private endpoint drift prevention', () => {
     }
   });
 
+  test('profile activity always derives its account from Fedizen and clears profile data on disconnect', () => {
+    const source=readFileSync('src/lib/fedizen.functions.ts','utf8');
+    const section=routeOf(source,'getMyActivity');
+    expect(section).toContain('me.extend({ max: z.string().min(1).max(512).optional() }).strict()');
+    expect(section).not.toContain('data.accountId');
+    expect(section).toContain('const id = viewer.id;');
+    expect(section.indexOf('matchesLinkedFedizenHandle(t.account_handle, viewer.handle)')).toBeLessThan(section.indexOf('const r = await fedizenGet'));
+    const client=readFileSync('src/components/social/useFedizen.ts','utf8');
+    const disconnect=client.slice(client.indexOf('    disconnect: async () => {'));
+    for (const key of ['fedizen-my-activity', 'fedizen-my-groups']) {
+      expect(disconnect).toContain(`['${key}', id]`);
+    }
+  });
+
   test('provider-wide revision contract is present on main but never falsely marked implemented', () => {
     expect(existsSync('docs/FEDIZEN_VIEWER_FEED_REVISION_CONTRACT.md')).toBe(true);
     const text=readFileSync('docs/FEDIZEN_VIEWER_FEED_REVISION_CONTRACT.md','utf8');
