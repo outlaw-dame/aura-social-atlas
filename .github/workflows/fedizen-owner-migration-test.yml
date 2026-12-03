@@ -16,6 +16,11 @@ on:
       - 'supabase/migrations/20261201233000_atlas_live_owner_grant_signals.sql'
       - 'scripts/test-atlas-live-owner-signal-postgres.mjs'
       - 'scripts/test-fedizen-owner-batch-witness-postgres.mjs'
+      - 'scripts/test-fedizen-owner-dispatch-processes.ts'
+      - 'src/lib/owner-read-dispatch.server.ts'
+      - 'src/lib/owner-personal-read.server.ts'
+      - 'src/lib/fedizen-owner-batch-witness.server.ts'
+      - 'src/integrations/supabase/request-session.server.ts'
       - 'supabase/migrations/20261201091500_fedizen_shared_instance_budget.sql'
       - 'scripts/test-fedizen-shared-budget-postgres.mjs'
       - 'supabase/migrations/20261202060000_fedizen_shared_budget_classes.sql'
@@ -44,6 +49,11 @@ on:
       - 'supabase/migrations/20261201233000_atlas_live_owner_grant_signals.sql'
       - 'scripts/test-atlas-live-owner-signal-postgres.mjs'
       - 'scripts/test-fedizen-owner-batch-witness-postgres.mjs'
+      - 'scripts/test-fedizen-owner-dispatch-processes.ts'
+      - 'src/lib/owner-read-dispatch.server.ts'
+      - 'src/lib/owner-personal-read.server.ts'
+      - 'src/lib/fedizen-owner-batch-witness.server.ts'
+      - 'src/integrations/supabase/request-session.server.ts'
       - 'supabase/migrations/20261201091500_fedizen_shared_instance_budget.sql'
       - 'scripts/test-fedizen-shared-budget-postgres.mjs'
       - 'supabase/migrations/20261202060000_fedizen_shared_budget_classes.sql'
@@ -125,3 +135,8 @@ jobs:
         env:
           ATLAS_MIGRATION_TEST_DATABASE_URL: postgres://postgres:temporary-ci-only@localhost:5432/atlas_migration_test
         run: bun scripts/test-atlas-push-consent-postgres.mjs
+
+      - name: Exercise two isolated runtime processes against canonical SQL with synthetic provider
+        env:
+          ATLAS_MIGRATION_TEST_DATABASE_URL: postgres://postgres:temporary-ci-only@localhost:5432/atlas_migration_test
+        run: bun scripts/test-fedizen-owner-dispatch-processes.ts

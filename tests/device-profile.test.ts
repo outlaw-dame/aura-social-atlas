@@ -259,3 +259,35 @@ describe("layout never depends on device identity", () => {
     expect(p.form).toBe("iphone-duo");
   });
 });
+
+describe("iPhone Duo as Safari really reports it", () => {
+  // On hardware and in Xcode 27.1's simulator, `screen` keeps the cover display's size after unfolding
+  // (screen.width 466), so the display in use comes from the window: inner 669 × 825 upright, 951 × 543 sideways.
+  const stuck = { ua: UA.iphone, ...touch, screenW: 466, screenH: 678 };
+  test("unfolded upright: inner display, regular layout with the rail", () => {
+    const p = detectProfile(env(stuck, 669, 825));
+    expect([p.form, p.fold, p.layout, p.nav, p.panes]).toEqual(["iphone-duo", "open", "regular", "rail", "single"]);
+  });
+  test("unfolded sideways: two panes like the desktop page", () => {
+    const p = detectProfile(env(stuck, 951, 543, { landscape: true }));
+    expect([p.fold, p.layout, p.nav, p.panes]).toEqual(["open", "regular", "rail", "flat"]);
+  });
+  test("folded: cover display, tab bar", () => {
+    expect(detectProfile(env(stuck, 382, 580)).fold).toBe("cover");
+    const side = detectProfile(env(stuck, 678, 340, { landscape: true }));
+    expect([side.fold, side.layout, side.nav]).toEqual(["cover", "compact", "tabbar-side"]);
+  });
+  test("Split View on the inner display is still told apart", () => {
+    expect(detectProfile(env(stuck, 385, 609, { landscape: true })).fold).toBe("split");
+  });
+});
+
+describe("watching the device", () => {
+  test("re-reads after the window settles, watches the root element's size, and reports only real changes", () => {
+    const src = require("node:fs").readFileSync("src/lib/device-profile.ts", "utf8");
+    expect(src).toContain("export const SETTLE_MS = [150, 400, 1000] as const;");
+    expect(src).toContain("settle = SETTLE_MS.map((ms) => setTimeout(schedule, ms));");
+    expect(src).toContain("ro?.observe(document.documentElement);");
+    expect(src).toContain("if (key === last) return;");
+  });
+});
