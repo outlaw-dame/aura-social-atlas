@@ -43,6 +43,7 @@ import { Route as ApiAssistantResumeRouteImport } from './routes/api/assistant/r
 import { Route as ApiAssistantStopRouteImport } from './routes/api/assistant/stop'
 import { Route as ApiLiveStreamHubIdRouteImport } from './routes/api/live-stream/$hubId'
 import { Route as ApiLiveStreamSessionRouteImport } from './routes/api/live-stream/session'
+import { Route as ApiLiveStreamWatchRouteImport } from './routes/api/live-stream/watch'
 import { Route as ApiAssistantStreamStreamIdRouteImport } from './routes/api/assistant/stream.$streamId'
 import { Route as ApiPushRelayIdRouteImport } from './routes/api/push/relay.$id'
 
@@ -216,6 +217,11 @@ const ApiLiveStreamSessionRoute = ApiLiveStreamSessionRouteImport.update({
   path: '/api/live-stream/session',
   getParentRoute: () => rootRouteImport,
 } as any)
+const ApiLiveStreamWatchRoute = ApiLiveStreamWatchRouteImport.update({
+  id: '/api/live-stream/watch',
+  path: '/api/live-stream/watch',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const ApiAssistantStreamStreamIdRoute =
   ApiAssistantStreamStreamIdRouteImport.update({
     id: '/api/assistant/stream/$streamId',
@@ -263,6 +269,7 @@ export interface FileRoutesByFullPath {
   '/api/assistant/stop': typeof ApiAssistantStopRoute
   '/api/live-stream/$hubId': typeof ApiLiveStreamHubIdRoute
   '/api/live-stream/session': typeof ApiLiveStreamSessionRoute
+  '/api/live-stream/watch': typeof ApiLiveStreamWatchRoute
   '/api/assistant/stream/$streamId': typeof ApiAssistantStreamStreamIdRoute
   '/api/push/relay/$id': typeof ApiPushRelayIdRoute
 }
@@ -300,6 +307,7 @@ export interface FileRoutesByTo {
   '/api/assistant/stop': typeof ApiAssistantStopRoute
   '/api/live-stream/$hubId': typeof ApiLiveStreamHubIdRoute
   '/api/live-stream/session': typeof ApiLiveStreamSessionRoute
+  '/api/live-stream/watch': typeof ApiLiveStreamWatchRoute
   '/api/assistant/stream/$streamId': typeof ApiAssistantStreamStreamIdRoute
   '/api/push/relay/$id': typeof ApiPushRelayIdRoute
 }
@@ -339,6 +347,7 @@ export interface FileRoutesById {
   '/api/assistant/stop': typeof ApiAssistantStopRoute
   '/api/live-stream/$hubId': typeof ApiLiveStreamHubIdRoute
   '/api/live-stream/session': typeof ApiLiveStreamSessionRoute
+  '/api/live-stream/watch': typeof ApiLiveStreamWatchRoute
   '/api/assistant/stream/$streamId': typeof ApiAssistantStreamStreamIdRoute
   '/api/push/relay/$id': typeof ApiPushRelayIdRoute
 }
@@ -379,6 +388,7 @@ export interface FileRouteTypes {
     | '/api/assistant/stop'
     | '/api/live-stream/$hubId'
     | '/api/live-stream/session'
+    | '/api/live-stream/watch'
     | '/api/assistant/stream/$streamId'
     | '/api/push/relay/$id'
   fileRoutesByTo: FileRoutesByTo
@@ -416,6 +426,7 @@ export interface FileRouteTypes {
     | '/api/assistant/stop'
     | '/api/live-stream/$hubId'
     | '/api/live-stream/session'
+    | '/api/live-stream/watch'
     | '/api/assistant/stream/$streamId'
     | '/api/push/relay/$id'
   id:
@@ -454,6 +465,7 @@ export interface FileRouteTypes {
     | '/api/assistant/stop'
     | '/api/live-stream/$hubId'
     | '/api/live-stream/session'
+    | '/api/live-stream/watch'
     | '/api/assistant/stream/$streamId'
     | '/api/push/relay/$id'
   fileRoutesById: FileRoutesById
@@ -486,6 +498,7 @@ export interface RootRouteChildren {
   ApiAssistantStopRoute: typeof ApiAssistantStopRoute
   ApiLiveStreamHubIdRoute: typeof ApiLiveStreamHubIdRoute
   ApiLiveStreamSessionRoute: typeof ApiLiveStreamSessionRoute
+  ApiLiveStreamWatchRoute: typeof ApiLiveStreamWatchRoute
   ApiAssistantStreamStreamIdRoute: typeof ApiAssistantStreamStreamIdRoute
   ApiPushRelayIdRoute: typeof ApiPushRelayIdRoute
 }
@@ -730,6 +743,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ApiLiveStreamSessionRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/api/live-stream/watch': {
+      id: '/api/live-stream/watch'
+      path: '/api/live-stream/watch'
+      fullPath: '/api/live-stream/watch'
+      preLoaderRoute: typeof ApiLiveStreamWatchRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/api/assistant/stream/$streamId': {
       id: '/api/assistant/stream/$streamId'
       path: '/api/assistant/stream/$streamId'
@@ -799,19 +819,10 @@ const rootRouteChildren: RootRouteChildren = {
   ApiAssistantStopRoute: ApiAssistantStopRoute,
   ApiLiveStreamHubIdRoute: ApiLiveStreamHubIdRoute,
   ApiLiveStreamSessionRoute: ApiLiveStreamSessionRoute,
+  ApiLiveStreamWatchRoute: ApiLiveStreamWatchRoute,
   ApiAssistantStreamStreamIdRoute: ApiAssistantStreamStreamIdRoute,
   ApiPushRelayIdRoute: ApiPushRelayIdRoute,
 }
 export const routeTree = rootRouteImport
   ._addFileChildren(rootRouteChildren)
   ._addFileTypes<FileRouteTypes>()
-
-import type { getRouter } from './router.tsx'
-import type { startInstance } from './start.ts'
-declare module '@tanstack/react-start' {
-  interface Register {
-    ssr: true
-    router: Awaited<ReturnType<typeof getRouter>>
-    config: Awaited<ReturnType<typeof startInstance.getOptions>>
-  }
-}

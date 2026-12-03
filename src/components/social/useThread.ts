@@ -6,11 +6,11 @@ import { getOriginReplies } from '@/lib/origin-replies.functions';
 import { originOf, repliesFedizenLacks } from '@/lib/origin-replies';
 import type { FedizenPost } from '@/lib/fedizen-feed';
 import { buildThread, type ReplySort } from '@/lib/thread';
-import { nextReadIn, reconcile, touches, withDeleted, type ThreadData } from '@/lib/thread-live';
+import { nextReadIn, reconcile, sigOfThread, touches, withDeleted, type ThreadData } from '@/lib/thread-live';
 import { useAtlasAuth } from './AuthState';
 import { getFedizenStatus } from '@/lib/fedizen.functions';
 import { fullAcct } from '@/lib/fedizen-feed';
-import { LIVE_NOTICE_EVENT, LIVE_POST_EVENT } from './LiveUpdates';
+import { LIVE_NOTICE_EVENT, LIVE_POST_EVENT, LIVE_THREAD_EVENT, useLiveState, watchConversationLive } from './LiveUpdates';
 import { deletedPosts } from './useOwnPosts';
 
 const SORT_KEY = 'atlas.thread.sort';
@@ -20,9 +20,13 @@ function savedSort(): ReplySort {
 
 // While a conversation is open and on screen it's read again every CHECK_MS (thread-live.ts): Fedizen's live stream
 // only carries posts that land in the reader's Home and their notifications, not a stranger's reply in someone else's
-// thread. A read that didn't come back whole is tried again after 4 s and 12 s first (nextReadIn).
+// thread. Where the person has a live hub (Durable Streams), the hub watches the conversation instead, once for all
+// their tabs, and says when it changed (LIVE_THREAD_EVENT); then the tab's own reads are a safety net
+// (WATCHED_CHECK_MS). A read that didn't come back whole is tried again after 4 s and 12 s first (nextReadIn).
 /** Live events in a burst lead to one read. */
 const SETTLE_MS = 800;
+/** The hub's lease on a watched conversation is 90 s (live-hub.server.ts WATCH_LEASE_MS): renewed well before. */
+const WATCH_RENEW_MS = 60_000;
 
 const key = (p: FedizenPost) => p.statusId ?? p.id;
 
@@ -48,6 +52,8 @@ export function useThread(statusId: string | null, _seed?: FedizenPost) {
   // more of Atlas's minute with Fedizen); after that, reads only check for what's new. Trying again by hand is waiting too.
   const opened = useRef(false);
   const retryIn = useRef<number | undefined>(undefined);
+  // The person's live hub watches this conversation (it says when it changes): this tab's own reads are a safety net.
+  const watched = useRef(false);
   const q = useQuery({
     queryKey: ['fedizen-thread', id, statusId],
     queryFn: async () => {
@@ -61,7 +67,7 @@ export function useThread(statusId: string | null, _seed?: FedizenPost) {
     },
     enabled: !!id && !!statusId,
     staleTime: 0, gcTime: 0, refetchOnMount: 'always', retry: false,
-    refetchInterval: () => nextReadIn(failures.current, retryIn.current),
+    refetchInterval: () => nextReadIn(failures.current, retryIn.current, watched.current),
   });
   const [sort, setSortState] = useState<ReplySort>(savedSort);
   const setSort = (s: ReplySort) => { setSortState(s); try { localStorage.setItem(SORT_KEY, s); } catch { /* per-device convenience only */ } };
@@ -117,10 +123,47 @@ export function useThread(statusId: string | null, _seed?: FedizenPost) {
       const p = (e as CustomEvent<{ post?: FedizenPost }>).detail?.post;
       if (p && viewRef.current && touches(viewRef.current.data, p)) soon();
     };
+    const onThread = (e: Event) => { if ((e as CustomEvent<{ statusId?: string }>).detail?.statusId === statusId) soon(); };
     window.addEventListener(LIVE_POST_EVENT, onPost);
     window.addEventListener(LIVE_NOTICE_EVENT, soon);
-    return () => { clearTimeout(timer); window.removeEventListener(LIVE_POST_EVENT, onPost); window.removeEventListener(LIVE_NOTICE_EVENT, soon); };
+    window.addEventListener(LIVE_THREAD_EVENT, onThread);
+    return () => {
+      clearTimeout(timer);
+      window.removeEventListener(LIVE_POST_EVENT, onPost); window.removeEventListener(LIVE_NOTICE_EVENT, soon); window.removeEventListener(LIVE_THREAD_EVENT, onThread);
+    };
   }, [statusId, refetch]);
+
+  // Ask the person's live hub to watch it once it has been read whole (the hub starts from what this tab read), renew
+  // the lease every minute while it stays open and the hub is being read, and stop when it closes.
+  const live = useLiveState();
+  const hub = live.connected ? live.hub : null;
+  // Only a read made on this mount counts (main #366: nothing shown or watched from another query's last payload).
+  const whole = q.isFetchedAfterMount && q.isSuccess && !!q.data?.post && !q.data.error;
+  const sigRef = useRef<string | undefined>(undefined);
+  sigRef.current = whole && q.data ? sigOfThread(q.data) : sigRef.current;
+  // Read whole at least once (a later failed read doesn't stop the watch: the hub keeps trying too).
+  const [readWhole, setReadWhole] = useState<string | null>(null);
+  useEffect(() => { if (whole && statusId) setReadWhole(statusId); }, [whole, statusId]);
+  const ready = !!statusId && readWhole === statusId;
+  useEffect(() => {
+    if (!id || !statusId || !hub || !ready) return;
+    let stopped = false;
+    // This tab's own lease: another tab closing the same conversation doesn't end the watch for this one.
+    const sub = crypto.randomUUID();
+    // Every renewal says what this tab last read, so a watch the hub has to start again starts from it, not blind.
+    const ask = async () => {
+      const ok = await watchConversationLive(hub, statusId, sub, true, sigRef.current);
+      if (!stopped) watched.current = ok;
+    };
+    void ask();
+    const renew = setInterval(() => void ask(), WATCH_RENEW_MS);
+    return () => {
+      stopped = true;
+      clearInterval(renew);
+      watched.current = false;
+      void watchConversationLive(hub, statusId, sub, false);
+    };
+  }, [id, statusId, hub, ready]);
 
   const current = id && q.isFetchedAfterMount && q.isSuccess && q.data?.post && view?.id === statusId ? view : null;
   // A cached feed seed (even from this user) can precede an external block,

@@ -55,3 +55,23 @@ describe('a conversation kept up to date while open', () => {
     ok(!touches(shown, post('y', 'eve', 'elsewhere')));
   });
 });
+
+describe('watched by the live hub', () => {
+  test('the tab and the hub fingerprint a conversation the same way (ids and edits, in order; not counts)', async () => {
+    const { conversationSig, sigOfThread } = await import('../src/lib/thread-live');
+    const a = post('a', 'ann'), b = post('b', 'ben', 'a', { editedAt: '2026-01-01T00:00:09.000Z' }), c = post('c', 'cy', 'b');
+    // The hub's side, from Fedizen's raw context: `<id>@<edited_at or ''>`.
+    strictEqual(sigOfThread({ ancestors: [a], descendants: [b, c] }), conversationSig(['a@'], ['b@2026-01-01T00:00:09.000Z', 'c@']));
+    ok(sigOfThread({ ancestors: [a], descendants: [b, c] }) !== sigOfThread({ ancestors: [a], descendants: [b] }));
+    ok(sigOfThread({ ancestors: [a], descendants: [b, c] }) !== sigOfThread({ ancestors: [a], descendants: [{ ...b, editedAt: '2026-01-02T00:00:00.000Z' }, c] }));
+    strictEqual(sigOfThread({ ancestors: [a], descendants: [b, c] }), sigOfThread({ ancestors: [a], descendants: [{ ...b, likes: 9 } as FedizenPost, c] }));
+    ok(/^[0-9]{1,6}\.[0-9]{1,6}\.[0-9a-z]{1,8}$/.test(sigOfThread({ ancestors: [a], descendants: [b, c] })));
+  });
+  test("while watched, the tab's own reads are a safety net; failures still retry soon", async () => {
+    const { nextReadIn, CHECK_MS, WATCHED_CHECK_MS } = await import('../src/lib/thread-live');
+    strictEqual(nextReadIn(0, undefined, true), WATCHED_CHECK_MS);
+    strictEqual(nextReadIn(0, undefined, false), CHECK_MS);
+    strictEqual(nextReadIn(1, undefined, true), 4_000);
+    strictEqual(nextReadIn(3, undefined, true), CHECK_MS);
+  });
+});

@@ -164,6 +164,8 @@ export type FedizenHome = {
    * server, home-keep.server.ts, or on this device): the page says how old it is and keeps checking for new posts.
    */
   savedAt?: number;
+  /** In the browser only: Home as kept on this device (home-snapshot.ts), shown until Fedizen answers. */
+  restored?: true;
 };
 export const getFedizenHome = createServerFn({ method: 'GET' }).middleware([requireSupabaseAuth])
   .inputValidator(d => z.object({ expectedAtlasUserId: z.string().uuid() }).parse(d))
@@ -526,12 +528,56 @@ export const setFedizenSaved = createServerFn({ method: 'POST' }).middleware([re
   });
 
 /** Like or boost a Fedizen post, or undo it. Answers with what Fedizen now says (flag and count) when it says. */
+/**
+ * Who may see a post, read now from Fedizen as the reader (GET /api/v1/statuses/:id, past any cache, with the room a
+ * waiting person gets). Bonfire's Mastodon API works it out from the post's boundaries
+ * (Mappers.Status map_visibility → Controlleds.list_preset_acl_ids_on_object), so this is Fedizen's own answer.
+ * Not from the live stream: Bonfire builds streamed statuses "lightweight", without reading boundaries, and calls
+ * every one public (bonfire_notify masto_streaming/event_formatter.ex; live.server.ts drops it).
+ * Call inside ownerPersonalRead, so the answer belongs to the grant that asked.
+ */
+type AudienceRead = { ok: true; visibility: z.infer<typeof AUDIENCE> } | { ok: false; error: Problem | 'not-found' | 'audience-unknown' };
+async function readAudience(token: string, id: string): Promise<AudienceRead> {
+  const { fedizenGet } = await import('./fedizen.server');
+  const r = await fedizenGet(token, `/api/v1/statuses/${id}`, { freshProvider: true, foreground: true }).catch(() => null);
+  if (!r) return { ok: false, error: 'unavailable' };
+  if (r.status === 404) return { ok: false, error: 'not-found' };
+  if (r.status !== 200) return { ok: false, error: problem(r.status) };
+  const seen = AUDIENCE.safeParse((r.data[0] as { visibility?: unknown } | undefined)?.visibility);
+  return seen.success ? { ok: true, visibility: seen.data } : { ok: false, error: 'audience-unknown' };
+}
+
+/** Who may see one post (readAudience), for a Reply, Boost or Quote tapped on a card that came without it. */
+export const getFedizenPostAudience = createServerFn({ method: 'GET' }).middleware([requireSupabaseAuth])
+  .inputValidator(d => me.extend({ statusId: ulid }).parse(d))
+  .handler(async ({ data, context }): Promise<AudienceRead> => {
+    assertFedizenSessionIntent(data.expectedAtlasUserId, context.userId);
+    const c = await connection(context.userId, false);
+    if ('error' in c) return { ok: false, error: c.error };
+    const { ownerPersonalRead } = await import('./owner-personal-read.server');
+    const authorized = await ownerPersonalRead<AudienceRead>(context.userId, c.grant, async () => {
+      return readAudience(c.token, data.statusId);
+    });
+    return authorized.ok ? authorized.value : { ok: false, error: 'unavailable' };
+  });
+
 export const setFedizenReaction = createServerFn({ method: 'POST' }).middleware([requireSupabaseAuth])
   .inputValidator(d => me.extend({ statusId: ulid, kind: z.enum(['like', 'boost']), on: z.boolean() }).parse(d))
-  .handler(async ({ data, context }): Promise<{ ok: true; on: boolean; count?: number } | { ok: false; error: Problem }> => {
+  .handler(async ({ data, context }): Promise<{ ok: true; on: boolean; count?: number } | { ok: false; error: Problem | 'not-boostable' | 'audience-unknown' }> => {
     assertFedizenSessionIntent(data.expectedAtlasUserId, context.userId);
     const c = await connection(context.userId, true);
     if ('error' in c) return { ok: false, error: c.error };
+    if (data.kind === 'boost' && data.on) {
+      // Only a public or quiet-public post may be boosted (Mastodon's rule; a boost shows the post to the booster's
+      // followers). Who may see it is read now from Fedizen as the reader, never taken from the card.
+      const { ownerPersonalRead } = await import('./owner-personal-read.server');
+      const proof = await ownerPersonalRead<AudienceRead>(context.userId, c.grant, async () => {
+      return readAudience(c.token, data.statusId);
+    });
+      const seen: AudienceRead = proof.ok ? proof.value : { ok: false, error: 'unavailable' };
+      if (!seen.ok) return { ok: false, error: seen.error === 'not-found' ? 'unavailable' : seen.error === 'audience-unknown' ? 'audience-unknown' : seen.error };
+      if (seen.visibility !== 'public' && seen.visibility !== 'unlisted') return { ok: false, error: 'not-boostable' };
+    }
     const verb = data.kind === 'like' ? (data.on ? 'favourite' : 'unfavourite') : (data.on ? 'reblog' : 'unreblog');
     const r = await c.send('POST', `/api/v1/statuses/${data.statusId}/${verb}`);
     if (r.status < 200 || r.status >= 300) return { ok: false, error: problem(r.status) };

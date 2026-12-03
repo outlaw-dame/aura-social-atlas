@@ -10,6 +10,7 @@ import { useShownPosts } from './useIntelligence';
 import { newPostFaces } from '@/lib/new-post-faces';
 import { LIVE_NOTICE_EVENT, LIVE_POST_EVENT, livePosts } from './LiveUpdates';
 import { useLoadMoreSentinel, useOlderPages } from './useOlderPages';
+import { VERIFY_PAGES, verifyView, type HomeSnapshot } from '@/lib/home-snapshot';
 
 const NO_POSTS: FedizenPost[] = [];
 
@@ -30,7 +31,8 @@ function preload(posts: FedizenPost[]) {
  * - the next older page is fetched before the reader reaches the end.
  * `list` is the feed's list element (to tell "at the top" and to scroll back to it).
  */
-export function useHomeTimeline(data: FedizenHome | undefined, enabled: boolean, list: RefObject<HTMLElement | null>, dataUpdatedAt = 0) {
+export function useHomeTimeline(data: FedizenHome | undefined, enabled: boolean, list: RefObject<HTMLElement | null>, dataUpdatedAt = 0,
+  kept?: { restored: HomeSnapshot | null; drop: () => void }) {
   const { user } = useAtlasAuth();
   const id = user?.id;
   const qc = useQueryClient();
@@ -43,12 +45,41 @@ export function useHomeTimeline(data: FedizenHome | undefined, enabled: boolean,
   const older = useOlderPages(key, data?.posts ?? NO_POSTS, data?.next,
     (max: string) => pageFn({ data: { expectedAtlasUserId: id!, max } }).catch(() => ({ posts: [] as FedizenPost[], error: 'unavailable' as const })),
     !!id && enabled);
-  const posts = useMemo(() => [...(data?.posts ?? []), ...older.posts], [data?.posts, older.posts]);
+  const fresh = useMemo(() => [...(data?.posts ?? []), ...older.posts], [data?.posts, older.posts]);
   const loadOlder = older.loadMore;
+  // Home kept on this device (lib/home-snapshot): shown as it was, then checked against each page Fedizen sends.
+  const keptPosts = kept?.restored?.posts;
+  // Kept posts below what Fedizen has answered for: older pages are read to check them (VERIFY_PAGES at most); after
+  // that many answered pages, any still not sent are taken as gone, so nothing old lingers.
+  const [olderChecks, setOlderChecks] = useState(0);
+  useEffect(() => { setOlderChecks(0); }, [keptPosts]);
+  const freshReady = !!data && !data.restored;
+  const settled = olderChecks >= VERIFY_PAGES && !older.loading && !older.failed;
+  const view = useMemo(() => (keptPosts
+    ? verifyView(keptPosts, freshReady ? fresh : NO_POSTS, { complete: freshReady && (!older.hasMore || settled) })
+    : null), [keptPosts, freshReady, fresh, older.hasMore, settled]);
+  const posts = view ? view.posts : fresh;
+  const unchecked = view && freshReady ? view.unchecked : 0;
+  useEffect(() => {
+    if (!unchecked || olderChecks >= VERIFY_PAGES || !older.hasMore || older.loading || older.failed) return;
+    setOlderChecks(c => c + 1);
+    void loadOlder();
+  }, [unchecked, olderChecks, older.hasMore, older.loading, older.failed, loadOlder]);
+  // What may be kept on the device again: not kept posts Fedizen hasn't answered for yet.
+  const keepable = useMemo(() => {
+    if (!view?.uncheckedIds.length) return posts;
+    const skip = new Set(view.uncheckedIds);
+    return posts.filter(p => !skip.has(p.id));
+  }, [view, posts]);
 
   // New posts waiting behind the pill.
   const [pending, setPending] = useState<{ posts: FedizenPost[]; gap: boolean; next?: string }>({ posts: [], gap: false });
-  const shownPending = useShownPosts(pending.posts);
+  const waitingPosts = useMemo(() => {
+    if (!view?.held.length) return pending.posts;
+    const seen = new Set<string>();
+    return [...view.held, ...pending.posts].filter(p => !seen.has(p.id) && !!seen.add(p.id));
+  }, [view?.held, pending.posts]);
+  const shownPending = useShownPosts(waitingPosts);
   const shown = shownPending.length;
   // The faces on the new-posts pill: only people whose waiting posts the filters would show.
   const faces = useMemo(() => newPostFaces(shownPending), [shownPending]);
@@ -74,14 +105,18 @@ export function useHomeTimeline(data: FedizenHome | undefined, enabled: boolean,
   }, [qc, key]);
 
   const reveal = useCallback(() => {
+    // Showing what's new ends the kept copy: Home becomes Fedizen's pages as they are.
+    if (view) { kept?.drop(); if (pending.posts.length) put(pending.posts, pending.gap, pending.next); setPending({ posts: [], gap: false }); scrollToList(); return; }
     if (!pending.posts.length) return;
     put(pending.posts, pending.gap, pending.next);
     setPending({ posts: [], gap: false });
     scrollToList();
-  }, [pending, put, scrollToList]);
+  }, [pending, put, scrollToList, view, kept]);
 
   const delay = useRef(CHECK_MIN), lastCheck = useRef(0), lastActive = useRef(Date.now()), running = useRef(false);
-  const state = useRef({ posts, pending, slowMode, enabled }); state.current = { posts, pending, slowMode, enabled };
+  // What's already known, so a check doesn't count it again: held kept-copy posts and Fedizen's own pages too.
+  const known = useMemo(() => (view ? [...view.held, ...view.posts, ...fresh] : posts), [view, fresh, posts]);
+  const state = useRef({ posts: known, pending, slowMode, enabled, keptShown: !!view }); state.current = { posts: known, pending, slowMode, enabled, keptShown: !!view };
   const check = useCallback(async () => {
     if (!id || !state.current.enabled || running.current || typeof document === 'undefined' || document.hidden) return false;
     running.current = true; lastCheck.current = Date.now();
@@ -95,7 +130,7 @@ export function useHomeTimeline(data: FedizenHome | undefined, enabled: boolean,
       const { fresh, gap } = newerThan([...waiting.posts, ...current], r.posts);
       if (!fresh.length) return false;
       preload(fresh);
-      if (!slow && !waiting.posts.length && !gap && atTop()) put(fresh, false);
+      if (!slow && !waiting.posts.length && !gap && atTop() && !state.current.keptShown) put(fresh, false);
       else setPending(w => ({ posts: [...fresh, ...w.posts], gap: w.gap || gap, next: gap ? r.next : w.next }));
       return true;
     } finally { running.current = false; }
@@ -146,7 +181,7 @@ export function useHomeTimeline(data: FedizenHome | undefined, enabled: boolean,
       const { posts: current, pending: waiting, slowMode: slow } = state.current;
       if ([...waiting.posts, ...current].some(p => p.id === post.id)) return;
       preload([post]);
-      if (!slow && !waiting.posts.length && atTop()) put([post], false);
+      if (!slow && !waiting.posts.length && atTop() && !state.current.keptShown) put([post], false);
       else setPending(w => ({ ...w, posts: [post, ...w.posts] }));
     };
     const onNotice = () => { if (Date.now() - lastCheck.current > 5_000) void check(); };
@@ -159,7 +194,7 @@ export function useHomeTimeline(data: FedizenHome | undefined, enabled: boolean,
   const sentinel = useLoadMoreSentinel(enabled && older.hasMore && !older.failed, loadOlder);
 
   return {
-    posts, newCount: shown, gap: pending.gap, faces, reveal,
+    posts, keepable, newCount: shown, gap: pending.gap || !!view?.gap, faces, reveal,
     sentinel, hasOlder: older.hasMore, loadingOlder: older.loading, olderFailed: older.failed, loadOlder,
   };
 }

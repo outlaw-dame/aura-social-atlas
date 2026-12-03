@@ -336,6 +336,18 @@ export async function hydrateNativeBonfireHome(
   });
 }
 
+/**
+ * REST Home's cards by status id, for native Home's posts it also has (hydratedHome): everything a card needs, its
+ * audience included. Who boosted a post stays native Home's to say (withRestDetails), since REST may list the same
+ * post as someone else's boost; the first card for a status wins, as REST lists newest first.
+ */
+export function restHomeByStatus(posts: readonly FedizenPost[]): Map<string, FedizenPost> {
+  const out = new Map<string, FedizenPost>();
+  for (const { boostedBy: _b, booster: _p, relayed: _r, ...p } of posts)
+    if (p.statusId && STATUS_ID.test(p.statusId) && !out.has(p.statusId)) out.set(p.statusId, p);
+  return out;
+}
+
 /** The first page of native Home as GraphQL-only cards, for spotting new posts without reading each one. */
 export function nativeLatestPreview(page: NativeBonfirePage): FedizenPost[] {
   return distinctNodes(page.nodes).flatMap(nativeOnlyCard);

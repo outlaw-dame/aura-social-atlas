@@ -68,9 +68,30 @@ const byTime = (a: FedizenPost, b: FedizenPost) => time(a) - time(b);
 export const CHECK_MS = 45_000;
 /** After a read that didn't come back whole: try again soon, then less often, then at the usual pace. */
 export const RETRY_MS = [4_000, 12_000] as const;
-export function nextReadIn(failuresInARow: number, retryInMs?: number): number {
+export function nextReadIn(failuresInARow: number, retryInMs?: number, watched = false): number {
   // Refused for now: Atlas's server said when there will be room again (its share of Fedizen's minute), so wait that
   // long rather than ask into the same refusal; never sooner than 2 s or later than the usual check.
   if (failuresInARow > 0 && retryInMs && Number.isFinite(retryInMs)) return Math.min(CHECK_MS, Math.max(2_000, retryInMs));
-  return failuresInARow > 0 && failuresInARow <= RETRY_MS.length ? RETRY_MS[failuresInARow - 1] : CHECK_MS;
+  if (failuresInARow > 0 && failuresInARow <= RETRY_MS.length) return RETRY_MS[failuresInARow - 1];
+  // The live hub watches it and says when it changes (`thread`): reading it here is only a safety net.
+  return watched && failuresInARow === 0 ? WATCHED_CHECK_MS : CHECK_MS;
 }
+
+/**
+ * What a conversation holds, as a short fingerprint: its posts above and below, in Fedizen's order, with when each was
+ * last edited (not counts, which change all the time). The live hub compares these to tell tabs a conversation changed
+ * (live-hub.server.ts watchConversation); a tab gives the one it read so the hub starts from it. Each entry is
+ * `<status id>@<edited_at or ''>`.
+ */
+export function conversationSig(ancestors: string[], descendants: string[]): string {
+  const t = `${ancestors.join(',')}|${descendants.join(',')}`;
+  let h = 2166136261;
+  for (let i = 0; i < t.length; i++) { h ^= t.charCodeAt(i); h = Math.imul(h, 16777619); }
+  return `${ancestors.length}.${descendants.length}.${(h >>> 0).toString(36)}`;
+}
+const entry = (p: FedizenPost) => `${key(p)}@${p.editedAt ?? ''}`;
+/** conversationSig of a conversation as Atlas read it (only what Fedizen sent: not the replies read from other servers). */
+export const sigOfThread = (d: { ancestors: FedizenPost[]; descendants: FedizenPost[] }) => conversationSig(d.ancestors.map(entry), d.descendants.map(entry));
+
+/** While the live hub watches the conversation, a tab still reads it itself this often, in case an event was lost. */
+export const WATCHED_CHECK_MS = 180_000;

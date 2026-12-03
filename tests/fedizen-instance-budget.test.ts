@@ -50,6 +50,37 @@ describe("Atlas's share of Fedizen's 60 requests a minute", () => {
     expect(b.take('priority', T0 + 60_000)).toBe(0);
   });
 
+  test('timelines and lists using most of the minute no longer starve single-post reads (2 Dec 2026)', () => {
+    // Staging: 42 sent and 114 single-post reads refused in a minute, because a share was a ceiling on the whole
+    // window: past 32 requests of any kind, no post could be read and cards lost their actions.
+    const b = new FedizenInstanceBudget(limits);
+    for (let i = 0; i < 40; i++) expect(b.take('ordinary', T0)).toBe(0);
+    let detail = 0;
+    while (b.take('detail', T0) === 0) detail++;
+    expect(detail).toBe(8); // up to ordinary's ceiling (48), not refused at 32
+    expect(b.snapshot(T0).byClass).toEqual({ priority: 0, ordinary: 40, detail: 8, background: 0 });
+    // Details still can't spend the minute on their own: at most 60% of it.
+    const d = new FedizenInstanceBudget(limits);
+    let only = 0;
+    while (d.take('detail', T0) === 0) only++;
+    expect(only).toBe(32);
+    expect(d.take('detail', T0 + 1_000)).toBe(59_000); // when the oldest detail leaves the window
+    expect(d.take('ordinary', T0)).toBe(0); // and ordinary reads still have room
+  });
+
+  test('background work goes out only while two thirds of the minute are free of it, and holds a fifth at most', () => {
+    const b = new FedizenInstanceBudget({ ...limits, backgroundShare: 0.2, backgroundCeiling: 2 / 3 });
+    let background = 0;
+    while (b.take('background', T0) === 0) background++;
+    expect(background).toBe(10);
+    // With people's reads filling the window past 36, background waits even though its own share has room.
+    const c = new FedizenInstanceBudget({ ...limits, backgroundShare: 0.2, backgroundCeiling: 2 / 3 });
+    for (let i = 0; i < 36; i++) c.take('ordinary', T0);
+    expect(c.take('background', T0)).toBeGreaterThan(0);
+    expect(c.roomIn('background', T0)).toBe(60_000);
+    expect(c.take('ordinary', T0)).toBe(0);
+  });
+
   test('a write is always counted and never refused; reads make room for it', () => {
     const b = new FedizenInstanceBudget(limits);
     for (let i = 0; i < 54; i++) b.spend(T0);

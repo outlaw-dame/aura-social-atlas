@@ -41,4 +41,21 @@ describe('opt-in, globally shared Fedizen egress budget #325', () => {
     expect(sql).toContain('TO service_role;');
     expect(sql).not.toContain('SECURITY DEFINER');
   });
+  test('shared SQL admission uses the per-process pool’s class rule and constants (no drift)', () => {
+    const sql = source('supabase/migrations/20261202060000_fedizen_shared_budget_classes.sql');
+    const { FEDIZEN_INSTANCE_BUDGET: L } = require('../src/lib/fedizen-instance-budget');
+    expect(sql).toContain(`c_reserve CONSTANT integer := ${L.priorityReserve};`);
+    expect(sql).toContain(`c_detail_share CONSTANT numeric := ${L.detailShare};`);
+    expect(sql).toContain(`c_background_share CONSTANT numeric := ${L.backgroundShare};`);
+    expect(L.backgroundCeiling).toBe(2 / 3);
+    expect(sql).toContain('c_background_ceiling CONSTANT numeric := 2.0 / 3.0;');
+    // Own shares count only that class; ceilings count the whole window; old timestamps and cooldown are kept.
+    expect(sql).toContain('WHERE u.cls = p_class');
+    expect(sql).toContain("array_fill('priority'::text, ARRAY[cardinality(sent_at)])");
+    expect(sql).not.toMatch(/cooling_until\s*=/);
+    expect(sql).toContain('CHECK (cardinality(sent_class) = cardinality(sent_at))');
+    expect(sql).toContain('SECURITY INVOKER');
+    expect(sql).not.toContain('SECURITY DEFINER');
+    expect(sql).toContain('FROM PUBLIC, anon, authenticated');
+  });
 });

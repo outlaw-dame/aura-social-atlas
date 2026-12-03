@@ -1,11 +1,12 @@
 import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useServerFn } from '@tanstack/react-start';
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { clearKeptFeeds } from '@/lib/kept-feeds';
 import { clearHomeCache } from '@/lib/home-timeline';
+import { clearHomeSnapshot, readHomeSnapshot, VERIFY_PAGES, verifyView, type HomeSnapshot } from '@/lib/home-snapshot';
 import { useAtlasAuth } from './AuthState';
 import { disconnectFedizen, getFedizenHome, getFedizenMessages, startFedizenConnect, type FedizenHome } from '@/lib/fedizen.functions';
-import { getNativeBonfireSnapshot, getNativeBonfireHomeContinuation, getNativeHomeDetails } from '@/lib/bonfire-private.functions';
+import { getNativeBonfireSnapshot, getNativeBonfireHomeContinuation, getNativeHomeDetails, type NativeBonfireSnapshot } from '@/lib/bonfire-private.functions';
 import { mergeNativeBonfirePages, nativeCardsToRead, nextNativeHomeCursor, withNativeDetails, nativeDetailsQueryKey, reconcileNativeContinuationStatus, shouldRequestNativeBonfireHome } from '@/lib/bonfire-native-presentation';
 import { isEmbeddedPreview } from '@/lib/bonfire-auth';
 
@@ -22,13 +23,13 @@ export function useFedizen() {
   const pending = useRef(false);
   const id = user?.id;
   const key = ['fedizen-home', id] as const;
-  // #344: an on-device Home snapshot has no provider-certified visibility,
-  // deletion, audience or moderation revision. Do NOT hydrate or rewrite
-  // personalized posts from localStorage before an authorized provider read.
-  // Remove any old disk snapshots when this account mounts.
-  useEffect(() => {
-    if (id) { clearHomeCache(id); clearKeptFeeds(id); }
-  }, [id]);
+  // Home as it was last shown on this device (lib/home-snapshot), shown at once while Fedizen is asked; checked against
+  // Fedizen's pages as they arrive (verifyView). Each kept post carries the audience Fedizen sent with it.
+  const [restored, setRestored] = useState<HomeSnapshot | null>(null);
+  // When it was put on screen: the first fresh read is already on its way, so the new-posts check waits its turn.
+  const [restoredAt, setRestoredAt] = useState(0);
+  useEffect(() => { setRestored(id ? readHomeSnapshot(id) : null); setRestoredAt(Date.now()); }, [id]);
+  const dropRestored = useCallback(() => setRestored(null), []);
   const q = useQuery({
     queryKey: key,
     queryFn: () => {
@@ -49,6 +50,16 @@ export function useFedizen() {
   // unlike Date.now() comparisons it cannot be bypassed by clock skew or a
   // future-dated SSR/previous-owner cache timestamp.
   const safeHome = q.isFetchedAfterMount && q.isSuccess ? q.data : undefined;
+  // Fedizen's answer settles what the kept copy can't: a different or lost account, or a switch between REST and
+  // native Home, drops it (and forgets it on this device when the connection is gone).
+  useEffect(() => {
+    if (!id || !restored || !safeHome) return;
+    const gone = !safeHome.connected || safeHome.error === 'expired';
+    if (gone || safeHome.accountHandle !== restored.account || (restored.source === 'native') !== (safeHome.nativeReadEnabled === true)) {
+      setRestored(null);
+      if (gone) clearHomeSnapshot(id);
+    }
+  }, [id, restored, safeHome]);
   const nativeKey = ['bonfire-native-home', id] as const;
   const nativeQuery = useInfiniteQuery({
     queryKey: nativeKey,
@@ -120,17 +131,54 @@ export function useFedizen() {
   const verifiedDetails = details.isFetchedAfterMount && details.isSuccess
     ? details.data : undefined;
   const embedded = typeof window !== 'undefined' && isEmbeddedPreview();
+  const freshNative = verifiedDetails && verifiedDetails.status !== 'available' && verifiedDetails.status !== 'unavailable'
+    ? undefined : withNativeDetails(merged, verifiedDetails?.posts, verifiedDetails?.deniedStatusIds);
+  // Until Fedizen answers, Home is the kept copy: connected as the account it was read as.
+  const restoredHome: FedizenHome | undefined = restored && !safeHome ? {
+    // The kept posts themselves, for a view that reads Home's posts directly (the phone shows REST Home only).
+    connected: true, accountHandle: restored.account, posts: restored.posts, notices: [],
+    nativeReadEnabled: restored.source === 'native', restored: true,
+  } : undefined;
+  const keptNative = restored?.source === 'native' ? restored : null;
+  // Kept native posts older than what Fedizen has answered for: the next pages are read to check them (VERIFY_PAGES at
+  // most); after that many answered pages, any still not sent are taken as gone.
+  const [nativeChecks, setNativeChecks] = useState(0);
+  useEffect(() => { setNativeChecks(0); }, [id, restored]);
+  const nativeSettled = nativeChecks >= VERIFY_PAGES && !nativeQuery.isFetching && !nativeQuery.isFetchNextPageError;
+  const nativeView = keptNative && freshNative?.status === 'available'
+    ? verifyView(keptNative.posts, freshNative.posts, { complete: !freshNative.homeHasNextPage || nativeSettled })
+    : null;
+  // Native: a kept copy is shown as native Home until Fedizen's native pages arrive, then checked against them.
+  const native: NativeBonfireSnapshot | undefined = keptNative && !freshNative ? {
+    status: 'available', identity: { user: keptNative.profile ?? null } as NativeBonfireSnapshot['identity'],
+    restAccountHandle: keptNative.account, posts: keptNative.posts, notices: [],
+    homeEndCursor: null, homeHasNextPage: false, notificationEndCursor: null, notificationHasNextPage: false,
+  } : freshNative && nativeView ? { ...freshNative, posts: nativeView.posts } : freshNative;
+  const nativeUnchecked = nativeView?.unchecked ?? 0;
+  useEffect(() => {
+    if (!nativeUnchecked || nativeChecks >= VERIFY_PAGES || !nativeQuery.hasNextPage || nativeQuery.isFetching || nativeQuery.isFetchNextPageError) return;
+    setNativeChecks(c => c + 1);
+    void nativeQuery.fetchNextPage();
+  }, [nativeUnchecked, nativeChecks, nativeQuery.hasNextPage, nativeQuery.isFetching, nativeQuery.isFetchNextPageError]); // eslint-disable-line react-hooks/exhaustive-deps
 
   return {
     signedIn: !!id,
     /** The Atlas account Home belongs to (positions and markers are kept under it). */
     userId: id,
-    loading: !!id && (q.isLoading || (!safeHome && q.isFetching)),
-    data: safeHome,
-    /** When the first page was fetched (or saved on this device, when Home opened on that). */
-    updatedAt: q.dataUpdatedAt,
-    native: verifiedDetails && verifiedDetails.status !== 'available' && verifiedDetails.status !== 'unavailable'
-      ? undefined : withNativeDetails(merged, verifiedDetails?.posts, verifiedDetails?.deniedStatusIds),
+    loading: !!id && !restoredHome && (q.isLoading || (!safeHome && q.isFetching)),
+    data: safeHome ?? restoredHome,
+    /** When the first page was fetched (or, for a kept copy, when it was kept). */
+    updatedAt: safeHome ? q.dataUpdatedAt : restored ? restoredAt : 0,
+    native,
+    /** Home kept on this device (REST), shown and checked by useHomeTimeline; null once dropped. */
+    restored: restored?.source === 'rest' ? restored : null,
+    /** Native: Fedizen's posts newer than the kept copy, waiting behind "N new posts". */
+    restoredHeld: nativeView?.held ?? [],
+    restoredGap: !!nativeView?.gap,
+    /** Native kept posts Fedizen hasn't answered for yet: shown, but not kept on the device again. */
+    restoredUnchecked: nativeView?.uncheckedIds ?? (keptNative && !freshNative ? keptNative.posts.map(p => p.id) : []),
+    /** Stop showing the kept copy (the person asked for what's new). */
+    dropRestored,
     /** Reads native Home again from its first page (after new posts were found). */
     refreshNative: () => (shouldRequestNativeBonfireHome(!!id, safeHome) ? nativeQuery.refetch().then(() => undefined) : Promise.resolve()),
     loadingMoreNative: nativeQuery.isFetchingNextPage,
@@ -200,6 +248,7 @@ export function useFedizen() {
           connected: false, accountHandle: null, posts: [], notices: [],
         };
         qc.setQueryData(key, disconnected);
+        setRestored(null);
         clearHomeCache(id); clearKeptFeeds(id);
       } catch {
         setActionError({ userId: id, message: 'Could not disconnect Fedizen. Please try again.' });

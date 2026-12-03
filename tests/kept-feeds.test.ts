@@ -46,10 +46,10 @@ describe('For You and Local kept on this device', () => {
   test('older pages wait for the fresh read, not the copy', () => {
     const src = readFileSync('src/components/social/useFeeds.ts', 'utf8');
     // New older pages need a live first page, never a disk-restored one.
-    expect(src).toContain('!!id && !!d && !d.error);');
-    expect(src).toContain('!!id && !!data && !data.error);');
-    expect(src).not.toContain('initialData: kept.data');
-    expect(src).not.toContain('readKeptFeed<');
+    expect(src).toContain("!!id && !!d && !d.error && !(d as { kept?: true }).kept);");
+    expect(src).toContain("!!id && !!data && !data.error && !(data as { kept?: true }).kept);");
+    // The kept copy opens the feed and is read again from Fedizen at once (stale from the start).
+    expect(src).toContain('initialData: kept.data, initialDataUpdatedAt: 0');
   });
 });
 

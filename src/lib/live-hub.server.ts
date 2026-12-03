@@ -25,6 +25,12 @@
  *   Home itself, once per person however many tabs, and appends new posts as `post` events, oldest first: every tab gets
  *   them at once and their own checks drop to a safety net. Every POLL_MIN_MS while posts turn up, slowing to
  *   POLL_MAX_MS; only while a tab is reading; more new posts than one page holds is a `resync` (tabs check Home).
+ * - Open conversations are watched here too (watchConversation): Fedizen's API has no stream for one conversation, so
+ *   each tab used to read it again every 45 s. A tab with a conversation open asks the hub to watch it (a lease it
+ *   renews); the hub reads its context once per person however many tabs and devices have it open, every WATCH_MIN_MS
+ *   after a change, slowing to WATCH_MAX_MS while nothing changes, only while a tab is reading, and appends `thread`
+ *   (with the status id) when its posts or edits changed or it's gone. Tabs read it again then, and otherwise only as a
+ *   safety net. Because it's on the stream, a tab that was away still gets it from where it left off.
  */
 import { DurableStream } from '@durable-streams/client';
 import { openUpstream, type Outgoing } from './live.server';
@@ -34,6 +40,7 @@ import { ownerWitnessEnabled } from './fedizen-owner-batch-witness.server';
 import { ensureLiveOwnerGrantSignal, onRemoteGrantRetirement } from './live-owner-grant-signal.server';
 import { fromStatuses, type FedizenPost } from './fedizen-feed';
 import type { DurableConfig } from './assistant/durable.server';
+import { conversationSig } from './thread-live';
 
 export const IDLE_MS = 10 * 60_000;
 export const STREAM_TTL_SECONDS = 60 * 60;
@@ -48,6 +55,11 @@ const SWEEP_MS = 60_000;
 /** Home checks on the server while Fedizen's side sends no posts (same rhythm as a tab's own checks, capped lower). */
 export const POLL_MIN_MS = 30_000, POLL_MAX_MS = 120_000;
 const SEEN_KEEP = 100;
+/** Watching open conversations: soonest after a change, slowest while nothing changes; a tab's lease; how many. */
+// Each check is one of Fedizen's 60 requests a minute, shared by every reader (fedizen-instance-budget.ts): at most 4
+// conversations per person, no more often than the hub's own Home check (POLL_MIN_MS), so a person with every slot in
+// use and every conversation busy costs 8 a minute, against 2.7 a minute per conversation per tab before.
+export const WATCH_MIN_MS = 30_000, WATCH_MAX_MS = 120_000, WATCH_LEASE_MS = 90_000, WATCH_MAX = 4;
 const BACKOFF_MS = [2_000, 5_000, 15_000, 30_000, 60_000];
 
 type Hub = {
@@ -77,7 +89,18 @@ type Hub = {
   readerWithdrawals: Set<() => void>;
   /** Checking Home on the server: while Fedizen's side sends no posts. */
   poll: { on: boolean; timer: ReturnType<typeof setTimeout> | null; delay: number; last: number; seen: string[] | null; running: boolean };
+  /** Conversations open in a tab, by status id (watchConversation). */
+  watched: Map<string, Watch>;
 };
+/** `sig`: what the last read found (null before one); `subs`: each tab's lease (its id → until when). */
+type Watch = { subs: Map<string, number>; sig: string | null; timer: ReturnType<typeof setTimeout> | null; delay: number; last: number; running: boolean };
+/** Tabs with one conversation open, per hub, at most. */
+const WATCH_SUBS_MAX = 16;
+/** Drops leases that ran out; whether any tab still has the conversation open. */
+function stillWatched(w: Watch, now: number): boolean {
+  for (const [sub, until] of w.subs) if (until <= now) w.subs.delete(sub);
+  return w.subs.size > 0;
+}
 
 export const hubDeps = {
   now: () => Date.now(),
@@ -105,6 +128,26 @@ export const hubDeps = {
     const [{ tokenFor }, { withArticleAuthors }] = await Promise.all([import('./fedizen.server'), import('./feed-enrich.server')]);
     const t = await tokenFor(userId);
     return t ? withArticleAuthors(posts, 1200, t.access_token) : posts;
+  },
+  /** Watching: soonest and slowest. */
+  watchMinMs: WATCH_MIN_MS,
+  watchMaxMs: WATCH_MAX_MS,
+  /**
+   * What a conversation's context holds now, as a fingerprint of its posts and their edits (not their counts, which
+   * change all the time and are read with the conversation anyway): 'gone' when Fedizen says it's gone, null when it
+   * can't be read right now. One read (the context only; Atlas's micro-cache joins it with a tab's read in flight).
+   */
+  context: async (userId: string, statusId: string): Promise<string | 'gone' | null> => {
+    const { tokenFor, fedizenGet } = await import('./fedizen.server');
+    const t = await tokenFor(userId);
+    if (!t) return null;
+    const r = await fedizenGet(t.access_token, `/api/v1/statuses/${statusId}/context`).catch(() => null);
+    if (r?.status === 404) return 'gone';
+    if (r?.status !== 200) return null;
+    const c = r.data[0] as { ancestors?: { id?: unknown; edited_at?: unknown }[]; descendants?: { id?: unknown; edited_at?: unknown }[] } | undefined;
+    // As the tab computes it from the same read (thread-live.ts sigOfThread): id and a valid edited_at.
+    const ids = (l?: { id?: unknown; edited_at?: unknown }[]) => (l ?? []).map(x => `${String(x.id)}@${typeof x.edited_at === 'string' && !Number.isNaN(Date.parse(x.edited_at)) ? x.edited_at : ''}`);
+    return conversationSig(ids(c?.ancestors), ids(c?.descendants));
   },
 };
 
@@ -141,6 +184,8 @@ function close(h: Hub, last?: Outgoing) {
   h.readerWithdrawals.clear();
   if (h.retry) clearTimeout(h.retry);
   stopPolling(h);
+  for (const w of h.watched.values()) if (w.timer) clearTimeout(w.timer);
+  h.watched.clear();
   for (const c of h.upstreams.values()) { try { c(); } catch { /* gone */ } }
   h.upstreams.clear();
   const { stream, ready } = h;
@@ -245,6 +290,7 @@ export function readerOpened(userId: string, id: string, onWithdraw?: () => void
   h.lastRead = hubDeps.now();
   // Coming back to a hub that checks Home: check now if it's been a while, else carry on where it was.
   if (h.poll.on && !h.poll.timer && !h.poll.running) schedulePoll(h, Math.max(0, h.poll.delay - (hubDeps.now() - h.poll.last)));
+  for (const [id, w] of h.watched) if (!w.timer && !w.running) scheduleWatch(h, id, Math.max(0, w.delay - (hubDeps.now() - w.last)));
   let done = false;
   return () => {
     if (done) return;
@@ -253,7 +299,81 @@ export function readerOpened(userId: string, id: string, onWithdraw?: () => void
     h.readers = Math.max(0, h.readers - 1);
     h.lastRead = hubDeps.now();
     if (h.readers === 0 && h.poll.timer) { clearTimeout(h.poll.timer); h.poll.timer = null; }
+    if (h.readers === 0) for (const w of h.watched.values()) if (w.timer) { clearTimeout(w.timer); w.timer = null; }
   };
+}
+
+/**
+ * Tab `sub` has a conversation open (`on`) or closed it. Each tab holds its own lease and renews it while the
+ * conversation stays open; one not renewed within WATCH_LEASE_MS ends. The watch lasts while any tab's lease does, so
+ * one tab closing or hiding doesn't stop it for the others. `sig` (what the tab read) is the starting point when the
+ * watch is new.
+ */
+export function watchConversation(userId: string, hubId: string, statusId: string, on: boolean, sub: string, sig?: string): { ok: true } | { ok: false; reason: 'no-hub' | 'too-many' } {
+  const h = byId.get(hubId);
+  if (!h || h.closed || h.userId !== userId) return { ok: false, reason: 'no-hub' };
+  const now = hubDeps.now();
+  h.lastRead = now;
+  const w = h.watched.get(statusId);
+  if (!on) {
+    if (!w) return { ok: true };
+    w.subs.delete(sub);
+    if (!stillWatched(w, now)) { if (w.timer) clearTimeout(w.timer); h.watched.delete(statusId); }
+    return { ok: true };
+  }
+  if (w) {
+    stillWatched(w, now);
+    if (!w.subs.has(sub) && w.subs.size >= WATCH_SUBS_MAX) return { ok: false, reason: 'too-many' };
+    w.subs.set(sub, now + WATCH_LEASE_MS);
+    return { ok: true };
+  }
+  for (const [id, x] of h.watched) if (!stillWatched(x, now)) { if (x.timer) clearTimeout(x.timer); h.watched.delete(id); }
+  if (h.watched.size >= WATCH_MAX) return { ok: false, reason: 'too-many' };
+  h.watched.set(statusId, { subs: new Map([[sub, now + WATCH_LEASE_MS]]), sig: sig ?? null, timer: null, delay: hubDeps.watchMinMs, last: now, running: false });
+  // Starting from what the tab read (`sig`), the first read can wait; without it, the first read only notes where the
+  // conversation is, so it is made at once.
+  scheduleWatch(h, statusId, sig ? hubDeps.watchMinMs : 0);
+  return { ok: true };
+}
+
+function scheduleWatch(h: Hub, statusId: string, wait: number) {
+  const w = h.watched.get(statusId);
+  if (!w) return;
+  if (w.timer) clearTimeout(w.timer);
+  w.timer = null;
+  if (h.closed || h.readers <= 0) return;
+  w.timer = setTimeout(() => { w.timer = null; void checkConversation(h, statusId); }, wait);
+  (w.timer as { unref?: () => void }).unref?.();
+}
+
+async function checkConversation(h: Hub, statusId: string) {
+  const w = h.watched.get(statusId);
+  if (!w || w.running || h.closed) return;
+  // The lease ran out: no tab has it open any more.
+  if (!stillWatched(w, hubDeps.now())) { h.watched.delete(statusId); return; }
+  w.running = true;
+  w.last = hubDeps.now();
+  let changed = false;
+  try {
+    // Before reading as the owner: their grant must still stand (as after the read, and for every other event).
+    if (h.authority && !(await liveMayPublish(h.authority))) { close(h); return; }
+    if (h.closed || h.watched.get(statusId) !== w) return;
+    const sig = await hubDeps.context(h.userId, statusId).catch(() => null);
+    if (h.closed || h.watched.get(statusId) !== w) return;
+    // As every other event this hub appends: only while the owner's grant still stands (#371).
+    if (sig !== null && h.authority && !(await liveMayPublish(h.authority))) { close(h); return; }
+    if (h.closed || h.watched.get(statusId) !== w) return;
+    if (sig === 'gone') { append(h, { type: 'thread', statusId, gone: true }); h.watched.delete(statusId); return; }
+    if (sig !== null) {
+      changed = w.sig !== null && sig !== w.sig;
+      if (changed) append(h, { type: 'thread', statusId });
+      w.sig = sig;
+    }
+  } finally {
+    w.running = false;
+    w.delay = changed ? hubDeps.watchMinMs : Math.min(hubDeps.watchMaxMs, Math.round(w.delay * 1.5));
+    if (h.watched.get(statusId) === w) scheduleWatch(h, statusId, w.delay);
+  }
 }
 
 /** `body`, calling `done` once however it ends: read to the end, failed partway, or cancelled by the reader. */
@@ -406,7 +526,7 @@ export function hubFor(
       id, userId, authority: authority ?? null,
       lastRead: hubDeps.now(), createdAt: hubDeps.now(), stream, ready, upstreams: new Map(), gen: 0, connectedAt: 0,
       attempt: 0, retry: null, closed: false, posts: null, overlapUntil: 0, recent: new Set(),
-      readers: 0, readerWithdrawals: new Set(), poll: { on: false, timer: null, delay: POLL_MIN_MS, last: 0, seen: null, running: false },
+      readers: 0, readerWithdrawals: new Set(), poll: { on: false, timer: null, delay: POLL_MIN_MS, last: 0, seen: null, running: false }, watched: new Map(),
     };
     const hub = h;
     // A stream that can't be made: the hub is closed and the browser falls back to /api/live.

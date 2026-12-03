@@ -229,6 +229,8 @@ export const fedizen: Impl<typeof Fedizen> = {
     const set = d.kind === 'boost' ? boosted : liked; if (d.on) set.add(d.statusId); else set.delete(d.statusId);
     const p = find(d.statusId); return ok({ on: d.on, ...(p ? { count: seen(p).counts?.[d.kind === 'boost' ? 'boosts' : 'likes'] } : {}) });
   },
+  // Sample posts without an audience are taken as public, as most of the Lab's sample feed is.
+  getFedizenPostAudience: (d: { statusId: string }) => { const p = find(d.statusId); return p ? ok({ visibility: p.visibility ?? 'public' }) : { ok: false as const, error: 'not-found' as const }; },
   searchFedizenPeople: (d: { q?: string }) => ({ people: (Object.keys(PEOPLE) as PersonKey[]).filter(k => `${PEOPLE[k].name} ${PEOPLE[k].acct}`.toLowerCase().includes((d?.q ?? '').toLowerCase().replace(/^@/, ''))).slice(0, 8).map(person) }),
   getFedizenCircles: () => ({ circles: circles.map(c => ({ id: c.id, title: c.title, ...(c.summary ? { summary: c.summary } : {}) })), canWrite: true, describable: true }),
   // Sample: Ana and Priya follow you back, so only they would get a circle post.
