@@ -4,6 +4,9 @@
  * the existing owner-bound Fedizen REST client, not this anonymous cache.
  */
 import { FEDIZEN } from './fedizen-feed';
+import { fedizenInstanceBudget } from './fedizen-instance-budget';
+import { retryAfterMs } from './fedizen-rate-limit';
+import { noteSharedFedizenRateLimited, reserveFedizenBudget } from './fedizen-shared-budget.server';
 
 export type SpotlightPublicRoute = 'trends';
 const ROUTES: Record<SpotlightPublicRoute, string> = {
@@ -13,6 +16,7 @@ const MAX_BYTES = 1024 * 1024;
 const TIMEOUT_MS = 6500;
 const POSITIVE_TTL_MS = 5 * 60_000;
 const FAILED_TTL_MS = 45_000;
+const DEFERRED_TTL_MS = 3_000;
 const cache = new Map<SpotlightPublicRoute, { until: number; value: unknown[] }>();
 const pending = new Map<SpotlightPublicRoute, Promise<unknown[]>>();
 
@@ -59,6 +63,34 @@ export async function fetchFixedFedizenJson(route: SpotlightPublicRoute, fetcher
   } catch { return []; }
 }
 
+const trendAdmission = {
+  reserve: () => reserveFedizenBudget('rest', 'background', fedizenInstanceBudget),
+  coolingDown: () => fedizenInstanceBudget.isCoolingDown(),
+  noteLimited: (ms: number) => noteSharedFedizenRateLimited('rest', ms, fedizenInstanceBudget),
+};
+
+/** A denied slot is not a provider failure. Never dispatch into a cooldown
+ * that began while waiting for the shared SQL counter. */
+export async function fetchFedizenSpotlightWithinBudget(
+  route: SpotlightPublicRoute,
+  fetcher: typeof fetch = fetch,
+  admission: typeof trendAdmission = trendAdmission,
+): Promise<unknown[] | null> {
+  const slot = await admission.reserve();
+  if (!slot) return null;
+  try {
+    if (admission.coolingDown()) return null;
+    return await fetchFixedFedizenJson(route, async (input, init) => {
+      slot.commit();
+      const response = await fetcher(input, init);
+      if (response.status === 429) await admission.noteLimited(retryAfterMs(response.headers.get('retry-after')));
+      return response;
+    });
+  } finally {
+    slot.cancel();
+  }
+}
+
 /** Coalesce requests per runtime, without sharing private identity data (none
  * is used by this path). Remote failures get a short negative TTL.
  */
@@ -68,9 +100,11 @@ export async function readFedizenPublicSpotlight(route: SpotlightPublicRoute): P
   if (previous && previous.until > now) return previous.value;
   const current = pending.get(route);
   if (current) return current;
-  const work = fetchFixedFedizenJson(route)
-    .then(value => {
-      cache.set(route, { value, until: Date.now() + (value.length ? POSITIVE_TTL_MS : FAILED_TTL_MS) });
+  const work = fetchFedizenSpotlightWithinBudget(route)
+    .then(result => {
+      const value = result ?? [];
+      const ttl = result === null ? DEFERRED_TTL_MS : value.length ? POSITIVE_TTL_MS : FAILED_TTL_MS;
+      cache.set(route, { value, until: Date.now() + ttl });
       return value;
     })
     .finally(() => { pending.delete(route); });
