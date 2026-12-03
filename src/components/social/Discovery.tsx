@@ -52,23 +52,26 @@ export function Discovery({ view = 'discover', profileSection, groupId }: { view
   const pageTitles = { groups: ['Communities on Fedizen and beyond', 'Groups'], activity: ['What’s new for you', 'Activity'], messages: ['Direct conversations', 'Messages'], profile: ['', ''] } as const;
   const settingsView = view === 'settings' || view === 'intelligence' || view === 'appearance' || view === 'moderation' || view === 'hashtags' || view === 'notifications' || view === 'import';
   return <div><div className="social-app min-h-screen bg-background text-foreground">
-    {mobileOpen && <Button variant="ghost" aria-label="Close navigation" onClick={() => setMobileOpen(false)} className="social-backdrop fixed inset-0 z-30 h-auto rounded-none lg:hidden" />}
-    <aside className={`social-sidebar liquid-glass specular fixed inset-y-3 left-3 z-40 flex w-60 flex-col rounded-3xl border border-border p-5 transition-transform lg:translate-x-0 ${mobileOpen ? 'translate-x-0' : '-translate-x-[110%]'}`}>
-      <div className="mb-9 flex items-center justify-between"><Link to="/" className="flex items-center gap-2 font-serif text-3xl italic"><Compass className="size-6 text-accent" strokeWidth={1.5} />Atlas</Link><Button variant="ghost" size="icon" className="lg:hidden" onClick={() => setMobileOpen(false)} aria-label="Close menu"><X /></Button></div>
-      <p className="mb-3 text-[10px] font-semibold uppercase text-muted-foreground">Your open web</p>
-      <nav aria-label="Main navigation" className="space-y-1">{nav.map(item => <Button asChild variant="ghost" key={item.key} className={`h-11 w-full justify-start rounded-xl ${(view === item.key || (item.key === 'settings' && settingsView)) ? 'social-selected' : 'text-muted-foreground'}`}><Link to={item.to} onClick={() => setMobileOpen(false)} aria-current={(view === item.key || (item.key === 'settings' && settingsView)) ? 'page' : undefined}>{item.key === 'profile' && auth.user ? <IdentityAvatar src={identity.avatar} name={identity.name} className="social-avatar size-5 object-cover" /> : <item.icon />}{item.label}</Link></Button>)}</nav>
-      <div className="mt-auto border-t border-border pt-4"><span className="flex items-center gap-2 text-xs text-muted-foreground"><Rss className="size-3" />Open web. Human voices.</span></div>
+    {mobileOpen && <Button variant="ghost" aria-label="Close navigation" onClick={() => setMobileOpen(false)} className="social-backdrop fixed inset-0 z-30 h-auto rounded-none md:hidden" />}
+    {/* Three widths, as Bluesky's web app: a menu below 768 px (phones, an iPhone Duo folded); an icon rail from 768 px
+        (iPad portrait, an iPhone Duo opened like a book, 951 px wide); the full sidebar from 1024 px. Size classes from
+        the window, never the device: the layout follows a fold or a resize as it happens. */}
+    <aside className={`social-sidebar liquid-glass specular fixed inset-y-3 left-3 z-40 flex w-60 flex-col rounded-3xl border border-border p-5 transition-transform md:translate-x-0 md:max-lg:w-[4.25rem] md:max-lg:items-center md:max-lg:px-2 ${mobileOpen ? 'translate-x-0' : '-translate-x-[110%]'}`}>
+      <div className="mb-9 flex items-center justify-between"><Link to="/" aria-label="Atlas" className="flex items-center gap-2 font-serif text-3xl italic"><Compass className="size-6 text-accent" strokeWidth={1.5} /><span className="md:max-lg:sr-only">Atlas</span></Link><Button variant="ghost" size="icon" className="md:hidden" onClick={() => setMobileOpen(false)} aria-label="Close menu"><X /></Button></div>
+      <p className="mb-3 text-[10px] font-semibold uppercase text-muted-foreground md:max-lg:sr-only">Your open web</p>
+      <nav aria-label="Main navigation" className="space-y-1 md:max-lg:w-full">{nav.map(item => <Button asChild variant="ghost" key={item.key} className={`h-11 w-full justify-start rounded-xl md:max-lg:justify-center md:max-lg:px-0 ${(view === item.key || (item.key === 'settings' && settingsView)) ? 'social-selected' : 'text-muted-foreground'}`}><Link to={item.to} onClick={() => setMobileOpen(false)} title={item.label} aria-current={(view === item.key || (item.key === 'settings' && settingsView)) ? 'page' : undefined}>{item.key === 'profile' && auth.user ? <IdentityAvatar src={identity.avatar} name={identity.name} className="social-avatar size-5 object-cover" /> : <item.icon />}<span className="md:max-lg:sr-only">{item.label}</span></Link></Button>)}</nav>
+      <div className="mt-auto border-t border-border pt-4 md:max-lg:hidden"><span className="flex items-center gap-2 text-xs text-muted-foreground"><Rss className="size-3" />Open web. Human voices.</span></div>
     </aside>
-    <div className="lg:pl-[16.5rem]">
+    <div className="md:pl-[5.25rem] lg:pl-[16.5rem]">
       <header className="social-header sticky top-0 z-20 flex h-16 items-center gap-2 px-5 sm:gap-3 sm:px-9">
-        <Button variant="ghost" size="icon" className="liquid-glass specular shrink-0 rounded-full lg:hidden" aria-label="Open navigation" onClick={() => setMobileOpen(true)}><Menu /></Button>
+        <Button variant="ghost" size="icon" className="liquid-glass specular shrink-0 rounded-full md:hidden" aria-label="Open navigation" onClick={() => setMobileOpen(true)}><Menu /></Button>
         <form role="search" onSubmit={e => { e.preventDefault(); setSubmitted(query.trim()); }} className="liquid-glass specular flex h-9 min-w-0 flex-1 items-center gap-2 rounded-full border border-border px-3">
           <Search className="size-3.5 shrink-0 text-muted-foreground" /><label htmlFor="social-search" className="sr-only">Search posts</label><input id="social-search" value={query} onChange={e => setQuery(e.target.value)} placeholder="Search posts…" className="min-w-0 flex-1 bg-transparent text-sm outline-none placeholder:text-muted-foreground" />
           {(query || submitted) && <Button type="button" variant="ghost" size="icon" className="size-6" aria-label="Clear search" onClick={() => { setQuery(''); setSubmitted(''); }}><X /></Button>}
           <Button variant="ghost" type="submit" size="icon" className="size-6" aria-label="Search"><ArrowUpRight /></Button>
         </form>
         <Button asChild variant="ghost" size="icon" className={`liquid-glass specular shrink-0 rounded-full ${view === 'messages' ? 'text-accent' : ''}`} aria-label="Messages" title="Messages"><Link to="/messages" aria-current={view === 'messages' ? 'page' : undefined}><MessagesSquare /></Link></Button>
-        <Button asChild variant="ghost" size="icon" className="liquid-glass specular shrink-0 rounded-full lg:hidden" aria-label="Activity and notifications" title="Activity"><Link to="/activity"><Bell /></Link></Button>
+        <Button asChild variant="ghost" size="icon" className="liquid-glass specular shrink-0 rounded-full md:hidden" aria-label="Activity and notifications" title="Activity"><Link to="/activity"><Bell /></Link></Button>
         <AccountButton />
       </header>
       <main className="mx-auto max-w-[1400px] px-5 pb-28 pt-7 sm:px-9">

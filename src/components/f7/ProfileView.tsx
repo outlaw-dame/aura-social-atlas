@@ -1,5 +1,5 @@
-import { useEffect, useState } from 'react';
-import { Button, Icon, Sheet, Block, List, ListInput, f7 } from 'framework7-react';
+import { useEffect, useState, type ReactNode } from 'react';
+import { Button, Icon, Sheet, Block, List, ListInput, ListItem, Preloader, f7 } from 'framework7-react';
 import { useAtlasAuth } from '@/components/social/AuthState';
 import { IdentityAvatar } from '@/components/social/IdentityAvatar';
 import { useFedizenIdentity } from '@/components/social/useFedizenIdentity';
@@ -9,14 +9,19 @@ import { BIO_MAX, isWebsite, LOCATION_MAX, NAME_MAX, WEBSITE_MAX } from '@/lib/f
 import { linkifyHashtags, extractHashtags, hashtagLabel, hashtagUrl, TagText } from '@/lib/hashtags';
 import type { Collection } from '@/lib/collections';
 import { MyCollections } from './Collections';
-import { MobileCircles, MobileLiked, MobileSaved } from './SavedAndCircles';
+import { MobileCircles, MobileSaved } from './SavedAndCircles';
+import { MobilePostCard, useMobilePostActions } from './MobilePostCard';
+import { GroupAvatar } from './Groups';
+import { useMyActivity, useMyGroups } from '@/components/social/useMyActivity';
+import { FEED_PROBLEM } from '@/components/social/useFeeds';
+import { groupMembersLine, type Group } from '@/lib/groups';
 import { activityLabel, DEFAULT_ACTIVITY_FILTER, type ActivityFilter } from '@/components/social/profile-sections';
 
 /* Profile tabs after Mastodon's 2026 redesign: Activity (posts, quote posts, replies and boosts, filtered like
    Mastodon's Activity menu), Featured (Mastodon 4.4: featured hashtags and profiles), Media, Collections (Mastodon
    4.6), Saved (your Fedizen bookmarks), Liked (only you see it), then Circles (Bonfire's circles of people); no Lists tab, since on Fedizen lists are circles. Follows are not a tab:
    they open from the Following count. */
-const sections = ['Activity', 'Featured', 'Media', 'Collections', 'Saved', 'Liked', 'Circles'] as const;
+const sections = ['Activity', 'Featured', 'Media', 'Collections', 'Saved', 'Groups', 'Circles'] as const;
 type Section = (typeof sections)[number];
 const emptySections: Record<Section, { ios: string; md: string; title: string; detail: string }> = {
   Activity: { ios: 'f7:square_pencil', md: 'material:edit_note', title: 'No activity yet', detail: 'Your public posts, quote posts, replies and boosts on Fedizen will appear here.' },
@@ -24,7 +29,7 @@ const emptySections: Record<Section, { ios: string; md: string; title: string; d
   Media: { ios: 'f7:photo_on_rectangle', md: 'material:photo_library', title: 'No media yet', detail: 'Photos and videos you share will appear here.' },
   Collections: { ios: 'f7:square_stack_3d_up', md: 'material:collections_bookmark', title: 'No collections yet', detail: '' },
   Saved: { ios: 'f7:bookmark', md: 'material:bookmark_border', title: 'Nothing saved yet', detail: 'Posts you save on Fedizen. Each keeps the audience its author chose.' },
-  Liked: { ios: 'f7:heart', md: 'material:favorite_border', title: 'No likes yet', detail: 'Posts you like will be here.' },
+  Groups: { ios: 'f7:person_3', md: 'material:groups', title: 'No groups yet', detail: 'Groups you join on Fedizen will appear here.' },
   Circles: { ios: 'f7:circle_grid_hex', md: 'material:bubble_chart', title: 'No circles yet', detail: 'Circles group the people you know, like colleagues, friends or locals, so you choose who sees and replies to each post. Circles you make on Fedizen will appear here.' },
 };
 
@@ -103,7 +108,7 @@ export function EditProfileSheet({ opened, onClose }: { opened: boolean; onClose
 
 /** The signed-in person's profile — the dock's avatar tab, laid out like a Bluesky profile: banner, avatar,
  *  Edit profile, name, handle, counts, bio, then the tab strip. */
-export function ProfileView({ onEditProfile, onOpenCollection }: { onEditProfile: () => void; onOpenCollection: (c: Collection) => void }) {
+export function ProfileView({ onEditProfile, onOpenCollection, onOpenGroup }: { onEditProfile: () => void; onOpenCollection: (c: Collection) => void; onOpenGroup?: (g: Group) => void }) {
   const { user, profile, signOut } = useAtlasAuth();
   const identity = useFedizenIdentity();
   const fedizen = useMyFedizenProfile(identity.connected);
@@ -124,6 +129,11 @@ export function ProfileView({ onEditProfile, onOpenCollection }: { onEditProfile
   );
 
   const name = identity.name;
+  const emptyBlock = <div className="atlas-profile-empty">
+    <div className="atlas-profile-empty-icon"><Icon ios={empty.ios} md={empty.md} /></div>
+    <h2>{empty.title}</h2>
+    <p>{empty.detail}</p>
+  </div>;
   return (
     <div className="atlas-bsky">
       {identity.viewer?.header && !/\/images\/bonfires\.png$/.test(identity.viewer.header)
@@ -178,12 +188,11 @@ export function ProfileView({ onEditProfile, onOpenCollection }: { onEditProfile
           <p>People you feature from their profiles on Fedizen will appear here.</p>
         </div>}
         {section === 'Circles' && <MobileCircles />}
-        {section === 'Liked' && <MobileLiked />}
-        {!hasContent && !['Collections', 'Saved', 'Liked', 'Circles'].includes(section) && <div className="atlas-profile-empty">
-          <div className="atlas-profile-empty-icon"><Icon ios={empty.ios} md={empty.md} /></div>
-          <h2>{empty.title}</h2>
-          <p>{empty.detail}</p>
-        </div>}
+        {section === 'Groups' && <MyGroupsList onOpen={onOpenGroup} empty={emptyBlock} />}
+        {(section === 'Activity' || section === 'Media') && (identity.connected
+          ? <MyActivityList filter={section === 'Media' ? 'media' : filter} empty={emptyBlock} />
+          : emptyBlock)}
+        {section === 'Featured' && !hasContent && emptyBlock}
         {section === 'Saved' && <MobileSaved />}
       </section>
       <footer className="atlas-profile-footer">
@@ -192,4 +201,31 @@ export function ProfileView({ onEditProfile, onOpenCollection }: { onEditProfile
 
     </div>
   );
+}
+
+/** Your posts, quote posts, replies and boosts from Fedizen (or those with media), newest first. */
+function MyActivityList({ filter, empty }: { filter: ActivityFilter | 'media'; empty: ReactNode }) {
+  const a = useMyActivity(true, filter);
+  const actions = useMobilePostActions();
+  if (a.loading) return <div className="atlas-profile-empty"><Preloader /></div>;
+  if (a.error && !a.posts.length) return <Block><p>{FEED_PROBLEM[a.error as keyof typeof FEED_PROBLEM] ?? FEED_PROBLEM.unavailable}</p><Button small onClick={a.retry}>Try again</Button></Block>;
+  return <>
+    {a.posts.length ? a.posts.map(p => <div key={p.id} data-post-id={p.id}><MobilePostCard post={p} actions={actions} /></div>) : !a.hasMore && empty}
+    {a.hasMore && <Block>{a.moreFailed && <p>Older posts couldn’t be loaded.</p>}<Button small round tonal onClick={a.loadMore} disabled={a.loadingMore}>{a.loadingMore ? 'Loading…' : a.moreFailed ? 'Try again' : 'Show older posts'}</Button></Block>}
+    {actions.sheet}
+  </>;
+}
+
+/** The groups you've joined on Fedizen. */
+function MyGroupsList({ onOpen, empty }: { onOpen?: (g: Group) => void; empty: ReactNode }) {
+  const q = useMyGroups(true);
+  if (q.isLoading) return <div className="atlas-profile-empty"><Preloader /></div>;
+  if (q.isError || q.data?.error) return <Block><p>Fedizen couldn’t list your groups right now.</p><Button small onClick={() => q.refetch()}>Try again</Button></Block>;
+  const groups = q.data?.groups ?? [];
+  if (!groups.length) return <>{empty}</>;
+  return <List strong inset dividers mediaList>
+    {groups.map(g => <ListItem key={g.id} link="#" title={g.name} subtitle={groupMembersLine(g) || undefined} text={g.summary[0]} onClick={() => onOpen?.(g)}>
+      <span slot="media"><GroupAvatar g={g} size={52} /></span>
+    </ListItem>)}
+  </List>;
 }

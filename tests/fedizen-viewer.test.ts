@@ -15,6 +15,7 @@ const account = {
 describe('verified social identity presentation', () => {
   test('displays the actual owner avatar, name, canonical handle and real API counts', () => {
     expect(parseFedizenViewer(account)).toEqual({
+      id: '01ABCDE',
       handle: '@reader@fedizen.net',
       name: 'Real Fedizen Name',
       avatar: 'https://fedizen.net/uploads/real-avatar.png',

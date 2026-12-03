@@ -111,17 +111,7 @@ function Directory() {
     : <>
       {shown.length ? <ul className="grid grid-cols-[minmax(0,1fr)] gap-3 sm:grid-cols-2">
         {shown.map(g => <li key={g.id}>
-          <Link to="/groups" search={{ group: g.id }} className="group/card block h-full overflow-hidden rounded-2xl border border-border bg-card transition-shadow hover:shadow-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
-            <GroupBanner g={g} className="h-20" />
-            <span className="flex gap-4 px-4 pb-4">
-              <GroupAvatar g={g} className="-mt-6 size-14 border-4 border-card" />
-              <span className="min-w-0 pt-2">
-                <span className="block font-semibold [overflow-wrap:anywhere]">{g.name}</span>
-                <span className="mt-0.5 flex flex-wrap gap-x-2 text-xs text-muted-foreground">{groupMembersLine(g) && <span>{groupMembersLine(g)}</span>}<Access g={g} /></span>
-                {g.summary[0] && <span className="mt-2 line-clamp-2 block text-sm text-muted-foreground">{g.summary[0]}</span>}
-              </span>
-            </span>
-          </Link>
+          <GroupCard g={g} />
         </li>)}
       </ul> : note(<>No loaded groups match “{query.trim()}”.{dir.hasNextPage ? ' Load more to keep looking.' : ''}</>)}
       {dir.hasNextPage && <div className="mt-6 flex justify-center"><Button variant="outline" className="rounded-full" onClick={() => dir.fetchNextPage()} disabled={dir.isFetchingNextPage}>{dir.isFetchingNextPage ? 'Loading…' : 'Show more groups'}</Button></div>}
@@ -163,4 +153,21 @@ function Detail({ id }: { id: string }) {
 /** Desktop Groups: Fedizen's group directory (Bonfire v1.1.0-rc.1), or one group when `groupId` is set. */
 export function GroupsPage({ groupId }: { groupId?: string }) {
   return groupId ? <Detail id={groupId} /> : <Directory />;
+}
+
+/** A group as a card that opens it: banner, avatar, name, members and who may join. */
+export function GroupCard({ g }: { g: Group }) {
+  return (
+      <Link to="/groups" search={{ group: g.id }} className="group/card block h-full overflow-hidden rounded-2xl border border-border bg-card transition-shadow hover:shadow-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
+        <GroupBanner g={g} className="h-20" />
+        <span className="flex gap-4 px-4 pb-4">
+          <GroupAvatar g={g} className="-mt-6 size-14 border-4 border-card" />
+          <span className="min-w-0 pt-2">
+            <span className="block font-semibold [overflow-wrap:anywhere]">{g.name}</span>
+            <span className="mt-0.5 flex flex-wrap gap-x-2 text-xs text-muted-foreground">{groupMembersLine(g) && <span>{groupMembersLine(g)}</span>}<Access g={g} /></span>
+            {g.summary[0] && <span className="mt-2 line-clamp-2 block text-sm text-muted-foreground">{g.summary[0]}</span>}
+          </span>
+        </span>
+      </Link>
+  );
 }

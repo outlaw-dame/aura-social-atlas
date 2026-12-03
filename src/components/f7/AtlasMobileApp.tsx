@@ -364,7 +364,7 @@ export default function AtlasMobileApp() {
             </Tab>
 
             <Tab id="tab-profile" className="page-content" onTabShow={() => setTitle('Profile')}>
-              <ProfileView onEditProfile={() => setEditProfileOpen(true)} onOpenCollection={c => setCollectionOpen({ collection: c })} />
+              <ProfileView onEditProfile={() => setEditProfileOpen(true)} onOpenCollection={c => setCollectionOpen({ collection: c })} onOpenGroup={setGroupOpen} />
             </Tab>
 
             <Tab id="tab-settings" className="page-content" onTabShow={() => setTitle('Settings')}>

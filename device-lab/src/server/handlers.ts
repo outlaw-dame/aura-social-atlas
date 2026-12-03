@@ -230,6 +230,8 @@ export const fedizen: Impl<typeof Fedizen> = {
     const p = find(d.statusId); return ok({ on: d.on, ...(p ? { count: seen(p).counts?.[d.kind === 'boost' ? 'boosts' : 'likes'] } : {}) });
   },
   // Sample posts without an audience are taken as public, as most of the Lab's sample feed is.
+  // Your profile's Activity: the sample account's own posts (and what it posted here).
+  getMyActivity: () => ({ posts: shown([...posted, ...HOME.filter(p => p.handle.replace(/^@/, '') === LAB_FEDIZEN_HANDLE)]) }),
   getFedizenPostAudience: (d: { statusId: string }) => { const p = find(d.statusId); return p ? ok({ visibility: p.visibility ?? 'public' }) : { ok: false as const, error: 'not-found' as const }; },
   searchFedizenPeople: (d: { q?: string }) => ({ people: (Object.keys(PEOPLE) as PersonKey[]).filter(k => `${PEOPLE[k].name} ${PEOPLE[k].acct}`.toLowerCase().includes((d?.q ?? '').toLowerCase().replace(/^@/, ''))).slice(0, 8).map(person) }),
   getFedizenCircles: () => ({ circles: circles.map(c => ({ id: c.id, title: c.title, ...(c.summary ? { summary: c.summary } : {}) })), canWrite: true, describable: true }),
@@ -358,6 +360,8 @@ export const groups: Impl<typeof Groups> = {
     if (!g) return { group: null, error: 'not-found' as const };
     return { group: g, topics: TOPICS.filter(t => t.parentId === g.id), posts: GROUP_POSTS.filter(p => p.group === g.id) };
   },
+  // Your profile's Groups tab: the groups the sample account has joined.
+  getMyGroups: () => ({ groups: GROUPS.filter(g => memberships[g.id] === 'member'), complete: true }),
   getMemberships: (d: { ids: string[] }) => ({ ok: true as const, memberships: Object.fromEntries(d.ids.map(id => [id, memberships[id] ?? 'none'])) as Record<string, Membership> }),
   setGroupMembership: (d: { id: string; on: boolean }) => {
     const g = GROUPS.find(x => x.id === d.id);

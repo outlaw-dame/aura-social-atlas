@@ -48,3 +48,13 @@ export const setGroupMembership = createServerFn({ method: 'POST' }).middleware(
     assertFedizenSessionIntent(data.expectedAtlasUserId, context.userId);
     return (await server()).setMembership(context.userId, data.id, data.action, data.on);
   });
+
+/** The groups you've joined on Fedizen, for your profile's Groups tab (joinedGroups: owner-fenced, kept 5 minutes).
+ *  `complete: false` when Fedizen couldn't be asked about every group yet. */
+export const getMyGroups = createServerFn({ method: 'GET' }).middleware([requireSupabaseAuth])
+  .inputValidator(d => z.object({ expectedAtlasUserId: z.string().uuid() }).parse(d))
+  .handler(async ({ data, context }): Promise<{ groups: Group[]; complete: boolean; error?: 'unavailable' }> => {
+    assertFedizenSessionIntent(data.expectedAtlasUserId, context.userId);
+    const joined = await (await server()).joinedGroups(context.userId).catch(() => null);
+    return joined ? { groups: joined.groups, complete: joined.complete } : { groups: [], complete: false, error: 'unavailable' };
+  });
