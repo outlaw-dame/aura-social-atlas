@@ -1771,32 +1771,29 @@ export const suggestHashtags = createServerFn({ method: 'GET' }).middleware([req
 
 /**
  * Your own activity on Fedizen for your profile: your posts, quote posts, replies and boosts, newest first, 20 at a
- * time (Mastodon's `accounts/:id/statuses`, which includes replies and boosts unless told otherwise). The first page
- * finds your account id from Fedizen itself (verify_credentials, checked against the linked handle); older pages pass
- * that id back with Fedizen's own cursor. Read as you, so each post can be acted on and keeps its audience.
+ * time (Mastodon's `accounts/:id/statuses`, which includes replies and boosts unless told otherwise). Every page
+ * derives the account id from the current Fedizen grant and checks it against the linked handle. Only the provider
+ * cursor comes back from the client.
  */
 export const getMyActivity = createServerFn({ method: 'GET' }).middleware([requireSupabaseAuth])
-  .inputValidator(d => me.extend({ accountId: ulid.optional(), max: z.string().min(1).max(512).optional() }).parse(d))
-  .handler(async ({ data, context }): Promise<{ posts: FedizenPost[]; accountId?: string; next?: string; error?: Problem }> => {
+  .inputValidator(d => me.extend({ max: z.string().min(1).max(512).optional() }).strict().parse(d))
+  .handler(async ({ data, context }): Promise<{ posts: FedizenPost[]; next?: string; error?: Problem }> => {
     assertFedizenSessionIntent(data.expectedAtlasUserId, context.userId);
     const [{ tokenFor, fedizenGet, readVerifiedFedizenViewer, PAGE_CURSOR }, { fromStatuses }, { withArticleAuthors }] =
       await Promise.all([import('./fedizen.server'), import('./fedizen-feed'), import('./feed-enrich.server')]);
     const t = await tokenFor(context.userId);
     if (!t) return { posts: [], error: 'not-connected' };
     const { ownerPersonalRead } = await import('./owner-personal-read.server');
-    const authorized = await ownerPersonalRead<{ posts: FedizenPost[]; accountId?: string; next?: string; error?: Problem }>(context.userId, t, async () => {
-      let id = data.accountId;
-      if (!id) {
-        const viewer = await readVerifiedFedizenViewer(t.access_token).catch(() => null);
-        const { matchesLinkedFedizenHandle } = await import('./bonfire-private.server');
-        if (!viewer || !matchesLinkedFedizenHandle(t.account_handle, viewer.handle)) return { posts: [], error: 'unavailable' };
-        id = viewer.id;
-      }
+    const authorized = await ownerPersonalRead<{ posts: FedizenPost[]; next?: string; error?: Problem }>(context.userId, t, async () => {
       const cursor = data.max ? encodeURIComponent(data.max) : undefined;
-      if (cursor && !PAGE_CURSOR.test(cursor)) return { posts: [], accountId: id, error: 'unavailable' };
+      if (cursor && !PAGE_CURSOR.test(cursor)) return { posts: [], error: 'unavailable' };
+      const viewer = await readVerifiedFedizenViewer(t.access_token).catch(() => null);
+      const { matchesLinkedFedizenHandle } = await import('./bonfire-private.server');
+      if (!viewer || !matchesLinkedFedizenHandle(t.account_handle, viewer.handle)) return { posts: [], error: 'unavailable' };
+      const id = viewer.id;
       const r = await fedizenGet(t.access_token, `/api/v1/accounts/${encodeURIComponent(id)}/statuses?limit=20${cursor ? `&max_id=${cursor}` : ''}`, { freshProvider: true }).catch(() => null);
-      if (!r || r.status !== 200) return { posts: [], accountId: id, error: r ? problem(r.status) : 'unavailable' };
-      return { posts: await withArticleAuthors(fromStatuses(r.data as never), 800, t.access_token), accountId: id, ...(r.next ? { next: r.next } : {}) };
+      if (!r || r.status !== 200) return { posts: [], error: r ? problem(r.status) : 'unavailable' };
+      return { posts: await withArticleAuthors(fromStatuses(r.data as never), 800, t.access_token), ...(r.next ? { next: r.next } : {}) };
     });
     return authorized.ok ? authorized.value : { posts: [], error: 'unavailable' };
   });

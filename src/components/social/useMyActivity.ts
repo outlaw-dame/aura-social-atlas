@@ -20,8 +20,8 @@ export function useMyActivity(enabled: boolean, filter: ActivityFilter | 'media'
       if (pageParam && r.error) throw new Error(r.error);
       return r;
     },
-    initialPageParam: undefined as { accountId: string; max: string } | undefined,
-    getNextPageParam: last => (last.accountId && last.next && !last.error ? { accountId: last.accountId, max: last.next } : undefined),
+    initialPageParam: undefined as { max: string } | undefined,
+    getNextPageParam: last => (last.next && !last.error ? { max: last.next } : undefined),
     enabled: enabled && !!id, staleTime: 60_000, retry: false,
   });
   const pages = q.data?.pages ?? [];
