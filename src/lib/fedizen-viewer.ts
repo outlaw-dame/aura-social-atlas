@@ -63,6 +63,18 @@ export function parseFedizenViewer(payload: unknown): FedizenViewer | null {
   };
 }
 
+/** Only a verified Fedizen viewer can supply a Fedizen account label. */
+export function fedizenIdentityLabels(
+  viewer: Pick<FedizenViewer, 'name' | 'handle'> | null,
+  isFedizen: boolean,
+  localName?: string | null,
+  email?: string | null,
+): { name: string; handle: string } {
+  if (viewer) return { name: viewer.name, handle: viewer.handle };
+  if (isFedizen) return { name: 'Fedizen account', handle: 'Fedizen profile not verified' };
+  return { name: localName || email || 'Your profile', handle: email || '' };
+}
+
 /** Preserve Atlas custom avatars for local logins, never show an assigned
  * memoji as though it were the actual verified Fedizen profile picture. */
 export function signedInThroughFedizen(user: {

@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
-import { avatarFromVerifiedFedizenActor, parseFedizenViewer, signedInThroughFedizen } from '../src/lib/fedizen-viewer';
+import { avatarFromVerifiedFedizenActor, fedizenIdentityLabels, parseFedizenViewer, signedInThroughFedizen } from '../src/lib/fedizen-viewer';
 import { readVerifiedFedizenViewer, verifyFedizenReadGrant } from '../src/lib/fedizen.server';
 
 const account = {
@@ -70,6 +70,18 @@ describe('verified social identity presentation', () => {
     expect(signedInThroughFedizen({ app_metadata: { providers: ['email', 'custom:app-oidc'] } })).toBe(true);
     expect(signedInThroughFedizen({ app_metadata: { provider: 'email' } })).toBe(false);
     expect(signedInThroughFedizen(null)).toBe(false);
+  });
+
+  test('an unverified Fedizen account never displays an Atlas-local name or email as its identity', () => {
+    expect(fedizenIdentityLabels(null, true, 'Local display name', 'local@example.test')).toEqual({
+      name: 'Fedizen account', handle: 'Fedizen profile not verified',
+    });
+    expect(fedizenIdentityLabels({ name: 'Verified', handle: '@reader@fedizen.net' }, true, 'Local')).toEqual({
+      name: 'Verified', handle: '@reader@fedizen.net',
+    });
+    expect(fedizenIdentityLabels(null, false, 'Local display name', 'local@example.test')).toEqual({
+      name: 'Local display name', handle: 'local@example.test',
+    });
   });
 
   test('real viewer transport uses fixed verified credential path and rejects upstream failures', async () => {
