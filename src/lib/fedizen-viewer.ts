@@ -84,7 +84,7 @@ export function fedizenIdentityLabels(
   providerIdentities?: readonly ProviderIdentity[],
 ): { name: string; handle: string } {
   if (viewer) return { name: viewer.name, handle: viewer.handle };
-  if (isFedizen) return { name: fedizenSignInName(providerIdentities) ?? 'Fedizen account', handle: 'Fedizen profile not verified' };
+  if (isFedizen) return { name: fedizenSignInName(providerIdentities) ?? 'Fedizen account', handle: 'Fedizen feed access not confirmed' };
   return { name: localName || email || 'Your profile', handle: email || '' };
 }
 

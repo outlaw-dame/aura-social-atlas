@@ -74,7 +74,7 @@ describe('verified social identity presentation', () => {
 
   test('an unverified Fedizen account never displays an Atlas-local name or email as its identity', () => {
     expect(fedizenIdentityLabels(null, true, 'Local display name', 'local@example.test')).toEqual({
-      name: 'Fedizen account', handle: 'Fedizen profile not verified',
+      name: 'Fedizen account', handle: 'Fedizen feed access not confirmed',
     });
     expect(fedizenIdentityLabels({ name: 'Verified', handle: '@reader@fedizen.net' }, true, 'Local')).toEqual({
       name: 'Verified', handle: '@reader@fedizen.net',
@@ -87,7 +87,7 @@ describe('verified social identity presentation', () => {
   test('the Fedizen sign-in username identifies the unconnected account without claiming a verified profile', () => {
     const testIdentity = { provider: 'custom:app-oidc', identity_data: { preferred_username: 'Test1' } };
     expect(fedizenIdentityLabels(null, true, 'Different local name', 'local@example.test', [testIdentity])).toEqual({
-      name: 'Test1', handle: 'Fedizen profile not verified',
+      name: 'Test1', handle: 'Fedizen feed access not confirmed',
     });
     expect(fedizenIdentityLabels(null, true, 'Local', null, [
       { provider: 'email', identity_data: { preferred_username: 'Local' } },
