@@ -10,6 +10,7 @@ import {
   type BudgetClass, type ReadBudgetReservation,
   type FedizenInstanceBudget, FEDIZEN_INSTANCE_BUDGET,
 } from './fedizen-instance-budget';
+import { recordStagingBudgetOutcome } from './staging-budget-evidence.server';
 
 type Lane = 'rest' | 'graphql';
 
@@ -39,10 +40,13 @@ export async function claimSharedFedizenBudget(
       // raises the local per-replica ceiling. Leave >=6 for uncertainty.
       p_limit: Math.min(54, FEDIZEN_INSTANCE_BUDGET.perWindow),
     }).abortSignal(AbortSignal.timeout(2_500));
-    if (error || !Array.isArray(data) || data.length !== 1) return false;
-    const row = data[0];
-    return row?.admitted === true && row.wait_ms === 0;
+    const row = !error && Array.isArray(data) && data.length === 1 ? data[0] : null;
+    const admitted = row?.admitted === true && row.wait_ms === 0;
+    const deferred = row?.admitted === false && Number.isInteger(row.wait_ms) && row.wait_ms > 0;
+    recordStagingBudgetOutcome(kind, admitted ? 'admitted' : deferred ? 'deferred' : 'unavailable');
+    return admitted;
   } catch {
+    recordStagingBudgetOutcome(kind, 'unavailable');
     return false; // server/control-plane failure cannot become a permit
   }
 }
