@@ -84,6 +84,21 @@ describe('verified social identity presentation', () => {
     });
   });
 
+  test('the Fedizen sign-in username identifies the unconnected account without claiming a verified profile', () => {
+    const testIdentity = { provider: 'custom:app-oidc', identity_data: { preferred_username: 'Test1' } };
+    expect(fedizenIdentityLabels(null, true, 'Different local name', 'local@example.test', [testIdentity])).toEqual({
+      name: 'Test1', handle: 'Fedizen profile not verified',
+    });
+    expect(fedizenIdentityLabels(null, true, 'Local', null, [
+      { provider: 'email', identity_data: { preferred_username: 'Local' } },
+    ]).name).toBe('Fedizen account');
+    expect(fedizenIdentityLabels(null, true, 'Local', null, [
+      { provider: 'custom:app-oidc', identity_data: { preferred_username: 'reader@other.example' } },
+    ]).name).toBe('Fedizen account');
+    expect(fedizenIdentityLabels(null, true, 'Local', null, [testIdentity, testIdentity]).name).toBe('Fedizen account');
+    expect(fedizenIdentityLabels({ name: 'Verified', handle: '@reader@fedizen.net' }, true, 'Local', null, [testIdentity]).name).toBe('Verified');
+  });
+
   test('real viewer transport uses fixed verified credential path and rejects upstream failures', async () => {
     let verifiedUrl = '';
     let verifiedAuth = '';

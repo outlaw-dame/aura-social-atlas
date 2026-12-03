@@ -63,15 +63,28 @@ export function parseFedizenViewer(payload: unknown): FedizenViewer | null {
   };
 }
 
-/** Only a verified Fedizen viewer can supply a Fedizen account label. */
+type ProviderIdentity = { provider: string; identity_data?: Record<string, unknown> };
+
+/** A provider-supplied sign-in username is for presentation only, never proof of a connected grant. */
+export function fedizenSignInName(identities: readonly ProviderIdentity[] | null | undefined): string | null {
+  const fedizen = identities?.filter(i => i.provider === 'custom:app-oidc');
+  if (fedizen?.length !== 1) return null;
+  const username = fedizen[0]?.identity_data?.preferred_username;
+  return typeof username === 'string'
+    ? /^@?([a-z0-9_.-]{1,64})(?:@fedizen\.net)?$/i.exec(username.trim())?.[1] ?? null
+    : null;
+}
+
+/** Prefer the connected profile. The OIDC label does not verify the separate Fedizen connection. */
 export function fedizenIdentityLabels(
   viewer: Pick<FedizenViewer, 'name' | 'handle'> | null,
   isFedizen: boolean,
   localName?: string | null,
   email?: string | null,
+  providerIdentities?: readonly ProviderIdentity[],
 ): { name: string; handle: string } {
   if (viewer) return { name: viewer.name, handle: viewer.handle };
-  if (isFedizen) return { name: 'Fedizen account', handle: 'Fedizen profile not verified' };
+  if (isFedizen) return { name: fedizenSignInName(providerIdentities) ?? 'Fedizen account', handle: 'Fedizen profile not verified' };
   return { name: localName || email || 'Your profile', handle: email || '' };
 }
 

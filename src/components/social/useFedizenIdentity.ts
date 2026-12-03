@@ -39,7 +39,7 @@ export function useFedizenIdentity() {
     isFedizen,
     connected: query.data?.connected === true,
     avatar,
-    ...fedizenIdentityLabels(viewer, isFedizen, profile?.display_name, user?.email),
+    ...fedizenIdentityLabels(viewer, isFedizen, profile?.display_name, user?.email, user?.identities),
     counts: viewer ? {
       followers: viewer.followers,
       following: viewer.following === null ? null : Math.max(0, viewer.following - relayCount),
