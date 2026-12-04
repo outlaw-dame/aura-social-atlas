@@ -116,17 +116,17 @@ export function RecentArticles({ full = false }: { full?: boolean }) {
         : a$.moreFailed ? <p className="text-sm text-muted-foreground">Fedizen couldn’t send more articles right now. <Button variant="link" size="sm" className="px-1" onClick={() => a$.retry()}>Try again</Button></p>
         : a$.end ? <p className="text-sm text-muted-foreground">That’s every article Fedizen knows of.</p> : null}
     </div>}
-    {active && open && <div className="social-backdrop fixed inset-0 z-[60] grid place-items-center px-4 py-6" onClick={() => setOpen(null)}>
+    {active && <div className="social-backdrop fixed inset-0 z-[60] grid place-items-center px-4 py-6" onClick={() => setOpen(null)}>
       <section role="dialog" aria-modal="true" aria-labelledby="article-title" className="flex max-h-full w-full max-w-2xl flex-col overflow-hidden rounded-3xl border border-border bg-card text-card-foreground shadow-2xl" onClick={e => e.stopPropagation()}>
-        <div className="flex items-center justify-between border-b border-border px-5 py-3"><p className="flex min-w-0 items-center gap-2 text-xs text-muted-foreground">{open.avatar && <img src={open.avatar} alt="" referrerPolicy="no-referrer" onError={e => { e.currentTarget.style.display = 'none'; }} className="size-6 atlas-avatar object-cover" />}<span className="truncate">{open.authorUrl ? <button type="button" onClick={() => openFediProfile({ actor: open.authorUrl, acct: open.handle, name: open.author })} className="font-semibold text-foreground hover:underline" aria-label={`More from ${open.author}`}>{open.author}</button> : <span className="font-semibold text-foreground">{open.author}</span>}{open.handle ? ` ${open.handle}` : ''} · {when(open.date)}</span></p><Button variant="ghost" size="icon" aria-label="Close article" onClick={() => setOpen(null)}><X /></Button></div>
+        <div className="flex items-center justify-between border-b border-border px-5 py-3"><p className="flex min-w-0 items-center gap-2 text-xs text-muted-foreground">{active.avatar && <img src={active.avatar} alt="" referrerPolicy="no-referrer" onError={e => { e.currentTarget.style.display = 'none'; }} className="size-6 atlas-avatar object-cover" />}<span className="truncate">{active.authorUrl ? <button type="button" onClick={() => openFediProfile({ actor: active.authorUrl, acct: active.handle, name: active.author })} className="font-semibold text-foreground hover:underline" aria-label={`More from ${active.author}`}>{active.author}</button> : <span className="font-semibold text-foreground">{active.author}</span>}{active.handle ? ` ${active.handle}` : ''} · {when(active.date)}</span></p><Button variant="ghost" size="icon" aria-label="Close article" onClick={() => setOpen(null)}><X /></Button></div>
         <div className="overflow-y-auto px-6 py-6">
-          {open.image && <img src={open.image} alt="" className="mb-5 w-full rounded-2xl object-cover" />}
-          <h2 id="article-title" className="font-serif text-3xl leading-tight">{open.title}</h2>
+          {active.image && <img src={active.image} alt="" className="mb-5 w-full rounded-2xl object-cover" />}
+          <h2 id="article-title" className="font-serif text-3xl leading-tight">{active.title}</h2>
           {/* Its authors as Atlas verified them on the page it was published at (article-origins.server.ts). */}
-          <AuthorCards authors={open.authors} />
-          <div className="mt-5 space-y-4 text-[15px] leading-relaxed">{open.paragraphs.map((p, i) => <p key={i}>{p}</p>)}</div>
+          <AuthorCards authors={active.authors} />
+          <div className="mt-5 space-y-4 text-[15px] leading-relaxed">{active.paragraphs.map((p, i) => <p key={i}>{p}</p>)}</div>
         </div>
-        <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border px-5 py-3 text-xs text-muted-foreground"><ArticleActions key={`${active.id}:${active.url}`} article={active} onClose={() => setOpen(null)} /><Button asChild size="sm" variant="outline"><a href={open.origin ?? open.url} target="_blank" rel="noopener noreferrer">{open.origin ? `Open on ${hostOf(open.origin)}` : 'Open on Fedizen'}<ArrowUpRight /></a></Button></div>
+        <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border px-5 py-3 text-xs text-muted-foreground"><ArticleActions key={`${active.id}:${active.url}`} article={active} onClose={() => setOpen(null)} /><Button asChild size="sm" variant="outline"><a href={active.origin ?? active.url} target="_blank" rel="noopener noreferrer">{active.origin ? `Open on ${hostOf(active.origin)}` : 'Open on Fedizen'}<ArrowUpRight /></a></Button></div>
       </section>
     </div>}
   </section>;
