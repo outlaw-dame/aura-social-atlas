@@ -4,9 +4,9 @@ import { requireSupabaseAuth } from '@/integrations/supabase/auth-middleware';
 import { assertFedizenSessionIntent } from './fedizen-feed';
 import { allowedSpotlightItem, hiddenAccountsOf, verifiedBonfireArticleSource, type SpotlightModeration } from './spotlight-curation';
 import {
-  bonfireAuthor, combineSpotlight, fromFederatedLinkCards, fromFederatedVideos, fromMastodonLinks, type SpotlightItem,
+  bonfireAuthor, combineSpotlight, fromMastodonLinks, type SpotlightItem,
 } from './spotlight';
-import { collectPublicSpotlightCandidates, eligiblePublicSpotlightPosts } from './spotlight-personal.server';
+import { collectPublicSpotlightCandidates } from './spotlight-personal.server';
 
 /** Bonfire's public, verified RECENT Article projection. It does not await
  * trends, which can be slow or empty. No individual OAuth grant is used. */
