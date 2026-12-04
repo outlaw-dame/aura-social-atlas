@@ -12,7 +12,8 @@ AS $atlas$
     SELECT domain
     FROM public.atlas_blocked_servers
     WHERE user_id = p_user_id
-    ORDER BY domain COLLATE "C"
+    -- The primary key (user_id, domain) can satisfy this bounded scan.
+    ORDER BY domain
     LIMIT 10001
   ), summary AS (
     SELECT count(*) AS n,
