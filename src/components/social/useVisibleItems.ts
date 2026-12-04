@@ -82,10 +82,10 @@ export function useVisibleItems<T>(items: readonly T[], subjectOf: (item: T) => 
     strict && screened.checking ? 'checking' : 'ready';
   const shown = useMemo(() => {
     if (status !== 'ready') return [] as T[];
-    if (strict) return items.filter((_, i) => screened.cleared.has(subjects[i]!.id));
+    if (strict) return items.filter((_, i) => allows(subjects[i]!) && screened.cleared.has(subjects[i]!.id));
     if (!out.size && !hidden.people.size) return [...items];
     return items.filter((_, i) => keepItem(subjects[i]!, out, hidden.people));
-  }, [items, subjects, out, status, hidden.people, strict, screened.cleared]);
+  }, [items, subjects, out, status, hidden.people, strict, allows, screened.cleared]);
   return {
     shown, hidden: status === 'ready' ? items.length - shown.length : 0,
     status, retry: hidden.retry, coverageLimited,
