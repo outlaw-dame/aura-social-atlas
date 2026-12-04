@@ -4,6 +4,7 @@ import { getRequest } from '@tanstack/react-start/server'
 import { createClient } from '@supabase/supabase-js'
 import type { Database } from './types'
 import { confirmLiveSession, boundedAuthFetchSignal } from './live-session.server'
+import { withRequestSession } from './request-session.server'
 
 
 
@@ -106,12 +107,13 @@ export const requireSupabaseAuth = createMiddleware({ type: 'function' }).server
       throw new Error('Unauthorized: Session has ended');
     }
 
-    return next({
-      context: {
-        supabase,
-        userId: data.claims.sub,
-        claims: data.claims,
-      },
-    });
+    const claims = data.claims;
+    return withRequestSession(claims.sub,
+      () => confirmLiveSession(supabase, token, claims),
+      () => next({
+        context: { supabase, userId: claims.sub, claims },
+      }),
+      request.signal,
+    );
   },
 );

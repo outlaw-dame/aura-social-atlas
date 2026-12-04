@@ -59,7 +59,7 @@ export const Route = createFileRoute("/api/live-stream/$hubId")({
           }
           // A logout or grant withdrawal may commit during proxy setup.
           // Both authorities must still be valid before any body is exposed.
-          if (!(await boundedLiveSessionCheck(session.mayContinue))) {
+          if (!(await boundedLiveSessionCheck(() => session.mayContinue(true)))) {
             ownerAbort.abort();
             await res.body?.cancel().catch(() => undefined);
             done();

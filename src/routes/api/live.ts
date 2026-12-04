@@ -17,7 +17,7 @@ export const Route = createFileRoute("/api/live")({
           status: 503, headers: { "cache-control": "no-store" },
         });
         const { boundedLiveSessionCheck, watchLiveSession } = await import("@/lib/live-session-watch.server");
-        if (!(await boundedLiveSessionCheck(session.mayContinue)))
+        if (!(await boundedLiveSessionCheck(() => session.mayContinue(true))))
           return new Response("Session has ended", { status: 401, headers: { "cache-control": "no-store" } });
         const { liveStream } = await import("@/lib/live.server");
         const { releaseOnEnd } = await import("@/lib/live-hub.server");
@@ -34,7 +34,7 @@ export const Route = createFileRoute("/api/live")({
         const upstream = liveStream(userId, abort.signal, authority);
         // Upstream events are canonical-grant-checked when verified; this
         // additional per-client check refuses old JWTs after Atlas logout.
-        // Reuse Auth's 15-second confirmation cache, not one Auth call per
+        // Reuse the continuation-only lease between fresh scheduled checks, not one Auth call per
         // frame or heartbeat.
         const body = releaseOnEnd(
           upstream, done, abort.signal,

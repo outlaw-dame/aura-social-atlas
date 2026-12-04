@@ -4,7 +4,7 @@
  * reuses its captured Supabase session, never a newer token from the browser.
  *
  * Supabase Auth confirmations are coalesced and cached for 15 seconds by
- * confirmLiveSession. At most one periodic check per reader can be pending;
+ * confirmStreamSession; scheduled checks bypass that lease. At most one periodic check per reader can be pending;
  * timeout/refusal stops that reader, not other sessions of the same owner.
  * No credentials or owner IDs are logged.
  */
@@ -33,7 +33,7 @@ export async function boundedLiveSessionCheck(
 
 /** Stop the callback on cancellation; never let a stale check close a newer reader. */
 export function watchLiveSession(
-  check: () => Promise<boolean>,
+  check: (forceFresh?: boolean) => Promise<boolean>,
   withdraw: () => void,
   intervalMs = LIVE_SESSION_RECHECK_MS,
 ): () => void {
@@ -41,7 +41,7 @@ export function watchLiveSession(
   const tick = async () => {
     if (stopped || checking) return;
     checking = true;
-    const allowed = await boundedLiveSessionCheck(check);
+    const allowed = await boundedLiveSessionCheck(() => check(true));
     checking = false;
     if (stopped || allowed) return;
     stop();
