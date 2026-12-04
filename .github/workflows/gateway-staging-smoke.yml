@@ -124,6 +124,26 @@ jobs:
               assert 'must never be ingested' not in item['text']
           print('PASS: publicly accessible discovery API and private fixture exclusions')
 
+          # Confirm the two actual frontend hostnames on the existing Atlas
+          # Cloudflare Tunnel. No cookies, bearer, or admin secret in this probe.
+          for origin in ('https://staging.atlas-social.space', 'https://atlas-staging.damonoutlaw.xyz'):
+              req = urllib.request.Request(base + '/api/v1/items?limit=1',
+                  headers={'Accept': 'application/json', 'Origin': origin, 'User-Agent': 'AtlasStagingSmoke/1.0'})
+              with opener.open(req, timeout=12) as response:
+                  assert response.status == 200
+                  assert_edge(response.headers)
+                  assert response.headers.get('Access-Control-Allow-Origin') == origin, 'Exact Atlas browser origin not allowed: ' + origin
+                  assert 'origin' in response.headers.get('Vary', '').lower().split(', ') or 'origin' in [v.strip().lower() for v in response.headers.get('Vary', '').split(',')]
+                  assert response.headers.get('Access-Control-Allow-Credentials', '').lower() != 'true'
+                  assert isinstance(json.loads(response.read(500_000)).get('items'), list)
+          req = urllib.request.Request(base + '/api/v1/items?limit=1',
+              headers={'Origin': 'https://untrusted.invalid', 'User-Agent': 'AtlasStagingSmoke/1.0'})
+          with opener.open(req, timeout=12) as response:
+              assert_edge(response.headers)
+              assert not response.headers.get('Access-Control-Allow-Origin'), 'Unapproved origin received CORS permission'
+          print('PASS: exact Atlas browser origins, credential-free public reads, and unrelated origin denied CORS')
+
+
           try:
               get('/admin/subscriptions', retries=1)
           except urllib.error.HTTPError as exc:
