@@ -62,7 +62,12 @@ export function useArticles(full: boolean) {
 
 /** Mounted only for an opened, still-visible article. One owner-keyed lookup,
  * not a status hydration request for every card in the article grid. */
-export function ArticleActions({ article, onClose }: { article: BonfireArticle; onClose: () => void }) {
+export function ArticleActions(props: { article: BonfireArticle; onClose: () => void }) {
+  const { user } = useAtlasAuth();
+  return <OwnerArticleActions key={user?.id ?? 'signed-out'} {...props} />;
+}
+
+function OwnerArticleActions({ article, onClose }: { article: BonfireArticle; onClose: () => void }) {
   const { user } = useAtlasAuth();
   const read = useServerFn(getFedizenArticleActionTarget);
   const reactions = useReactions(), save = useSaveToggle();
