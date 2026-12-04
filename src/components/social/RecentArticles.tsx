@@ -109,7 +109,7 @@ export function RecentArticles({ full = false }: { full?: boolean }) {
     <div className="mb-5 flex items-baseline justify-between"><h2 id="recent-articles-heading" className="flex items-center gap-2 font-serif text-2xl italic"><BookOpen className="size-5 text-accent" />{full ? 'Articles' : 'Recent articles'}</h2><span className="text-[10px] uppercase text-muted-foreground">Live from Fedizen</span></div>
     {a$.isLoading ? <p className="text-sm text-muted-foreground">Loading articles from Fedizen…</p>
       : a$.moderation === 'checking' ? <p className="text-sm text-muted-foreground">Checking who you block and mute…</p>
-      : a$.moderation === 'unavailable' ? <p className="text-sm text-muted-foreground">Atlas couldn’t read your complete block and mute lists, so articles are paused. <Button variant="link" size="sm" className="px-1" onClick={() => a$.retryModeration()}>Try again</Button></p>
+      : a$.moderation === 'unavailable' ? <p className="text-sm text-muted-foreground">Atlas couldn’t verify your complete moderation policy, so articles are paused. <Button variant="link" size="sm" className="px-1" onClick={() => a$.retryModeration()}>Try again</Button></p>
       : a$.failed ? <p className="text-sm text-muted-foreground">Fedizen couldn’t be reached right now. <Button variant="link" size="sm" className="px-1" onClick={() => a$.retry()}>Try again</Button></p>
       : !articles.length ? <p className="text-sm text-muted-foreground">{a$.hidden ? 'Your filters hide every article Fedizen sent.' : 'Fedizen answered, but no articles have been published yet.'}</p>
       : <div className="grid grid-cols-[minmax(0,1fr)] gap-x-6 gap-y-7 sm:grid-cols-2 lg:grid-cols-3">{articles.map(a => <article key={a.id}>
