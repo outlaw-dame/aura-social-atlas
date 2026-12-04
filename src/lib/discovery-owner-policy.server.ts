@@ -15,8 +15,30 @@ export type DiscoveryOwnerPolicy = {
   isCurrent: () => boolean;
 };
 
+const flights = new Map<string, Promise<DiscoveryOwnerPolicy | null>>();
+const MAX_FLIGHTS = 512;
+
 export async function readDiscoveryOwnerPolicy(ownerId: string, grant: Grant): Promise<DiscoveryOwnerPolicy | null> {
   const scope = await moderationScope(ownerId, grant.access_token);
+  const existing = flights.get(scope);
+  if (existing) {
+    const snapshot = await existing;
+    return snapshot?.isCurrent() ? snapshot : null;
+  }
+  // Coalesce only simultaneous same-grant work, never extend policy TTL.
+  // Do not evict active work and start unbounded new requests under load.
+  if (flights.size >= MAX_FLIGHTS) return null;
+  const task = readPolicy(scope, ownerId, grant).catch(() => null);
+  flights.set(scope, task);
+  try {
+    const snapshot = await task;
+    return snapshot?.isCurrent() ? snapshot : null;
+  } finally {
+    if (flights.get(scope) === task) flights.delete(scope);
+  }
+}
+
+async function readPolicy(scope: string, ownerId: string, grant: Grant): Promise<DiscoveryOwnerPolicy | null> {
   const [rest, native, atlas] = await Promise.all([
     cachedModeration(scope, () => readSpotlightModeration(path =>
       fedizenGet(grant.access_token, path, { requireCompleteModeration: true }))),
