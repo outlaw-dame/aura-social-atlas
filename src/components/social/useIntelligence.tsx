@@ -342,11 +342,11 @@ export function useAiRunner() {
 /* ── Keyword filters ─────────────────────────────────────────────────────────────────────────── */
 
 /** The person's keyword filters (Atlas keeps them; Fedizen's list has no API to read yet). */
-export function useContentFilters(strictDiscovery = false) {
+export function useContentFilters(strictDiscovery = false, enabled = true) {
   const { user } = useAtlasAuth();
   const read = useServerFn(listContentFilters);
   return useQuery({
-    queryKey: filtersKey(user?.id), queryFn: () => read(), enabled: !!user,
+    queryKey: filtersKey(user?.id), queryFn: () => read(), enabled: enabled && !!user,
     staleTime: strictDiscovery ? 30_000 : 5 * 60_000,
     ...(strictDiscovery ? { refetchOnWindowFocus: 'always' as const, refetchInterval: 2 * 60_000 } : {}),
   });
@@ -618,17 +618,17 @@ export function useShownPosts<T extends FilterablePost & { handle?: string }>(po
  * reader. Until the user's filter list is loaded and the existing engine
  * finishes relevant semantic checks, zero items may be displayed.
  */
-export function useStrictSpotlightFilters(posts: FilterablePost[]): {
+export function useStrictSpotlightFilters(posts: FilterablePost[], enabled = true): {
   cleared: ReadonlySet<string>; checking: boolean; unavailable: boolean;
 } {
   const env = useContext(EngineContext);
-  const q = useContentFilters(true);
+  const q = useContentFilters(true, enabled);
   const revision = useSyncExternalStore(env?.engine.subscribe ?? noop, env?.engine.getRevision ?? zero, zero);
   const list = q.data && 'filters' in q.data ? q.data.filters : null;
   // A background revalidation keeps the last authoritative, owner-scoped rules.
   // Edits replace the query data, while errors still fail closed. Do not hide
   // every story every two minutes merely because a refresh is in flight.
-  const ready = !!env && !!list && !q.isError &&
+  const ready = enabled && !!env && !!list && !q.isError &&
     env.engine.hasCurrentFilters(list);
   useEffect(() => {
     if (!ready) return;
