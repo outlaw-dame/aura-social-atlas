@@ -3,9 +3,9 @@ import { readFileSync } from 'node:fs';
 import { validRelayActionCandidate, verifiedRelayActionTarget } from '../src/lib/relay-action-target';
 import type { SpotlightModeration } from '../src/lib/spotlight-curation';
 
-const candidate = { objectId: 'https://remote.example/objects/1', actorId: 'https://remote.example/users/ann', handle: '@ann@remote.example' };
+const candidate = { objectId: 'https://mastodon.social/objects/1', actorId: 'https://mastodon.social/users/ann', handle: '@ann@mastodon.social' };
 const policy: SpotlightModeration = { blockedHandles: [], mutedHandles: [], blockedIds: [], mutedIds: [], blockedDomains: [], domainCoverage: 'complete' };
-const status = { id: 'fedizen-status', uri: candidate.objectId, visibility: 'public', account: { id: 'fedizen-account', uri: candidate.actorId, acct: 'ann@remote.example' } };
+const status = { id: 'fedizen-status', uri: candidate.objectId, visibility: 'public', account: { id: 'fedizen-account', uri: candidate.actorId, acct: 'ann@mastodon.social' } };
 
 describe('relay interaction target', () => {
   test('accepts one exact public original with independently verified actor identity', () => {
@@ -14,10 +14,10 @@ describe('relay interaction target', () => {
   });
   test('rejects mismatched object, actor, wrapper, audience, duplicate or unbounded search result', () => {
     for (const hits of [
-      [{ ...status, uri: 'https://remote.example/objects/2', url: candidate.objectId }],
+      [{ ...status, uri: 'https://mastodon.social/objects/2', url: candidate.objectId }],
       [{ ...status, account: { ...status.account, uri: undefined, url: candidate.actorId } }],
-      [{ ...status, account: { ...status.account, uri: 'https://remote.example/users/other' } }],
-      [{ ...status, account: { ...status.account, acct: 'other@remote.example' } }],
+      [{ ...status, account: { ...status.account, uri: 'https://mastodon.social/users/other' } }],
+      [{ ...status, account: { ...status.account, acct: 'other@mastodon.social' } }],
       [{ ...status, account: { ...status.account, id: '../other' } }],
       [{ ...status, id: '../wrong' }],
       [{ ...status, reblog: status }], [{ ...status, quote: status }],
@@ -27,23 +27,24 @@ describe('relay interaction target', () => {
   });
   test('rejects unsafe and conflicting candidate URLs or handles', () => {
     for (const c of [
-      {...candidate, objectId:'http://remote.example/objects/1'},
-      {...candidate, actorId:'https://other.example/users/ann'},
-      {...candidate, objectId:'https://other.example/objects/1'},
+      {...candidate, objectId:'http://mastodon.social/objects/1'},
+      {...candidate, objectId:'https://remote.example/objects/1'},
+      {...candidate, actorId:'https://fosstodon.org/users/ann'},
+      {...candidate, objectId:'https://fosstodon.org/objects/1'},
       {...candidate, objectId:candidate.objectId+'#fragment'},
-      {...candidate, actorId:'https://ann:secret@remote.example/users/ann'},
+      {...candidate, actorId:'https://ann:secret@mastodon.social/users/ann'},
       {...candidate, handle:'ann'},
-      {...candidate, handle:'ann@other.example'},
+      {...candidate, handle:'ann@fosstodon.org'},
     ]) expect(validRelayActionCandidate(c)).toBe(false);
   });
   test('requires complete native coverage, respects owner account IDs, aliases and blocked domains', () => {
     for (const p of [
       {...policy, domainCoverage:'unavailable' as const},
-      {...policy, blockedHandles:['ann@remote.example']},
-      {...policy, mutedHandles:['@ann@remote.example']},
+      {...policy, blockedHandles:['ann@mastodon.social']},
+      {...policy, mutedHandles:['@ann@mastodon.social']},
       {...policy, blockedIds:['fedizen-account']},
       {...policy, mutedIds:['fedizen-account']},
-      {...policy, blockedDomains:['remote.example']},
+      {...policy, blockedDomains:['mastodon.social']},
     ]) expect(verifiedRelayActionTarget([status], candidate, p)).toBeNull();
   });
   test('explicit on-demand resolution uses existing owner boundary and no remote import or seed', () => {
