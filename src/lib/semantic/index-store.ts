@@ -69,14 +69,14 @@ export function vectorForText(entry: IndexedPost<FilterablePost> | undefined, te
   } catch { return undefined; }
 }
 
-export async function vectorsForText(uid: string, model: string, posts: readonly { id: string; text: string }[]): Promise<Map<string, Float32Array>> {
-  const out = new Map<string, Float32Array>();
+export async function vectorsForText(uid: string, model: string, posts: readonly { n: number; id: string; text: string }[]): Promise<Map<number, Float32Array>> {
+  const out = new Map<number, Float32Array>();
   await run('readonly', s => {
     for (const p of posts) {
       const r = s.get(keyOf(uid, model, p.id));
       r.onsuccess = () => {
         const v = vectorForText(r.result as IndexedPost<FilterablePost> | undefined, p.text);
-        if (v) out.set(p.id, v);
+        if (v) out.set(p.n, v);
       };
     }
   });
