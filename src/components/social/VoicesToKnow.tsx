@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowUpRight, RefreshCw } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { useQueries, useQuery } from '@tanstack/react-query';
@@ -15,10 +15,9 @@ import { VoiceAvatar } from './VoiceAvatar';
 import { VoiceCopy, useVoiceTranslationService } from './VoiceCopy';
 export { compactCount } from '@/lib/voices-format';
 import { readKeptPublic, writeKeptPublic } from '@/lib/kept-public';
-import { useVisibleItems, type ItemSubject } from './useVisibleItems';
+import { useVisibleItems } from './useVisibleItems';
+import { voiceDiscoverySubject } from '@/lib/discovery-subjects';
 
-/** A suggested voice as your filters read it: its name, topic and bio, by its handle. */
-const voiceSubject = (v: Voice): ItemSubject => ({ id: `voice:${v.id}`, paragraphs: [v.name, v.topic, v.bio].filter(Boolean), handle: v.handle });
 
 const DAY = 24 * 3_600_000;
 
@@ -63,7 +62,7 @@ export function useVoicesToKnow() {
   // Signed in with Fedizen: leave out who they already follow there.
   const { user } = useAtlasAuth();
   const followedFn = useServerFn(getFollowedHandles);
-  const { data: followed, isPending: readingFollows, refetch: refetchFollows } = useQuery({
+  const { data: followed, isPending: readingFollows, isError: followsError, refetch: refetchFollows } = useQuery({
     queryKey: ['fedizen-followed-handles', user?.id],
     queryFn: () => {
       // Explicit retry bypasses the server's cached incomplete read exactly
@@ -79,7 +78,7 @@ export function useVoicesToKnow() {
     queryFn: async () => [], enabled: false, initialData: [],
   });
   const followStatus = !user ? 'public' as const : readingFollows ? 'checking' as const :
-    !followed?.complete || !!followed.error ? 'unavailable' as const : 'verified' as const;
+    followsError || !followed?.complete || !!followed.error ? 'unavailable' as const : 'verified' as const;
   // The public catalog only nominates candidates. A verified PUBLIC post
   // within a rolling 45-day window is required for every displayed card,
   // including signed-out users and curated fallback entries.
@@ -112,6 +111,7 @@ export function useVoicesToKnow() {
       ? notFollowed(activeCandidates, followed?.handles ?? [], locallyExcluded)
       : [], [followStatus, activeCandidates, followed?.handles, locallyExcluded]);
   // Your filters, blocked servers, and the people you block or mute on Fedizen apply to suggestions too.
+  const voiceSubject = useCallback((v: Voice) => voiceDiscoverySubject(v, activityEvidence[v.handle.replace(/^@/, '').toLowerCase()]), [activityEvidence]);
   const moderation = useVisibleItems(eligible, voiceSubject);
   const all = moderation.shown;
 
