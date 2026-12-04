@@ -583,6 +583,43 @@ export const getFedizenArticleActionTarget = createServerFn({ method: 'POST' }).
     return authorized.ok ? authorized.value : { post: null, error: 'unavailable' };
   });
 
+/** Explicit user-initiated resolution of an already-known public relay post.
+ * No bulk lookup, remote URL fetch, federation import, or social mutation.
+ * This foundation is inactive until Fedizen interop and strict policy acceptance. */
+export const getFedizenRelayActionTarget = createServerFn({ method: 'POST' }).middleware([requireSupabaseAuth])
+  .inputValidator(d => me.extend({ objectId: z.string().max(2048), actorId: z.string().max(2048), handle: z.string().max(320) }).strict().parse(d))
+  .handler(async ({ data, context }): Promise<{ post: FedizenPost | null; error?: Problem | 'not-found' }> => {
+    assertFedizenSessionIntent(data.expectedAtlasUserId, context.userId);
+    if (process.env['ATLAS_RELAY_ACTION_TARGET_READ'] !== 'verified') return { post: null, error: 'unavailable' };
+    const { validRelayActionCandidate, verifiedRelayActionTarget } = await import('./relay-action-target');
+    if (!validRelayActionCandidate(data)) return { post: null, error: 'not-found' };
+    const q = encodeURIComponent(data.objectId);
+    if (q.length > 2400) return { post: null, error: 'not-found' };
+    const { tokenFor, fedizenGet } = await import('./fedizen.server');
+    const grant = await tokenFor(context.userId);
+    if (!grant) return { post: null, error: 'not-connected' };
+    const { ownerPersonalRead } = await import('./owner-personal-read.server');
+    const { readDiscoveryOwnerPolicy } = await import('./discovery-owner-policy.server');
+    const authorized = await ownerPersonalRead(context.userId, grant, async () => {
+      const snapshot = await readDiscoveryOwnerPolicy(context.userId, grant);
+      if (!snapshot || !snapshot.isCurrent() || snapshot.policy.domainCoverage !== 'complete')
+        return { post: null, error: 'unavailable' as const };
+      const { compileDiscoveryModeration } = await import('./spotlight-curation');
+      if (!compileDiscoveryModeration(snapshot.policy).allowsSources([{ handle: data.handle, actorUrl: data.actorId }], true))
+        return { post: null, error: 'not-found' as const };
+      const result = await fedizenGet(grant.access_token, `/api/v2/search?q=${q}&type=statuses&limit=20&resolve=false`, { freshProvider: true, foreground: true });
+      if (!snapshot.isCurrent()) return { post: null, error: 'unavailable' as const };
+      if (result.status !== 200) return { post: null, error: problem(result.status) };
+      const target = verifiedRelayActionTarget((result.data[0] as { statuses?: unknown } | undefined)?.statuses, data, snapshot.policy);
+      if (!target) return { post: null, error: 'not-found' as const };
+      const post = fromStatuses([target] as never)[0];
+      if (!post?.statusId || post.statusId !== target.id || post.visibility !== 'public' || !snapshot.isCurrent())
+        return { post: null, error: 'not-found' as const };
+      return { post };
+    });
+    return authorized.ok ? authorized.value : { post: null, error: 'unavailable' };
+  });
+
 export const getFedizenPostAudience = createServerFn({ method: 'GET' }).middleware([requireSupabaseAuth])
   .inputValidator(d => me.extend({ statusId: ulid }).parse(d))
   .handler(async ({ data, context }): Promise<AudienceRead> => {
