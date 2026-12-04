@@ -89,11 +89,15 @@ export function useVisibleItems<T>(items: readonly T[], subjectOf: (item: T) => 
     strict && (coverageLimited || screened.unavailable) ? 'unavailable' :
     strict && screened.checking ? 'checking' : 'ready';
   const shown = useMemo(() => {
+    if (strict) {
+      if (hidden.status !== 'ready' || coverageLimited || !screened.policyReady) return [] as T[];
+      // A pending/failed candidate must not hold up independently cleared cards.
+      return items.filter((_, i) => eligibleIds.has(subjects[i]!.id) && screened.cleared.has(subjects[i]!.id));
+    }
     if (status !== 'ready') return [] as T[];
-    if (strict) return items.filter((_, i) => eligibleIds.has(subjects[i]!.id) && screened.cleared.has(subjects[i]!.id));
     if (!out.size && !hidden.people.size) return [...items];
     return items.filter((_, i) => keepItem(subjects[i]!, out, hidden.people));
-  }, [items, subjects, out, status, hidden.people, strict, eligibleIds, screened.cleared]);
+  }, [items, subjects, out, status, hidden.people, strict, eligibleIds, screened.cleared, hidden.status, coverageLimited, screened.policyReady]);
   return {
     shown, hidden: status === 'ready' ? items.length - shown.length : 0,
     status, retry: hidden.retry, coverageLimited,
