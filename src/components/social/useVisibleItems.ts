@@ -100,7 +100,12 @@ export function useVisibleItems<T>(items: readonly T[], subjectOf: (item: T) => 
   }, [items, subjects, out, status, hidden.people, strict, eligibleIds, screened.cleared, hidden.status, coverageLimited, screened.policyReady]);
   return {
     shown, hidden: status === 'ready' ? items.length - shown.length : 0,
-    status, retry: hidden.retry, coverageLimited,
+    // Existing readers render only at ready. A nonempty independently cleared
+    // subset is usable, but pending/failed checks are not counted as blocks.
+    status: shown.length && strict ? 'ready' as const : status,
+    screeningPending: strict && screened.checking,
+    screeningUnavailable: strict && screened.unavailable,
+    retry: hidden.retry, coverageLimited,
   };
 }
 
