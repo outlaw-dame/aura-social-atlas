@@ -15,7 +15,7 @@ import { isPublicHttpsUrl } from './article-author';
 import { dohLookup, fetchActor, safeFetch, type Lookup } from './article-author.server';
 import { webfingerActor } from './fedi-profile.server';
 import { isVideoChannel } from './fedi-profile';
-import { isRecentVoiceActivity } from './voice-recency';
+import { isRecentVoiceActivity, type VoiceActivityEvidence } from './voice-recency';
 import { allVoices } from './voices.server';
 
 type FetchLike = (input: string, init?: RequestInit) => Promise<Response>;
@@ -120,12 +120,15 @@ async function mastodonRecent(handle: { user: string; host: string }, f: FetchLi
     `https://${handle.host}/api/v1/accounts/${encodeURIComponent(account.id)}/statuses?limit=20&exclude_reblogs=true`,
     'application/json', f, dns,
   );
-  return Array.isArray(statuses)
-    ? { known: true as const, date: recentMastodonPublicDate(account, statuses, handle.user, handle.host, now) }
-    : { known: false as const, date: null };
+  if (!Array.isArray(statuses)) return { known: false as const, date: null };
+  const date = recentMastodonPublicDate(account, statuses, handle.user, handle.host, now);
+  // A profile URL is not necessarily an ActivityPub actor ID. Keep recency
+  // distinct from canonical identity; never fabricate an ID from a handle.
+  const actorId = sameHost(account.uri, handle.host) ? asString(account.uri) : null;
+  return { known: true as const, date, actorId };
 }
 
-async function outboxRecent(fullHandle: string, f: FetchLike, dns: Lookup, now: number): Promise<string | null> {
+async function outboxRecent(fullHandle: string, f: FetchLike, dns: Lookup, now: number): Promise<VoiceActivityEvidence | null> {
   const id = await webfingerActor(fullHandle, f, dns).catch(() => null);
   if (!id || !isPublicHttpsUrl(id)) return null;
   const actor = await fetchActor(id, f, dns).catch(() => null);
@@ -159,14 +162,15 @@ async function outboxRecent(fullHandle: string, f: FetchLike, dns: Lookup, now: 
     const obj = await getJson(item.object, AP, f, dns);
     if (object(obj) && obj.id === item.object) item.object = obj;
   }
-  return recentOutboxPublicDate({ orderedItems: mutable }, id, now, channel);
+  const date = recentOutboxPublicDate({ orderedItems: mutable }, id, now, channel);
+  return date ? { date, actorId: id } : null;
 }
 
 /** One public account; null means stale, undiscoverable or unverified. */
-export async function checkVoiceActivity(
+export async function checkVoiceActivityEvidence(
   handle: string, f: FetchLike = fetch, dns: Lookup = dohLookup, now = Date.now(),
   preferActivityPub = false,
-): Promise<string | null> {
+): Promise<VoiceActivityEvidence | null> {
   const parsed = parsedHandle(handle);
   if (!parsed) return null;
   try {
@@ -174,14 +178,22 @@ export async function checkVoiceActivity(
     // necessarily a Mastodon API; skip a guaranteed wasted origin probe.
     if (preferActivityPub) return await outboxRecent(parsed.key, f, dns, now);
     const mastodon = await mastodonRecent(parsed, f, dns, now);
-    if (mastodon.known) return mastodon.date;
+    if (mastodon.known) return mastodon.date ? { date: mastodon.date, actorId: mastodon.actorId } : null;
     return await outboxRecent(parsed.key, f, dns, now);
   } catch { return null; }
 }
 
-type Entry = { at: number; date: string | null };
+/** Compatibility for existing date-only consumers and tests; same origin work. */
+export async function checkVoiceActivity(
+  handle: string, f: FetchLike = fetch, dns: Lookup = dohLookup, now = Date.now(),
+  preferActivityPub = false,
+): Promise<string | null> {
+  return (await checkVoiceActivityEvidence(handle, f, dns, now, preferActivityPub))?.date ?? null;
+}
+
+type Entry = { at: number; evidence: VoiceActivityEvidence | null };
 const cache = new Map<string, Entry>();
-const flights = new Map<string, Promise<string | null>>();
+const flights = new Map<string, Promise<VoiceActivityEvidence | null>>();
 const waiters: (() => void)[] = [];
 let active = 0;
 
@@ -208,21 +220,21 @@ export async function limitedVoiceActivity<T>(fn: () => Promise<T>): Promise<T |
     else active--;
   }
 }
-async function cachedActivity(handle: string, network: string): Promise<string | null> {
+async function cachedActivity(handle: string, network: string): Promise<VoiceActivityEvidence | null> {
   const now = Date.now();
   const previous = cache.get(handle);
-  const ttl = previous && isRecentVoiceActivity(previous.date, now) ? 3 * 60 * 60_000
-    : previous?.date ? 30 * 60_000 : 10 * 60_000;
-  if (previous && now - previous.at < ttl) return previous.date;
+  const ttl = previous && isRecentVoiceActivity(previous.evidence?.date, now) ? 3 * 60 * 60_000
+    : previous?.evidence?.date ? 30 * 60_000 : 10 * 60_000;
+  if (previous && now - previous.at < ttl) return previous.evidence;
   const flight = flights.get(handle);
   if (flight) return flight;
   const preferActivityPub = ['Ghost', 'Owncast', 'Loops', 'PeerTube', 'Castopod'].includes(network);
-  const task = limitedVoiceActivity(() => checkVoiceActivity(handle, fetch, dohLookup, Date.now(), preferActivityPub)).then(date => {
+  const task = limitedVoiceActivity(() => checkVoiceActivityEvidence(handle, fetch, dohLookup, Date.now(), preferActivityPub)).then(evidence => {
     // Queue overload is unknown, not a negative result to cache for 10min.
-    if (date === undefined) return null;
+    if (evidence === undefined) return null;
     if (cache.size >= MAX_ACTIVE) cache.delete(cache.keys().next().value!);
-    cache.set(handle, { at: Date.now(), date });
-    return date;
+    cache.set(handle, { at: Date.now(), evidence });
+    return evidence;
   }).finally(() => flights.delete(handle));
   flights.set(handle, task);
   return task;
@@ -233,7 +245,7 @@ async function cachedActivity(handle: string, network: string): Promise<string |
  * directory candidates, not an arbitrary URL or handle fetch service.
  * No user identifiers or OAuth grants are accepted or stored.
  */
-export async function activityDatesForCandidates(handles: readonly string[]): Promise<Record<string, string | null>> {
+export async function activityEvidenceForCandidates(handles: readonly string[]): Promise<Record<string, VoiceActivityEvidence | null>> {
   if (handles.length > MAX_BULK) return {};
   const candidates = new Map((await allVoices()).voices.map(v =>
     [v.handle.replace(/^@/, '').toLowerCase(), v.network] as const));

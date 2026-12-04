@@ -16,7 +16,14 @@ export function isRecentVoiceActivity(date: unknown, now = Date.now()): date is 
   return Number.isFinite(at) && at >= now - VOICE_WINDOW_MS && at <= now + MAX_FUTURE_SKEW_MS;
 }
 
+/** Identity is optional: a verified public timestamp alone is not actor proof. */
+export type VoiceActivityEvidence = { date: string; actorId: string | null };
 export type VoiceActivityDates = Record<string, string | null>;
+
+/** Project dates from the same evidence response; never infer identity from a directory URL. */
+export function voiceDatesFromEvidence(evidence: Record<string, VoiceActivityEvidence | null>): VoiceActivityDates {
+  return Object.fromEntries(Object.entries(evidence).map(([handle, value]) => [handle, value?.date ?? null]));
+}
 
 /** Only server-verified public post dates may pass this filter. */
 export function recentlyActiveVoices(voices: readonly Voice[], dates: VoiceActivityDates, now = Date.now()): Voice[] {
