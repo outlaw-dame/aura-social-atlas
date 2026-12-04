@@ -2,7 +2,7 @@ import { useFollowRequests } from '@/components/social/useOwnPosts';
 import { NewPostFaces } from '@/components/social/NewPostFaces';
 import { newPostsLabel } from '@/lib/new-post-faces';
 import { useNotificationGroups } from '@/components/social/useNotificationGroups';
-import { foldCredits, type FedizenNotice } from '@/lib/fedizen-feed';
+import { foldCredits, type FedizenNotice, type FedizenPost } from '@/lib/fedizen-feed';
 import { singleNoticeTarget, type NoticeTarget } from '@/lib/notice-target';
 import { MobileGroupedActivity } from './MobileActivityList';
 import { pushPage } from './navigation';
@@ -22,6 +22,7 @@ import { openCollection } from '@/lib/collections';
 import { openFediProfile } from '@/lib/fedi-profile';
 import { SaveLink } from './SavedAndCircles';
 import { ArticleCard, AuthorRows } from './ArticleAuthors';
+import { ComposeSheet } from './ComposeSheet';
 
 const hostOf = (u: string) => { try { return new URL(u).hostname.replace(/^www\./, ''); } catch { return 'the web'; } };
 import { Icon } from './F7Extras';
@@ -39,6 +40,13 @@ import { PostBody } from '@/components/social/PostBody';
 import { PostMediaView, hasPostMedia } from '@/components/social/PostMedia';
 
 const when = (d?: string) => d ? new Date(d).toLocaleDateString(undefined, { month: 'short', day: 'numeric' }) : '';
+
+/** Follow the same native popup lifecycle as phone post replies. The parent
+ * unmounts this sheet if the article or authorized target disappears. */
+function MobileArticleReply({ post, onClosed }: { post: FedizenPost; onClosed: () => void }) {
+  const [opened, setOpened] = useState(true);
+  return <ComposeSheet opened={opened} replyTo={post} onClose={() => setOpened(false)} onClosed={onClosed} />;
+}
 
 export function MobileRecentArticles({ full = false }: { full?: boolean }) {
   const a$ = useArticles(full);
@@ -79,7 +87,7 @@ export function MobileRecentArticles({ full = false }: { full?: boolean }) {
           {/* Its authors as Atlas verified them on the page it was published at (article-origins.server.ts). */}
           {active.authors?.length ? <div className="atlas-article"><AuthorRows authors={active.authors} /></div> : null}
           {active.paragraphs.map((p, i) => <p key={i} style={{ lineHeight: 1.6 }}>{p}</p>)}
-          <ArticleActions key={`${active.id}:${active.url}`} article={active} onClose={() => setOpen(null)} />
+          <ArticleActions key={`${active.id}:${active.url}`} article={active} onClose={() => setOpen(null)} renderMobileReply={(post, close) => <MobileArticleReply key={post.id} post={post} onClosed={close} />} />
           <Button fill round external target="_blank" href={active.origin ?? active.url} style={{ marginTop: 16 }}>{active.origin ? `Open on ${hostOf(active.origin)}` : 'Open on Fedizen'}</Button>
         </Block>}
       </Page>
