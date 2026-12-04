@@ -87,7 +87,7 @@ function ArticleActions({ article, onClose }: { article: BonfireArticle; onClose
         {!!uid && !target.isFetching && <Button size="sm" variant="link" onClick={() => void target.refetch()}>Retry</Button>}
       </div>}
     {(reactions.error || save.error) && <p role="alert" className="text-xs text-muted-foreground">{reactions.error || save.error}</p>}
-    {reply && post && <ReplyComposer post={reply} onClose={() => setReply(null)} />}
+    {reply && post && <ReplyComposer aboveArticle post={reply} onClose={() => setReply(null)} />}
   </div>;
 }
 
