@@ -44,12 +44,8 @@ export function useBlockedServers(enabled = true) {
   const [note, setNote] = useState<{ text: string; problem: boolean } | null>(null);
   const changed = async () => {
     if (!user) return;
-    await qc.invalidateQueries({ queryKey: [KEY, user.id] });
-    // Spotlight's cards were chosen under the old list: none until it's read again (as after a block on Fedizen).
-    await qc.cancelQueries({ queryKey: ['spotlight-viewer', user.id] });
-    qc.setQueryData(['spotlight-viewer', user.id], { items: [], moderation: null });
-    void qc.invalidateQueries({ queryKey: ['spotlight-viewer'] });
-    await revokeOriginReplies(qc, user.id);
+    // Withdraw discovery in parallel with the settings list refresh.
+    await Promise.all([qc.invalidateQueries({ queryKey: [KEY, user.id] }), revokeOriginReplies(qc, user.id)]);
   };
   const m = useMutation({
     mutationFn: async (run: () => Promise<{ text: string; problem: boolean }>) => run(),

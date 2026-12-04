@@ -6,6 +6,7 @@ import type { FedizenPost } from '@/lib/fedizen-feed';
 import { readSse } from '@/lib/live-events';
 import { useAtlasAuth } from './AuthState';
 import { markDeleted } from './useOwnPosts';
+import { revokeOriginReplies } from './originRepliesCache';
 
 /**
  * Live updates in place of polling (GET /api/live, src/lib/live.server.ts). Mounted once per app (DesktopHosts,
@@ -78,6 +79,8 @@ export function LiveUpdates() {
     let rotated = false;
     // What a missed event would have needed: Home checks (LIVE_NOTICE_EVENT), Activity and Messages refresh.
     const resync = () => {
+      if (stop) return;
+      void revokeOriginReplies(qc, user.id).catch(() => undefined);
       void qc.invalidateQueries({ queryKey: ['fedizen-notification-groups', user.id] });
       void qc.invalidateQueries({ queryKey: ['fedizen-messages', user.id] });
       window.dispatchEvent(new Event(LIVE_NOTICE_EVENT));
@@ -88,7 +91,9 @@ export function LiveUpdates() {
       handleEvent(event, d);
     };
     const handleEvent = (event: string, d: Record<string, unknown>) => {
-      if (event === 'resync') resync();
+      if (stop) return;
+      if (event === 'moderation') void revokeOriginReplies(qc, user.id).catch(() => undefined);
+      else if (event === 'resync') resync();
       else if (event === 'rotate') rotated = true;
       else if (event === 'ready') { set({ connected: true, posts: d.posts === true }); wait = 2000; }
       else if (event === 'post' && d.post && typeof d.post === 'object') window.dispatchEvent(new CustomEvent<{ post: FedizenPost; edited: boolean }>(LIVE_POST_EVENT, { detail: { post: d.post as FedizenPost, edited: d.edited === true } }));
@@ -100,7 +105,7 @@ export function LiveUpdates() {
         window.dispatchEvent(new Event(LIVE_NOTICE_EVENT));
       } else if (event === 'message') void qc.invalidateQueries({ queryKey: ['fedizen-messages', user.id] });
       else if (event === 'unseen' && typeof d.count === 'number') set({ unseen: d.count });
-      else if (event === 'off') off = true; // not connected to Fedizen, or access ended: wait for a change of session
+      else if (event === 'off') { off = true; void revokeOriginReplies(qc, user.id).catch(() => undefined); } // Access ended: drop cached owner moderation.
     };
     const bearer = async () => `Bearer ${(await supabase.auth.getSession()).data.session?.access_token ?? ''}`;
     /** Reads the person's live hub from where this tab left off. 'no' when the server keeps no streams. */
@@ -122,6 +127,7 @@ export function LiveUpdates() {
       set({ connected: true, hub: id, ...(typeof posts === 'boolean' ? { posts } : {}) });
       wait = 2000;
       res.subscribeJson(batch => {
+        if (stop || signal.aborted) return;
         for (const e of batch.items) if (e && typeof e.type === 'string') handleEvent(e.type, e);
         save(user.id, { hub: id, offset: batch.offset });
       });

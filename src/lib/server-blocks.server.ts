@@ -2,6 +2,7 @@
  * Reading and changing the servers a person blocks in Atlas (atlas_blocked_servers; see server-blocklist.ts).
  * Server-only, through the service role, always scoped to one Atlas account.
  */
+import { forgetModeration } from './moderation-cache.server';
 import { MAX_BLOCKED_SERVERS, normalizeServer } from './server-blocklist';
 
 type Ordered = {
@@ -77,6 +78,7 @@ export async function addBlockedServers(userId: string, domains: string[]): Prom
       if (error) return null;
     }
   } catch { return null; }
+  finally { if (rows.length) forgetModeration(userId); }
   return { added: rows.length, already: domains.length - fresh.length, overLimit: fresh.length - rows.length };
 }
 
@@ -88,4 +90,5 @@ export async function removeBlockedServers(userId: string, domains: string[] | '
     const { error } = domains === 'all' ? await q : await q.in('domain', domains);
     return !error;
   } catch { return false; }
+  finally { forgetModeration(userId); }
 }

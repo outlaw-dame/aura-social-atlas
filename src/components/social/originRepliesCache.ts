@@ -7,10 +7,10 @@ import type { QueryClient } from '@tanstack/react-query';
  */
 export async function revokeOriginReplies(qc: QueryClient, userId: string): Promise<void> {
   const queryKey = ['origin-replies', userId];
-  await qc.cancelQueries({ queryKey });
-  await qc.resetQueries({ queryKey });
-  // Every moderation change runs this: the block and mute lists behind Voices, articles and relay discovery too.
-  await revokeHiddenAccounts(qc, userId);
+  const replies = qc.cancelQueries({ queryKey }).then(() => qc.resetQueries({ queryKey }));
+  // Start discovery invalidation immediately, not after a conversation refetch.
+  const discovery = revokeDiscoveryModeration(qc, userId);
+  await Promise.all([replies, discovery]);
 }
 
 /** The reader's complete block and mute lists (useVisibleItems), per Atlas account. */
@@ -25,4 +25,16 @@ export async function revokeHiddenAccounts(qc: QueryClient, userId: string): Pro
   const queryKey = hiddenAccountsKey(userId);
   await qc.cancelQueries({ queryKey });
   await qc.resetQueries({ queryKey });
+}
+
+/** Replayed events are invalidation-only and scoped to the active Atlas owner.
+ * Cancel both stale reads before clearing them; never wait for one refetch
+ * before withdrawing the other snapshot. */
+export async function revokeDiscoveryModeration(qc: QueryClient, userId: string): Promise<void> {
+  const viewerKey = ['spotlight-viewer', userId] as const;
+  const viewer = qc.cancelQueries({ queryKey: viewerKey }).then(() => {
+    qc.setQueryData(viewerKey, { items: [], moderation: null });
+    return qc.invalidateQueries({ queryKey: viewerKey });
+  });
+  await Promise.all([viewer, revokeHiddenAccounts(qc, userId)]);
 }
