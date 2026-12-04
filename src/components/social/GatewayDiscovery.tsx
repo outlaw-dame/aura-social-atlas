@@ -4,10 +4,22 @@ import { Link } from '@tanstack/react-router';
 import { Button } from '@/components/ui/button';
 import { hashtagLabel, TagText } from '@/lib/hashtags';
 import { discoveryGatewayOrigin, fetchDiscoveryPage, safeExternalUrl, type DiscoveryItem } from '@/lib/discovery-gateway';
-import { useVisibleItems, type ItemSubject } from './useVisibleItems';
+import { useVerifiedDiscoveryItems, type VerifiedDiscoverySubject } from './useVisibleItems';
 
 /** A relay post as your filters read it: its words, content warning and hashtags, by its author. */
-const relaySubject = (i: DiscoveryItem): ItemSubject => ({ id: `relay:${i.id}`, paragraphs: [i.text], ...(i.summary ? { cw: i.summary } : {}), tags: i.hashtags ?? [], ...(i.author?.handle ? { handle: i.author.handle } : {}) });
+const relaySubject = (i: DiscoveryItem): VerifiedDiscoverySubject => {
+  // The gateway stores the canonical ActivityPub actor ID separately from a
+  // display/profile URL. Never compare that URI to a Fedizen-local account ID.
+  const handle = i.author?.handle;
+  const actorUrl = i.author?.id;
+  const complete = !!handle && !!actorUrl && handle.replace(/^@/, '').includes('@');
+  return {
+    id: `relay:${i.id}`, paragraphs: [i.text], ...(i.summary ? { cw: i.summary } : {}),
+    tags: i.hashtags ?? [], visibility: 'public', handle: handle ?? undefined,
+    sourceComplete: complete,
+    sources: complete && handle && actorUrl ? [{ handle, actorUrl }] : [],
+  };
+};
 
 type Mode = 'all' | 'hashtags' | 'instances';
 const modes: { value: Mode; label: string }[] = [
@@ -27,7 +39,7 @@ export function GatewayDiscovery() {
   const [revision, setRevision] = useState(0);
   const generation = useRef(0);
   // Your filters, blocked servers, and the people you block or mute on Fedizen apply to relay posts too.
-  const visible = useVisibleItems(items, relaySubject);
+  const visible = useVerifiedDiscoveryItems(items, relaySubject);
   const shown = visible.shown;
 
   useEffect(() => {
@@ -85,8 +97,9 @@ export function GatewayDiscovery() {
     {loading && items.length === 0 && <p role="status" className="mt-4 text-sm text-muted-foreground">Loading public posts…</p>}
     {!loading && !error && items.length === 0 && <p role="status" className="mt-5 text-sm text-muted-foreground">No public posts found yet. Sources must be subscribed and deliver posts before anything appears here.</p>}
     {items.length > 0 && <div className="mt-5 space-y-3">
-      {visible.status === 'checking' && <p role="status" className="text-xs text-muted-foreground">Checking who you block and mute…</p>}
-      {visible.status === 'unavailable' && <p className="text-xs text-muted-foreground">Atlas couldn’t read your complete block and mute lists, so these posts are paused. <Button size="sm" variant="link" className="px-1" onClick={visible.retry}>Retry</Button></p>}
+      {visible.status === 'checking' && <p role="status" className="text-xs text-muted-foreground">Checking your moderation preferences…</p>}
+      {visible.status === 'unavailable' && <p className="text-xs text-muted-foreground">Atlas couldn’t verify your moderation preferences, so these posts are paused. <Button size="sm" variant="link" className="px-1" onClick={visible.retry}>Retry</Button></p>}
+      {visible.coverageLimited && visible.status === 'ready' && <p className="text-xs text-muted-foreground">Remote posts are withheld until your instance-block policy can be verified.</p>}
       {visible.hidden > 0 && <p className="text-xs text-muted-foreground">{visible.hidden} hidden by your filters and blocks.</p>}
       {shown.map(item => {
         const link = safeExternalUrl(item.url);
