@@ -75,7 +75,8 @@ describe('wiring', () => {
 
   test('every block or mute through Atlas drops the lists read before it; so does disconnecting Fedizen', () => {
     const cache = src('src/components/social/originRepliesCache.ts');
-    expect(cache).toContain('await revokeHiddenAccounts(qc, userId);');
+    expect(cache).toContain('await Promise.all([viewer, revokeHiddenAccounts(qc, userId)]);');
+    expect(cache).toContain('await Promise.all([replies, discovery]);');
     for (const f of ['useFedizenLibrary.ts', 'useOwnPosts.ts', 'useBlockedServers.ts', 'useServerBlock.ts'])
       expect(src(`src/components/social/${f}`)).toContain('revokeOriginReplies(qc,');
     expect(src('src/components/social/useFedizen.ts')).toContain("['fedizen-hidden-accounts', id]");
