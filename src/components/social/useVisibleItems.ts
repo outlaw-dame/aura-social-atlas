@@ -2,7 +2,7 @@ import { useMemo } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { useServerFn } from '@tanstack/react-start';
 import type { FilterablePost, FilterPlace } from '@/lib/content-filter';
-import { allowedSpotlightSources, normalizedAccount, type SpotlightModeration } from '@/lib/spotlight-curation';
+import { compileDiscoveryModeration, normalizedAccount, type SpotlightModeration } from '@/lib/spotlight-curation';
 import { getHiddenAccounts, type HiddenAccounts } from '@/lib/spotlight.functions';
 import { useAtlasAuth } from './AuthState';
 import { useFilteredOut, useStrictSpotlightFilters } from './useIntelligence';
@@ -86,12 +86,20 @@ export type VerifiedDiscoverySubject = ItemSubject & {
 export function verifiedDiscoverySubjectAllowed(subject: VerifiedDiscoverySubject, policy: SpotlightModeration | undefined): boolean {
   // Independent sources have not passed Fedizen's native keyword rules, even
   // when their actor is local. Require complete coverage for every relay item.
-  return policy?.domainCoverage === 'complete' && allowedSpotlightSources(subject.sources, subject.sourceComplete, policy);
+  return compileVerifiedDiscoveryPolicy(policy)(subject);
+}
+/** Compile only for a complete policy. No candidate can turn an incomplete
+ * owner snapshot into a successful decision. */
+export function compileVerifiedDiscoveryPolicy(policy: SpotlightModeration | undefined): (subject: VerifiedDiscoverySubject) => boolean {
+  if (policy?.domainCoverage !== 'complete') return () => false;
+  const { allowsSources } = compileDiscoveryModeration(policy);
+  return subject => allowsSources(subject.sources, subject.sourceComplete);
 }
 export function useVerifiedDiscoveryItems<T>(items: readonly T[], subjectOf: (item: T) => VerifiedDiscoverySubject) {
   const hidden = useHiddenAccounts();
+  const allows = useMemo(() => compileVerifiedDiscoveryPolicy(hidden.policy), [hidden.policy]);
   const candidates = useMemo(() => items.map(item => ({ item, subject: subjectOf(item) }))
-    .filter(({ subject }) => verifiedDiscoverySubjectAllowed(subject, hidden.policy)), [items, subjectOf, hidden.policy]);
+    .filter(({ subject }) => allows(subject)), [items, subjectOf, allows]);
   const subjects = useMemo(() => candidates.map(({ subject }) => subject), [candidates]);
   const screened = useStrictSpotlightFilters(subjects);
   const shown = useMemo(() => candidates.filter(({ subject }) => screened.cleared.has(subject.id)).map(({ item }) => item), [candidates, screened.cleared]);
