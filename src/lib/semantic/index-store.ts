@@ -8,6 +8,7 @@
  * search reads it in place (a full scan; see vectors.ts). Signing out of Atlas, or "Clear" in Settings, empties it.
  */
 import { nearest } from './vectors';
+import { postText, type FilterablePost } from '../content-filter';
 
 const DB = 'atlas-semantic', VERSION = 1, STORE = 'posts';
 export const MAX_PER_INDEX = 4000;
@@ -55,6 +56,30 @@ export async function indexed(uid: string, model: string, ids: string[]): Promis
 export async function vectorsOf(uid: string, model: string, ids: string[]): Promise<Map<string, Float32Array>> {
   const out = new Map<string, Float32Array>();
   await run('readonly', s => { for (const id of ids) { const r = s.get(keyOf(uid, model, id)); r.onsuccess = () => { const v = r.result as IndexedPost<unknown> | undefined; if (v) out.set(id, v.vec); }; } });
+  return out;
+}
+
+/** Only reuse a locally indexed vector if the exact embedding input agrees.
+ * The same post ID after an edit is not evidence of the same meaning. */
+export function vectorForText(entry: IndexedPost<FilterablePost> | undefined, text: string): Float32Array | undefined {
+  if (!entry || !entry.post || !Array.isArray(entry.post.paragraphs)) return undefined;
+  try {
+    return postText(entry.post, 1500) === text && entry.vec instanceof Float32Array &&
+      entry.vec.length > 0 && entry.vec.every(Number.isFinite) ? entry.vec : undefined;
+  } catch { return undefined; }
+}
+
+export async function vectorsForText(uid: string, model: string, posts: readonly { n: number; id: string; text: string }[]): Promise<Map<number, Float32Array>> {
+  const out = new Map<number, Float32Array>();
+  await run('readonly', s => {
+    for (const p of posts) {
+      const r = s.get(keyOf(uid, model, p.id));
+      r.onsuccess = () => {
+        const v = vectorForText(r.result as IndexedPost<FilterablePost> | undefined, p.text);
+        if (v) out.set(p.n, v);
+      };
+    }
+  });
   return out;
 }
 

@@ -142,6 +142,7 @@ export function useSeenPostsLike(q: string) {
 export const FILTER_NEAR = 0.4, FILTER_CLOSE = 0.55;
 
 const filterVectors = new Map<string, Float32Array[]>();
+const validVector = (v: Float32Array) => v instanceof Float32Array && v.length > 0 && v.every(Number.isFinite) && v.some(n => n !== 0);
 
 /**
  * The filter engine's `similar` (filter-engine.ts) for the engine in use: each filter checked in context is embedded
@@ -156,26 +157,36 @@ export function makeSimilar(uid: string, s: Semantic): Similar | undefined {
     if (!wanted.length || !posts.length) return posts.map(p => ({ n: p.n, matches: [] }));
     const fv = await Promise.all(wanted.map(async (f: ContentFilter) => {
       const texts = [f.text, ...(f.expansions ?? []).slice(0, 8)].map(t => t.replace(/^#/, '')).filter(Boolean);
-      const key = `${model}|${f.id}|${texts.join('\u0001')}`;
+      const key = JSON.stringify([uid, s.engine, model, f.id, texts]);
       let v = filterVectors.get(key);
-      if (!v) { v = (await s.embed(texts, 'query')) ?? undefined; if (v) { if (filterVectors.size > 300) filterVectors.clear(); filterVectors.set(key, v); } }
+      if (!v) {
+        v = (await s.embed(texts, 'query').catch(() => null)) ?? undefined;
+        if (v?.length === texts.length && v.length && v.every(validVector)) {
+          if (filterVectors.size >= 300) filterVectors.delete(filterVectors.keys().next().value!);
+          filterVectors.set(key, v);
+        } else v = undefined;
+      }
       return { id: f.id, v };
     }));
-    if (fv.some(x => !x.v)) return null;
+    if (fv.some(x => !x.v?.length || x.v.some(v => !validVector(v)))) return null;
     const store = await import('@/lib/semantic/index-store');
-    const known = await store.vectorsOf(uid, model, posts.map(p => p.id)).catch(() => new Map<string, Float32Array>());
-    const missing = posts.filter(p => !known.has(p.id) && p.text.length >= 12);
+    const known = await store.vectorsForText(uid, model, posts).catch(() => new Map<number, Float32Array>());
+    const missing = posts.filter(p => !known.has(p.n) && p.text.trim().length > 0);
     if (missing.length) {
-      const got = await s.embed(missing.map(p => p.text), 'document');
-      if (!got || got.length !== missing.length) return null;
-      missing.forEach((p, i) => known.set(p.id, got[i]));
+      const got = await s.embed(missing.map(p => p.text), 'document').catch(() => null);
+      // An unavailable provider cannot invalidate exact, already-local vectors.
+      if (got?.length === missing.length) missing.forEach((p, i) => {
+        if (validVector(got[i]!)) known.set(p.n, got[i]!);
+      });
     }
-    return posts.map(p => {
-      const pv = known.get(p.id);
-      if (!pv) return { n: p.n, matches: [] };
+    // Missing/invalid evidence is withheld individually, never an empty
+    // successful match and never a reason to discard other valid vectors.
+    return posts.flatMap(p => {
+      const pv = known.get(p.n);
+      if (!pv || !validVector(pv) || fv.some(f => f.v!.some(v => v.length !== pv.length))) return [];
       const matches = fv.map(f => ({ id: f.id, score: Math.max(...f.v!.map(v => dot(v, pv))) }))
         .filter(m => m.score >= FILTER_NEAR).map(m => ({ id: m.id, strong: m.score >= FILTER_CLOSE }));
-      return { n: p.n, matches };
+      return [{ n: p.n, matches }];
     });
   };
 }

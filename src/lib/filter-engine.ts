@@ -45,9 +45,11 @@ export class FilterEngine {
   private near = new Map<string, { all: string[]; strong: string[] }>();
   private nearFailed = new Set<string>();
   private nearQueue = new Map<string, FilterablePost>();
+  private nearInFlight = new Set<string>();
   private nearBusy = false;
   private following?: FollowLookup;
   private version = '';
+  private generation = 0;
   /** AI verdicts: filter ids each post matches, by cache key. */
   private results = new Map<string, string[]>();
   private failed = new Set<string>();
@@ -77,6 +79,9 @@ export class FilterEngine {
       return;
     }
     this.version = version;
+    this.generation++;
+    this.inFlight.clear();
+    this.nearInFlight.clear();
     this.filters = c.filters;
     this.compiled = compileFilters(c.filters);
     this.byId = new Map(c.filters.map(f => [f.id, f]));
@@ -201,25 +206,26 @@ export class FilterEngine {
   /** Queues a post for the semantic index; with an AI model, posts it finds close go to the AI like word matches. */
   private requestNear(p: FilterablePost) {
     const key = this.key(p);
-    if (this.near.has(key) || this.nearFailed.has(key) || this.nearQueue.has(key)) return;
+    if (this.near.has(key) || this.nearFailed.has(key) || this.nearQueue.has(key) || this.nearInFlight.has(key)) return;
     this.nearQueue.set(key, p);
     if (!this.nearBusy) void this.flushNear();
   }
 
   private async flushNear() {
-    const similar = this.similar, version = this.version;
+    const similar = this.similar, generation = this.generation;
     if (!similar) return;
     this.nearBusy = true;
     try {
       while (this.nearQueue.size) {
         await new Promise(r => setTimeout(r, DELAY));
-        if (version !== this.version) return;
+        if (generation !== this.generation) return;
         const batch = [...this.nearQueue].slice(0, BATCH);
-        batch.forEach(([k]) => this.nearQueue.delete(k));
+        batch.forEach(([k]) => { this.nearQueue.delete(k); this.nearInFlight.add(k); });
         const semantic = this.filters.filter(f => f.semantic);
         let out: Awaited<ReturnType<Similar>> = null;
         try { out = await similar(batch.map(([, p], n) => ({ n, id: p.statusId ?? p.id, text: postText(p) })), semantic); } catch { out = null; }
-        if (version !== this.version) return;
+        if (generation !== this.generation) return;
+        batch.forEach(([key]) => this.nearInFlight.delete(key));
         const byN = new Map((out ?? []).map(v => [v.n, v.matches]));
         let changed = false;
         batch.forEach(([key, p], n) => {
@@ -256,33 +262,39 @@ export class FilterEngine {
   }
 
   private async flush() {
-    const judge = this.judge, version = this.version;
+    const judge = this.judge, generation = this.generation;
     if (!judge) return;
     // Posts whose words matched first: they're the ones hidden while waiting.
     const all = [...this.queue.values()].sort((a, b) => b.candidates.length - a.candidates.length);
     this.queue.clear();
+    // Reserve all selected work, not merely the currently awaited batch.
+    all.forEach(b => this.inFlight.add(b.key));
+    try {
     for (let i = 0; i < all.length; i += BATCH) {
       const batch = all.slice(i, i + BATCH);
-      batch.forEach(b => this.inFlight.add(b.key));
       let verdicts: { n: number; matches: string[] }[] | null = null;
       try {
         verdicts = await judge(batch.map((b, n) => ({ n, text: postText(b.post), hashtags: postTags(b.post).slice(0, 30), candidates: b.candidates })));
       } catch {
         verdicts = null;
       }
-      batch.forEach(b => this.inFlight.delete(b.key));
-      if (version !== this.version) return;
+      if (generation !== this.generation) return;
       if (!verdicts) {
         this.lastError = 'The AI service didn’t answer; filters are matching words only for now.';
         batch.forEach(b => this.failed.add(b.key));
       } else {
         this.lastError = null;
         const byN = new Map(verdicts.map(v => [v.n, v.matches]));
-        batch.forEach((b, n) => this.results.set(b.key, byN.get(n) ?? []));
+        batch.forEach((b, n) => {
+          const matches = byN.get(n);
+          if (Array.isArray(matches)) this.results.set(b.key, matches);
+          else this.failed.add(b.key);
+        });
         this.persist();
       }
       this.emit();
     }
+    } finally { if (generation === this.generation) all.forEach(b => this.inFlight.delete(b.key)); }
   }
 
   private restore(): Map<string, string[]> {
