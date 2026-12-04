@@ -34,6 +34,7 @@
  */
 import { DurableStream } from '@durable-streams/client';
 import { openUpstream, type Outgoing } from './live.server';
+import { onModerationInvalidated } from './moderation-change.server';
 import { onLocalOwnerConnectionChange } from './owner-connection-change.server';
 import { liveMayPublish, type LiveOwnerAuthority } from './live-owner-authority.server';
 import { ownerWitnessEnabled } from './fedizen-owner-batch-witness.server';
@@ -586,6 +587,20 @@ export function closeHubForGeneration(userId: string, oldGeneration: string): bo
   return true;
 }
 onLocalOwnerConnectionChange(closeHubForOwner);
+
+// An invalidation is only a hint to discard permissions, never an allow
+// decision or a policy payload. Reuse the active owner's existing stream.
+onModerationInvalidated(ownerId => {
+  const h = hubs.get(ownerId);
+  if (!h || h.closed) return;
+  void (async () => {
+    if (ownerWitnessEnabled() && (!h.authority || !(await liveMayPublish(h.authority)))) {
+      close(h);
+      return;
+    }
+    if (!h.closed && hubs.get(ownerId) === h) append(h, { type: 'moderation' });
+  })().catch(() => close(h));
+});
 onRemoteGrantRetirement(({ ownerId, previousGeneration }) => {
   closeHubForGeneration(ownerId, previousGeneration);
 });
