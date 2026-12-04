@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
-import { isRecentVoiceActivity, recentlyActiveVoices, spreadVoiceCategories, VOICE_WINDOW_MS } from '../src/lib/voice-recency';
-import { checkVoiceActivity, recentMastodonPublicDate, recentOutboxPublicDate, _clearVoiceActivityCache, limitedVoiceActivity } from '../src/lib/voice-activity.server';
+import { isRecentVoiceActivity, recentlyActiveVoices, spreadVoiceCategories, voiceDatesFromEvidence, VOICE_WINDOW_MS } from '../src/lib/voice-recency';
+import { checkVoiceActivity, checkVoiceActivityEvidence, recentMastodonPublicDate, recentOutboxPublicDate, _clearVoiceActivityCache, limitedVoiceActivity } from '../src/lib/voice-activity.server';
 import { directoryCreativeVoices } from '../src/lib/voices-curated-directories';
 import type { Voice } from '../src/lib/voices';
 
@@ -164,6 +164,7 @@ describe('public origin verification and hostile data rejection', () => {
       return new Response('missing', { status: 404 });
     }) as typeof fetch;
     expect(await checkVoiceActivity('@artist@mastodon.social', makeFetcher(), dns, NOW, true)).toBe(published);
+    expect(await checkVoiceActivityEvidence('@artist@mastodon.social', makeFetcher(), dns, NOW, true)).toEqual({ date: published, actorId: id });
     expect(await checkVoiceActivity('@artist@mastodon.social', makeFetcher({ manuallyApprovesFollowers: true }), dns, NOW, true)).toBeNull();
     expect(await checkVoiceActivity('@artist@mastodon.social', makeFetcher({ discoverable: false }), dns, NOW, true)).toBeNull();
   });
@@ -234,5 +235,27 @@ describe('candidate directory provenance and UI eligibility', () => {
     expect(readFileSync('src/components/f7/Discover.tsx', 'utf8')).toContain('v.activityChecking');
     expect(readFileSync('device-lab/src/server/index.ts', 'utf8')).toContain("'voice-activity': voiceActivity as Mod");
     expect(readFileSync('device-lab/src/server/handlers.ts', 'utf8')).toContain('getVoiceActivity: (data: { handles: string[] })');
+  });
+});
+
+describe('voice actor evidence', () => {
+  test('reuses the two existing Mastodon requests; does not substitute a profile URL for missing canonical identity', async () => {
+    const published = iso(-3 * 86400_000);
+    const verify = async (account: Record<string, unknown>) => {
+      let calls = 0;
+      const f = (async (url: string) => {
+        calls++;
+        if (String(url).includes('/api/v1/accounts/lookup?')) return json(account);
+        if (String(url).includes('/statuses?limit=20')) return json([status(published)]);
+        return new Response('missing', { status: 404 });
+      }) as typeof fetch;
+      const evidence = await checkVoiceActivityEvidence('@artist@mastodon.social', f, dns, NOW);
+      expect(calls).toBe(2);
+      return evidence;
+    };
+    expect(await verify(acct)).toEqual({ date: published, actorId: acct.uri });
+    expect(await verify({ ...acct, uri: undefined })).toEqual({ date: published, actorId: null });
+    expect(await verify({ ...acct, uri: 'https://other.example/actor' })).toEqual({ date: published, actorId: null });
+    expect(voiceDatesFromEvidence({ 'artist@mastodon.social': { date: published, actorId: null }, 'other@x.example': null })).toEqual({ 'artist@mastodon.social': published, 'other@x.example': null });
   });
 });
