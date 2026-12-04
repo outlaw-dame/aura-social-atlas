@@ -2,7 +2,7 @@ import { useFollowRequests } from '@/components/social/useOwnPosts';
 import { NewPostFaces } from '@/components/social/NewPostFaces';
 import { newPostsLabel } from '@/lib/new-post-faces';
 import { useNotificationGroups } from '@/components/social/useNotificationGroups';
-import { foldCredits, type FedizenNotice } from '@/lib/fedizen-feed';
+import { foldCredits, type FedizenNotice, type FedizenPost } from '@/lib/fedizen-feed';
 import { singleNoticeTarget, type NoticeTarget } from '@/lib/notice-target';
 import { MobileGroupedActivity } from './MobileActivityList';
 import { pushPage } from './navigation';
@@ -11,7 +11,7 @@ import { openPost } from '@/lib/open-post';
 import { Segmented } from 'framework7-react';
 import { openTag } from '@/lib/hashtags';
 import { useQuery } from '@tanstack/react-query';
-import { useArticles } from '@/components/social/RecentArticles';
+import { ArticleActions, useArticles } from '@/components/social/RecentArticles';
 import { useRef, useState } from 'react';
 import { Block, BlockFooter, BlockTitle, Button, Card, CardContent, CardFooter, Link, List, ListItem, Navbar, NavRight, Page, Popup, f7 } from 'framework7-react';
 import { useLiveAvatar } from '@/components/social/useLiveAvatar';
@@ -22,6 +22,7 @@ import { openCollection } from '@/lib/collections';
 import { openFediProfile } from '@/lib/fedi-profile';
 import { SaveLink } from './SavedAndCircles';
 import { ArticleCard, AuthorRows } from './ArticleAuthors';
+import { ComposeSheet } from './ComposeSheet';
 
 const hostOf = (u: string) => { try { return new URL(u).hostname.replace(/^www\./, ''); } catch { return 'the web'; } };
 import { Icon } from './F7Extras';
@@ -40,9 +41,17 @@ import { PostMediaView, hasPostMedia } from '@/components/social/PostMedia';
 
 const when = (d?: string) => d ? new Date(d).toLocaleDateString(undefined, { month: 'short', day: 'numeric' }) : '';
 
+/** Follow the same native popup lifecycle as phone post replies. The parent
+ * unmounts this sheet if the article or authorized target disappears. */
+function MobileArticleReply({ post, onClosed }: { post: FedizenPost; onClosed: () => void }) {
+  const [opened, setOpened] = useState(true);
+  return <ComposeSheet opened={opened} replyTo={post} onClose={() => setOpened(false)} onClosed={onClosed} />;
+}
+
 export function MobileRecentArticles({ full = false }: { full?: boolean }) {
   const a$ = useArticles(full);
   const [open, setOpen] = useState<BonfireArticle | null>(null);
+  const active = open && a$.moderation === 'ready' ? a$.articles.find(a => a.id === open.id && a.url === open.url) : undefined;
   const list = full ? a$.articles : a$.articles.slice(0, 6);
   return <>
     <BlockTitle><span className="atlas-blocktitle-icon"><Icon ios="f7:book" md="material:menu_book" /> {full ? 'Articles' : 'Recent articles'}</span></BlockTitle>
@@ -61,24 +70,25 @@ export function MobileRecentArticles({ full = false }: { full?: boolean }) {
         : a$.moreFailed ? <span>Fedizen couldn’t send more articles right now. <Link onClick={() => a$.retry()}>Try again</Link></span>
         : a$.end ? <span style={{ opacity: .6 }}>That’s every article Fedizen knows of.</span> : null}
     </Block>}
-    <Popup opened={!!open} onPopupClosed={() => setOpen(null)} swipeToClose>
+    <Popup opened={!!active} onPopupClosed={() => setOpen(null)} swipeToClose>
       <Page>
-        <Navbar title={open?.author ?? ''}><NavRight><Link popupClose iconOnly aria-label="Close article"><Icon ios="f7:xmark" md="material:close" /></Link></NavRight></Navbar>
-        {open && <Block>
-          {open.image && <img src={open.image} alt="" style={{ width: '100%', borderRadius: 16 }} />}
-          <h1 style={{ fontFamily: 'Instrument Serif, serif', fontWeight: 400, fontSize: 30, lineHeight: 1.15 }}>{open.title}</h1>
+        <Navbar title={active?.author ?? ''}><NavRight><Link popupClose iconOnly aria-label="Close article"><Icon ios="f7:xmark" md="material:close" /></Link></NavRight></Navbar>
+        {active && <Block>
+          {active.image && <img src={active.image} alt="" style={{ width: '100%', borderRadius: 16 }} />}
+          <h1 style={{ fontFamily: 'Instrument Serif, serif', fontWeight: 400, fontSize: 30, lineHeight: 1.15 }}>{active.title}</h1>
           {/* A verified "More from" row below stands in for the plain byline link when it is the same account. */}
-          {open.authorUrl && !open.authors?.some(a => a.acct.replace(/^@/, '').toLowerCase() === (open.handle ?? '').replace(/^@/, '').toLowerCase())
-            ? <Link onClick={() => openFediProfile({ actor: open.authorUrl, acct: open.handle, name: open.author })} aria-label={`More from ${open.author}`} style={{ display: 'flex', alignItems: 'center', gap: 10, color: 'inherit', margin: '4px 0 8px' }}>
-                {open.avatar && <img src={open.avatar} alt="" width={36} height={36} referrerPolicy="no-referrer" onError={e => { e.currentTarget.style.display = 'none'; }} className="atlas-avatar" style={{ objectFit: 'cover' }} />}
-                <span style={{ display: 'flex', flexDirection: 'column', lineHeight: 1.3 }}><b style={{ fontSize: 14 }}>{open.author}</b><span style={{ opacity: .6, fontSize: 12 }}>{open.handle}</span></span>
+          {active.authorUrl && !active.authors?.some(a => a.acct.replace(/^@/, '').toLowerCase() === (active.handle ?? '').replace(/^@/, '').toLowerCase())
+            ? <Link onClick={() => openFediProfile({ actor: active.authorUrl, acct: active.handle, name: active.author })} aria-label={`More from ${active.author}`} style={{ display: 'flex', alignItems: 'center', gap: 10, color: 'inherit', margin: '4px 0 8px' }}>
+                {active.avatar && <img src={active.avatar} alt="" width={36} height={36} referrerPolicy="no-referrer" onError={e => { e.currentTarget.style.display = 'none'; }} className="atlas-avatar" style={{ objectFit: 'cover' }} />}
+                <span style={{ display: 'flex', flexDirection: 'column', lineHeight: 1.3 }}><b style={{ fontSize: 14 }}>{active.author}</b><span style={{ opacity: .6, fontSize: 12 }}>{active.handle}</span></span>
               </Link>
             : null}
-          <p style={{ opacity: .6, fontSize: 12 }}>{open.authorUrl ? '' : `${open.handle ?? ''} · `}{when(open.date)} · ♥ {open.likes} · ↻ {open.boosts}</p>
+          <p style={{ opacity: .6, fontSize: 12 }}>{active.authorUrl ? '' : `${active.handle ?? ''} · `}{when(active.date)}</p>
           {/* Its authors as Atlas verified them on the page it was published at (article-origins.server.ts). */}
-          {open.authors?.length ? <div className="atlas-article"><AuthorRows authors={open.authors} /></div> : null}
-          {open.paragraphs.map((p, i) => <p key={i} style={{ lineHeight: 1.6 }}>{p}</p>)}
-          <Button fill round external target="_blank" href={open.origin ?? open.url} style={{ marginTop: 16 }}>{open.origin ? `Open on ${hostOf(open.origin)}` : 'Open on Fedizen'}</Button>
+          {active.authors?.length ? <div className="atlas-article"><AuthorRows authors={active.authors} /></div> : null}
+          {active.paragraphs.map((p, i) => <p key={i} style={{ lineHeight: 1.6 }}>{p}</p>)}
+          <ArticleActions key={`${active.id}:${active.url}`} article={active} onClose={() => setOpen(null)} renderMobileReply={(post, close) => <MobileArticleReply key={post.id} post={post} onClosed={close} />} />
+          <Button fill round external target="_blank" href={active.origin ?? active.url} style={{ marginTop: 16 }}>{active.origin ? `Open on ${hostOf(active.origin)}` : 'Open on Fedizen'}</Button>
         </Block>}
       </Page>
     </Popup>
