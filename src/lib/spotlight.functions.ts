@@ -10,8 +10,8 @@ import { collectPublicSpotlightCandidates, eligiblePublicSpotlightPosts } from '
 
 /** Bonfire's public, verified RECENT Article projection. It does not await
  * trends, which can be slow or empty. No individual OAuth grant is used. */
-export const getSpotlight = createServerFn({ method: 'GET' }).handler(async (): Promise<{ items: SpotlightItem[]; bonfireCount: number }> => {
-  const { articles } = await import('./bonfire.server').then(m => m.fetchRecentArticles());
+export const getSpotlight = createServerFn({ method: 'GET' }).handler(async (): Promise<{ items: SpotlightItem[]; bonfireCount: number; sourceUnavailable: boolean }> => {
+  const { articles, error } = await import('./bonfire.server').then(m => m.fetchRecentArticles());
   // The public GraphQL projection already supplies up to 20 recent articles.
   // Filter by owner policy AFTER sampling: the first few may all be remote
   // and ineligible while a local, eligible author appears farther down.
@@ -32,7 +32,7 @@ export const getSpotlight = createServerFn({ method: 'GET' }).handler(async (): 
       filterText: a.paragraphs.slice(0, 4).join(' ').slice(0, 1800),
     };
   });
-  return { items: recent, bonfireCount: recent.length };
+  return { items: recent, bonfireCount: recent.length, sourceUnavailable: !!error };
 });
 
 /** Independent public trend lookup: a stalled or empty trend provider must
@@ -100,7 +100,7 @@ export const getHiddenAccounts = createServerFn({ method: 'POST' })
 export const getViewerSpotlight = createServerFn({ method: 'POST' })
   .middleware([requireSupabaseAuth])
   .inputValidator(data => z.object({ expectedAtlasUserId: z.string().uuid() }).strict().parse(data))
-  .handler(async ({ data, context }): Promise<{ items: SpotlightItem[]; moderation: SpotlightModeration | null }> => {
+  .handler(async ({ data, context }): Promise<{ items: SpotlightItem[]; moderation: SpotlightModeration | null; sourceUnavailable?: boolean; coverageLimited?: boolean }> => {
     assertFedizenSessionIntent(data.expectedAtlasUserId, context.userId);
     const { tokenFor, fedizenGet } = await import('./fedizen.server');
     const connected = await tokenFor(context.userId);
@@ -130,11 +130,18 @@ export const getViewerSpotlight = createServerFn({ method: 'POST' })
     // are still loading. Never render using a superseded owner snapshot.
     if (!mc.isCurrentModeration(moderationScope, restPolicy)) return { items: [], moderation: null };
     const moderation = withAtlasServers(mergeVerifiedOwnerModeration(restPolicy, nativePolicy), atlasServers);
-    if (!moderation || (response.status !== 200 && local.status !== 200)) return { items: [], moderation };
-    const localPosts = local.status === 200 && Array.isArray(local.data)
-      ? eligiblePublicSpotlightPosts(local.data, moderation) : [];
-    const localLinked = fromFederatedLinkCards(localPosts);
-    const localVideos = fromFederatedVideos(localPosts);
+    if (!moderation || (response.status !== 200 && local.status !== 200)) return { items: [], moderation, sourceUnavailable: true, coverageLimited: moderation?.domainCoverage !== 'complete' };
+    // Use the same bounded sampler for local and global sources. Local
+    // provenance is especially important when domain policy is unavailable.
+    const localSample = await collectPublicSpotlightCandidates(
+      local, moderation, cursor => fedizenGet(connected.access_token,
+        `/api/v1/timelines/local?limit=20&max_id=${encodeURIComponent(cursor)}`),
+    );
+    const localPosts = localSample.posts;
+    const localLinked = localSample.linked;
+    const localVideos = localSample.videos;
+    const coverage = { sourceUnavailable: response.status !== 200 || local.status !== 200,
+      coverageLimited: moderation.domainCoverage !== 'complete' };
     const localEligible = [...localLinked, ...localVideos].some(it => allowedSpotlightItem(it, moderation));
     // When a sparse first page has no candidate whose authors pass the viewer's
     // moderation snapshot, inspect at most one older PUBLIC page. Preserve the
@@ -171,7 +178,7 @@ export const getViewerSpotlight = createServerFn({ method: 'POST' })
         localLinked.filter(it => allowedSpotlightItem(it, moderation)),
         videos.filter(it => allowedSpotlightItem(it, moderation)),
         localVideos.filter(it => allowedSpotlightItem(it, moderation)),
-      ), moderation,
+      ), moderation, ...coverage,
       };
     }
     const { resolveAuthorsFor, mediaFor } = await import('./article-author.server');
@@ -199,7 +206,7 @@ export const getViewerSpotlight = createServerFn({ method: 'POST' })
       podcasts.filter(it => allowedSpotlightItem(it, moderation)),
       videos.filter(it => allowedSpotlightItem(it, moderation)),
       localVideos.filter(it => allowedSpotlightItem(it, moderation)),
-    ), moderation };
+    ), moderation, ...coverage };
     });
     return authorized.ok ? authorized.value : { items: [], moderation: null };
   });
