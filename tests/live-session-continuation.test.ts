@@ -52,8 +52,31 @@ describe('ongoing Supabase session, independent of the Fedizen OAuth grant', () 
     clock = start + CONFIRMED_FOR_MS + 1;
     expect(await mayContinue()).toBe(false); // signing out removes Auth session
     expect(auth.calls).toBe(2);
-    expect(await mayContinue()).toBe(false); // negative results are never cached
-    expect(auth.calls).toBe(3);
+    expect(await mayContinue()).toBe(false); // this reader is permanently retired
+    expect(auth.calls).toBe(2);
+  });
+
+  test('periodic check bypasses a warm lease and permanently withdraws the reader', async () => {
+    let clock = start;
+    const auth = authResults(yes('owner-a'), no, yes('owner-a'));
+    const mayContinue = capturedLiveSessionContinuation(auth.supabase, 'jwt-a', claims, () => clock);
+    expect(await mayContinue()).toBe(true);
+    clock += 1;
+    expect(await mayContinue()).toBe(true);
+    expect(auth.calls).toBe(1);
+    expect(await mayContinue(true)).toBe(false);
+    expect(await mayContinue()).toBe(false);
+    expect(auth.calls).toBe(2);
+  });
+
+  test('scheduled idle watcher requests a fresh check, not cached lease', async () => {
+    let fresh: boolean | undefined;
+    let withdrawn = 0;
+    const stop = watchLiveSession(async (forceFresh) => { fresh = forceFresh; return false; }, () => withdrawn++, 5);
+    try {
+      await until(() => withdrawn === 1);
+      expect(fresh).toBe(true);
+    } finally { stop(); }
   });
 
   test('an expired captured JWT is refused even if the Auth endpoint still accepts the session', async () => {
@@ -172,6 +195,8 @@ describe('ongoing Supabase session, independent of the Fedizen OAuth grant', () 
     expect(reader).toContain('if (ownerAbort.signal.aborted) {');
     expect(reader).toContain('ownerAbort.abort()');
     expect(reader).toContain('boundedLiveSessionCheck(session.mayContinue)');
-    expect(cursor).toContain('boundedLiveSessionCheck(session.mayContinue)');
+    expect(cursor).toContain('boundedLiveSessionCheck(() => session.mayContinue(true))');
+    expect(fallback).toContain('boundedLiveSessionCheck(() => session.mayContinue(true))');
+    expect(reader).toContain('boundedLiveSessionCheck(() => session.mayContinue(true))');
   });
 });

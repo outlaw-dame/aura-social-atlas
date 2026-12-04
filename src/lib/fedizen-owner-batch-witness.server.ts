@@ -18,6 +18,8 @@ import {
   isCurrentReadEpoch, isCurrentGrantEpoch, isUsableAccountGrant,
 } from './fedizen-rate-limit';
 
+import { capturedRequestSession } from '@/integrations/supabase/request-session.server';
+
 export type OwnerConnection = {
   access_token: string;
   cache_generation?: string | null;
@@ -70,6 +72,7 @@ export async function beginOwnerReadBatch(
 ): Promise<OwnerReadBatch | null> {
   if (!UUID.test(ownerId) || !connection?.access_token) return null;
 
+  const requestSession = capturedRequestSession(ownerId);
   const key = await accountKey(connection.access_token);
   const initialEpoch = accountReadEpoch(key);
   const initialGrantEpoch = accountGrantEpoch(key);
@@ -79,10 +82,14 @@ export async function beginOwnerReadBatch(
     isCurrentReadEpoch(key, initialEpoch);
   if (!currentLocal()) return null;
 
-  if (!enforce) return {
-    mayPublish: async () => currentLocal(),
-    mayWrite: async () => currentGrant(),
-  };
+  const sessionCurrent = async () => !requestSession || await requestSession();
+  if (!enforce) {
+    if (!(await sessionCurrent()) || !currentLocal()) return null;
+    return {
+      mayPublish: async () => currentLocal() && await sessionCurrent() && currentLocal(),
+      mayWrite: async () => currentGrant() && await sessionCurrent() && currentGrant(),
+    };
+  }
 
   const generation = connection.cache_generation;
   if (!generation || !UUID.test(generation)) return null;
@@ -93,7 +100,12 @@ export async function beginOwnerReadBatch(
   const verified = async (stillCurrent: () => boolean): Promise<boolean> => {
     if (!stillCurrent()) return false;
     try {
-      if (await check(ownerId, fullGrantSha256, generation) !== true) return false;
+      // Parallel independent authorities. No positive result is reused across
+      // admissions, and the original request scope is permanently retired on denial.
+      const [grant, session] = await Promise.all([
+        check(ownerId, fullGrantSha256, generation), sessionCurrent(),
+      ]);
+      if (grant !== true || session !== true) return false;
     } catch { return false; }
     return stillCurrent();
   };

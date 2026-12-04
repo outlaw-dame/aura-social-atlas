@@ -79,12 +79,12 @@ export async function confirmLiveSession(
  * Its age is measured from check START, never a slow response completion.
  */
 export async function confirmStreamSession(
-  supabase: AuthLike, token: string, claims: Claims, now: number = Date.now(),
+  supabase: AuthLike, token: string, claims: Claims, now: number = Date.now(), forceFresh = false,
 ): Promise<boolean> {
   const id = identity(token, claims, now);
   if (!id) return false;
   const until = streamLeases.get(id.key);
-  if (until !== undefined && until > now) return true;
+  if (!forceFresh && until !== undefined && until > now) return true;
   streamLeases.delete(id.key);
   if (!(await confirmLiveSession(supabase, token, claims, now))) return false;
   if (streamLeases.size >= MAX_STREAM_LEASES && !streamLeases.has(id.key))

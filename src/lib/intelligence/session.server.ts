@@ -15,8 +15,10 @@ export function capturedLiveSessionContinuation(
   token: string,
   claims: Parameters<typeof confirmLiveSession>[2],
   now: () => number = Date.now,
-): () => Promise<boolean> {
-  return async () => {
+): (forceFresh?: boolean) => Promise<boolean> {
+  let retired = false;
+  return async (forceFresh = false) => {
+    if (retired) return false;
     const current = now();
     // Supabase user-session JWTs have a session_id. Without one, the
     // ordinary request admission has no positive cache; on a
@@ -25,7 +27,8 @@ export function capturedLiveSessionContinuation(
     if (typeof claims.session_id !== 'string' || !claims.session_id) return false;
     if (typeof claims.exp !== 'number' || !Number.isFinite(claims.exp) ||
         claims.exp * 1000 <= current) return false;
-    return confirmStreamSession(supabase, token, claims, current);
+    if (!(await confirmStreamSession(supabase, token, claims, current, forceFresh))) retired = true;
+    return !retired;
   };
 }
 
@@ -33,7 +36,7 @@ export function capturedLiveSessionContinuation(
 export type LiveRequestSession = {
   userId: string;
   /** Recheck the same Supabase session before private bytes leave Atlas. */
-  mayContinue(): Promise<boolean>;
+  mayContinue(forceFresh?: boolean): Promise<boolean>;
 };
 
 /**

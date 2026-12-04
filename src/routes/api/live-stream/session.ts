@@ -35,7 +35,7 @@ export const Route = createFileRoute("/api/live-stream/session")({
         // Stream creation is async: a signed-out session cannot receive even
         // the cursor pointing to previously buffered private events.
         const { boundedLiveSessionCheck } = await import("@/lib/live-session-watch.server");
-        if (!(await boundedLiveSessionCheck(session.mayContinue)))
+        if (!(await boundedLiveSessionCheck(() => session.mayContinue(true))))
           return new Response("Session has ended", { status: 401, headers: { "cache-control": "no-store" } });
         return Response.json(hub, { headers: { "cache-control": "private, no-store" } });
       },
