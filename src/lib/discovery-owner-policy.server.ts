@@ -8,6 +8,7 @@ import { readSpotlightModeration } from './spotlight-moderation.server';
 import { readOwnerNativeModeration, mergeVerifiedOwnerModeration } from './spotlight-native-moderation.server';
 import { blockedServersOf, withAtlasServers } from './server-blocks.server';
 import { fedizenGet } from './fedizen.server';
+import { atomicBlocklistEnabled, readAtomicBlocklist } from './atlas-blocklist-snapshot.server';
 
 type Grant = { access_token: string; account_handle?: string | null };
 export type DiscoveryOwnerPolicy = {
@@ -39,13 +40,16 @@ export async function readDiscoveryOwnerPolicy(ownerId: string, grant: Grant): P
 }
 
 async function readPolicy(scope: string, ownerId: string, grant: Grant): Promise<DiscoveryOwnerPolicy | null> {
-  const [rest, native, atlas] = await Promise.all([
+  const atomic = atomicBlocklistEnabled();
+  const [rest, native, atlasRead] = await Promise.all([
     cachedModeration(scope, () => readSpotlightModeration(path =>
       fedizenGet(grant.access_token, path, { requireCompleteModeration: true }))),
     readOwnerNativeModeration(grant.access_token, grant.account_handle ?? ''),
-    blockedServersOf(ownerId),
+    atomic ? readAtomicBlocklist(ownerId) : blockedServersOf(ownerId),
   ]);
+  const evidence = atlasRead && !Array.isArray(atlasRead) ? atlasRead : null;
+  const atlas = atomic ? evidence ? [...evidence.domains] : null : Array.isArray(atlasRead) ? atlasRead : null;
   const policy = withAtlasServers(mergeVerifiedOwnerModeration(rest, native), atlas);
-  const isCurrent = () => isCurrentModeration(scope, rest);
+  const isCurrent = () => isCurrentModeration(scope, rest) && (!atomic || evidence?.isCurrent() === true);
   return policy && isCurrent() ? { policy, isCurrent } : null;
 }
