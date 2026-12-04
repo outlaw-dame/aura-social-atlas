@@ -550,6 +550,39 @@ async function readAudience(token: string, id: string): Promise<AudienceRead> {
 }
 
 /** Who may see one post (readAudience), for a Reply, Boost or Quote tapped on a card that came without it. */
+/** Resolve an article only to its own public Fedizen status, never a sharing post.
+ * The client supplies a candidate identifier, not authorization. No remote
+ * URL fetch, resolve=true import, or write is performed by this lookup.
+ */
+export const getFedizenArticleActionTarget = createServerFn({ method: 'POST' }).middleware([requireSupabaseAuth])
+  .inputValidator(d => me.extend({ articleId: ulid, articleUrl: z.string().max(2048) }).strict().parse(d))
+  .handler(async ({ data, context }): Promise<{ post: FedizenPost | null; error?: Problem | 'not-found' }> => {
+    assertFedizenSessionIntent(data.expectedAtlasUserId, context.userId);
+    const { isPublicHttpsUrl } = await import('./article-author');
+    if (!isPublicHttpsUrl(data.articleUrl)) return { post: null, error: 'not-found' };
+    const c = await connection(context.userId);
+    if ('error' in c) return { post: null, error: c.error };
+    const { ownerPersonalRead } = await import('./owner-personal-read.server');
+    const { matchesArticleActionTarget } = await import('./article-action-target');
+    const { fedizenGet } = await import('./fedizen.server');
+    const authorized = await ownerPersonalRead(context.userId, c.grant, async () => {
+      const direct = await fedizenGet(c.token, `/api/v1/statuses/${data.articleId}`, { freshProvider: true, foreground: true });
+      if (direct.status !== 200 && direct.status !== 404) return { post: null, error: problem(direct.status) };
+      let match = direct.data.find(s => matchesArticleActionTarget(s, data.articleUrl));
+      if (!match) {
+        const q = encodeURIComponent(data.articleUrl);
+        if (q.length > 2400) return { post: null, error: 'not-found' as const };
+        const search = await fedizenGet(c.token, `/api/v2/search?q=${q}&type=statuses&limit=20`, { freshProvider: true, foreground: true });
+        if (search.status !== 200) return { post: null, error: problem(search.status) };
+        const hits = ((search.data[0] as { statuses?: unknown[] } | undefined)?.statuses ?? []).filter(s => matchesArticleActionTarget(s, data.articleUrl));
+        if (hits.length !== 1) return { post: null, error: 'not-found' as const };
+        match = hits[0];
+      }
+      return { post: fromStatuses([match] as never)[0] ?? null };
+    });
+    return authorized.ok ? authorized.value : { post: null, error: 'unavailable' };
+  });
+
 export const getFedizenPostAudience = createServerFn({ method: 'GET' }).middleware([requireSupabaseAuth])
   .inputValidator(d => me.extend({ statusId: ulid }).parse(d))
   .handler(async ({ data, context }): Promise<AudienceRead> => {
