@@ -1,6 +1,7 @@
 import { useEffect, useRef } from 'react';
 import type { FedizenPost } from '@/lib/fedizen-feed';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog';
+import { ElevatedComposerLayer } from '@/components/ui/composer-layer';
 import { PostComposer } from './PostComposer';
 import { usePublish } from './usePublish';
 
@@ -36,7 +37,7 @@ export function ReplyComposer({ post, onClose, aboveArticle = false }: { post: F
           <DialogDescription className="sr-only">Reply to {post.author}. You can add photos, a video, a GIF, a poll or a content warning.</DialogDescription>
         </DialogHeader>
         {publish.canPost
-          ? <PostComposer publish={publish} inputRef={field} onPosted={() => onClose()} />
+          ? <ElevatedComposerLayer.Provider value={aboveArticle}><PostComposer publish={publish} inputRef={field} onPosted={() => onClose()} /></ElevatedComposerLayer.Provider>
           : <p className="p-4 text-sm text-muted-foreground">{publish.connected ? 'Reconnect Fedizen so Atlas can reply for you.' : 'Connect Fedizen to reply.'}</p>}
       </>}
     </DialogContent>
