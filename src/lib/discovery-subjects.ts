@@ -6,7 +6,7 @@ import type { FilterablePost } from './content-filter';
 
 export type VerifiedDiscoverySubject = FilterablePost & {
   handle?: string;
-  sources: { handle: string; actorUrl: string }[];
+  sources: { handle: string; actorUrl: string; id?: string }[];
   sourceComplete: boolean;
 };
 
