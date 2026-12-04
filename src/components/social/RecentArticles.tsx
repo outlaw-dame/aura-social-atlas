@@ -14,10 +14,11 @@ import { getRecentArticles } from '@/lib/bonfire.functions';
 import { openFediProfile } from '@/lib/fedi-profile';
 import { AuthorCards } from './ArticleAuthors';
 import type { BonfireArticle } from '@/lib/spotlight';
-import { useVisibleItems, type ItemSubject } from './useVisibleItems';
+import { useVisibleItems } from './useVisibleItems';
+import { articleDiscoverySubject } from '@/lib/discovery-subjects';
 
 /** An article as your filters read it: title, summary and text, by its author. */
-const articleSubject = (a: BonfireArticle): ItemSubject => ({ id: `article:${a.id}`, paragraphs: [a.title, a.summary, ...a.paragraphs].filter(Boolean), handle: a.handle });
+const articleSubject = articleDiscoverySubject;
 
 const NO_ARTICLES: BonfireArticle[] = [];
 const hostOf = (u: string) => { try { return new URL(u).hostname.replace(/^www\./, ''); } catch { return 'the web'; } };
