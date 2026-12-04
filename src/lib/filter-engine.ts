@@ -49,6 +49,7 @@ export class FilterEngine {
   private nearBusy = false;
   private following?: FollowLookup;
   private version = '';
+  private generation = 0;
   /** AI verdicts: filter ids each post matches, by cache key. */
   private results = new Map<string, string[]>();
   private failed = new Set<string>();
@@ -78,6 +79,9 @@ export class FilterEngine {
       return;
     }
     this.version = version;
+    this.generation++;
+    this.inFlight.clear();
+    this.nearInFlight.clear();
     this.filters = c.filters;
     this.compiled = compileFilters(c.filters);
     this.byId = new Map(c.filters.map(f => [f.id, f]));
@@ -208,20 +212,20 @@ export class FilterEngine {
   }
 
   private async flushNear() {
-    const similar = this.similar, version = this.version;
+    const similar = this.similar, generation = this.generation;
     if (!similar) return;
     this.nearBusy = true;
     try {
       while (this.nearQueue.size) {
         await new Promise(r => setTimeout(r, DELAY));
-        if (version !== this.version) return;
+        if (generation !== this.generation) return;
         const batch = [...this.nearQueue].slice(0, BATCH);
         batch.forEach(([k]) => { this.nearQueue.delete(k); this.nearInFlight.add(k); });
         const semantic = this.filters.filter(f => f.semantic);
         let out: Awaited<ReturnType<Similar>> = null;
         try { out = await similar(batch.map(([, p], n) => ({ n, id: p.statusId ?? p.id, text: postText(p) })), semantic); } catch { out = null; }
+        if (generation !== this.generation) return;
         batch.forEach(([key]) => this.nearInFlight.delete(key));
-        if (version !== this.version) return;
         const byN = new Map((out ?? []).map(v => [v.n, v.matches]));
         let changed = false;
         batch.forEach(([key, p], n) => {
@@ -258,7 +262,7 @@ export class FilterEngine {
   }
 
   private async flush() {
-    const judge = this.judge, version = this.version;
+    const judge = this.judge, generation = this.generation;
     if (!judge) return;
     // Posts whose words matched first: they're the ones hidden while waiting.
     const all = [...this.queue.values()].sort((a, b) => b.candidates.length - a.candidates.length);
@@ -274,7 +278,7 @@ export class FilterEngine {
       } catch {
         verdicts = null;
       }
-      if (version !== this.version) return;
+      if (generation !== this.generation) return;
       if (!verdicts) {
         this.lastError = 'The AI service didn’t answer; filters are matching words only for now.';
         batch.forEach(b => this.failed.add(b.key));
@@ -290,7 +294,7 @@ export class FilterEngine {
       }
       this.emit();
     }
-    } finally { all.forEach(b => this.inFlight.delete(b.key)); }
+    } finally { if (generation === this.generation) all.forEach(b => this.inFlight.delete(b.key)); }
   }
 
   private restore(): Map<string, string[]> {
