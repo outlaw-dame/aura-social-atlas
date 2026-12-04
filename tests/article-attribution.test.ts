@@ -39,7 +39,7 @@ describe('author attribution on articles', () => {
     expect(readFileSync('src/lib/bonfire.server.ts', 'utf8')).toContain('withOriginsAndAuthors(page.items)');
     expect(readFileSync('src/lib/article-origins.server.ts', 'utf8')).toContain('resolveAuthorsFor(p, left)');
     expect(readFileSync('src/components/social/RecentArticles.tsx', 'utf8')).toContain('<AuthorCards authors={active.authors} />');
-    expect(readFileSync('src/components/f7/FedizenMobile.tsx', 'utf8')).toContain('<AuthorRows authors={open.authors} />');
+    expect(readFileSync('src/components/f7/FedizenMobile.tsx', 'utf8')).toContain('<AuthorRows authors={active.authors} />');
   });
   test('a folded long-form post shows its verified credits: its own page’s, else its card’s', () => {
     const a = { name: 'Jo', acct: '@jo@x.example', url: 'https://x.example/@jo' };
