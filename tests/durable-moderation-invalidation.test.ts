@@ -20,6 +20,8 @@ describe('moderation invalidation', () => {
     const hold = new Promise<void>(resolve => { release = resolve; });
     const qc = {
       cancelQueries: async ({ queryKey }: { queryKey: string[] }) => { calls.push('cancel:' + queryKey.join(':')); },
+      setQueryData: (queryKey: readonly string[]) => { calls.push('revoke:' + queryKey.join(':')); },
+      invalidateQueries: async ({ queryKey }: { queryKey: string[] }) => { calls.push('refresh:' + queryKey.join(':')); },
       resetQueries: async ({ queryKey }: { queryKey: string[] }) => {
         calls.push('reset:' + queryKey.join(':'));
         if (queryKey[0] === 'origin-replies') await hold;
@@ -30,7 +32,8 @@ describe('moderation invalidation', () => {
       await Promise.resolve();
       await Promise.resolve();
       expect(calls).toContain('reset:fedizen-hidden-accounts:owner-a');
-      expect(calls).toContain('reset:spotlight-viewer:owner-a');
+      expect(calls).toContain('revoke:spotlight-viewer:owner-a');
+      expect(calls).toContain('refresh:spotlight-viewer:owner-a');
       expect(calls.every(c => c.endsWith(':owner-a'))).toBe(true);
     } finally { release(); await task; }
   });
