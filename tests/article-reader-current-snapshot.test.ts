@@ -12,6 +12,9 @@ describe('article reader snapshot contract', () => {
     for (const field of ['title', 'paragraphs', 'authors', 'authorUrl', 'avatar', 'image', 'origin', 'url']) expect(reader).toContain(`active.${field}`);
     expect(reader).toContain('article={active}');
     expect(source).toContain("<OwnerArticleActions key={user?.id ?? 'signed-out'} {...props} />");
+    expect(source).toContain('onReply={renderMobileReply ? setMobileReply : setReply}');
+    expect(source).toContain('mobileReply && post && renderMobileReply?.(');
+    expect(source).toContain('<ReplyComposer aboveArticle post={reply}');
   });
   test('mobile popup hides content when its current moderation snapshot is absent', () => {
     const source = readFileSync('src/components/f7/FedizenMobile.tsx', 'utf8');
@@ -23,6 +26,8 @@ describe('article reader snapshot contract', () => {
     expect(popup).toContain('active.paragraphs');
     expect(popup).toContain('active.authors');
     expect(popup).toContain('article={active}');
+    expect(popup).toContain('renderMobileReply={(post, close) => <MobileArticleReply');
+    expect(source).toContain('<ComposeSheet opened={opened} replyTo={post} onClose={() => setOpened(false)} onClosed={onClosed} />');
     expect(popup).not.toContain('♥ {active.likes}');
   });
 });
