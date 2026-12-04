@@ -84,7 +84,9 @@ export type VerifiedDiscoverySubject = ItemSubject & {
   sourceComplete: boolean;
 };
 export function verifiedDiscoverySubjectAllowed(subject: VerifiedDiscoverySubject, policy: SpotlightModeration | undefined): boolean {
-  return !!policy && allowedSpotlightSources(subject.sources, subject.sourceComplete, policy);
+  // Independent sources have not passed Fedizen's native keyword rules, even
+  // when their actor is local. Require complete coverage for every relay item.
+  return policy?.domainCoverage === 'complete' && allowedSpotlightSources(subject.sources, subject.sourceComplete, policy);
 }
 export function useVerifiedDiscoveryItems<T>(items: readonly T[], subjectOf: (item: T) => VerifiedDiscoverySubject) {
   const hidden = useHiddenAccounts();
