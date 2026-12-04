@@ -197,11 +197,8 @@ export function useMutes(enabled = true) {
     onSuccess: async r => { if (r.ok) {
       setError(null);
       if (user) {
-        await qc.cancelQueries({ queryKey: ['spotlight-viewer', user.id] });
-        qc.setQueryData(['spotlight-viewer', user.id], { items: [], moderation: null });
         await revokeOriginReplies(qc, user.id);
       }
-      void qc.invalidateQueries({ queryKey: ['spotlight-viewer'] });
       void qc.invalidateQueries({ queryKey: ['fedizen-mutes'] });
       refreshFeeds(qc);
     } else setError(problem(r.error === 'not-found' ? 'unavailable' : r.error)); },
