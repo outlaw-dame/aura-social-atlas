@@ -4,7 +4,7 @@ import { Button } from '@/components/ui/button';
 import { useQueries, useQuery } from '@tanstack/react-query';
 import { getVoiceAvatars, getVoices } from '@/lib/voices.functions';
 import { getVoiceActivity } from '@/lib/voice-activity.functions';
-import { recentlyActiveVoices, spreadVoiceCategories } from '@/lib/voice-recency';
+import { recentlyActiveVoices, spreadVoiceCategories, voiceDatesFromEvidence, type VoiceActivityEvidence } from '@/lib/voice-recency';
 import { getFollowedHandles } from '@/lib/fedizen.functions';
 import { useServerFn } from '@tanstack/react-start';
 import { useAtlasAuth } from './AuthState';
@@ -96,7 +96,7 @@ export function useVoicesToKnow() {
   const canVerify = followStatus === 'public' || followStatus === 'verified';
   const activityReads = useQueries({
     queries: batches.map(handles => ({
-      queryKey: ['voices-public-activity-45d-v1', ...handles],
+      queryKey: ['voices-public-activity-45d-v2', ...handles],
       queryFn: () => activityFn({ data: { handles } }),
       enabled: canVerify,
       staleTime: 20 * 60_000,
@@ -104,7 +104,8 @@ export function useVoicesToKnow() {
       retry: false,
     })),
   });
-  const activityDates = Object.assign({}, ...activityReads.map(read => read.data ?? {})) as Record<string, string | null>;
+  const activityEvidence = Object.assign({}, ...activityReads.filter(read => !read.isError).map(read => read.data ?? {})) as Record<string, VoiceActivityEvidence | null>;
+  const activityDates = voiceDatesFromEvidence(activityEvidence);
   const activeCandidates = recentlyActiveVoices(candidatePool, activityDates, clockNow);
   const eligible: Voice[] = useMemo(() => followStatus === 'public' ? activeCandidates
     : followStatus === 'verified'
