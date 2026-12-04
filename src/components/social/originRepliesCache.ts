@@ -32,6 +32,9 @@ export async function revokeHiddenAccounts(qc: QueryClient, userId: string): Pro
  * before withdrawing the other snapshot. */
 export async function revokeDiscoveryModeration(qc: QueryClient, userId: string): Promise<void> {
   const viewerKey = ['spotlight-viewer', userId] as const;
-  const viewer = qc.cancelQueries({ queryKey: viewerKey }).then(() => qc.resetQueries({ queryKey: viewerKey }));
+  const viewer = qc.cancelQueries({ queryKey: viewerKey }).then(() => {
+    qc.setQueryData(viewerKey, { items: [], moderation: null });
+    return qc.invalidateQueries({ queryKey: viewerKey });
+  });
   await Promise.all([viewer, revokeHiddenAccounts(qc, userId)]);
 }
