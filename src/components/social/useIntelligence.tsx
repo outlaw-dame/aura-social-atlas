@@ -619,7 +619,7 @@ export function useShownPosts<T extends FilterablePost & { handle?: string }>(po
  * finishes relevant semantic checks, zero items may be displayed.
  */
 export function useStrictSpotlightFilters(posts: FilterablePost[], enabled = true): {
-  cleared: ReadonlySet<string>; checking: boolean; unavailable: boolean;
+  cleared: ReadonlySet<string>; checking: boolean; unavailable: boolean; policyReady: boolean;
 } {
   const env = useContext(EngineContext);
   const q = useContentFilters(true, enabled);
@@ -644,7 +644,7 @@ export function useStrictSpotlightFilters(posts: FilterablePost[], enabled = tru
       else if (state === 'pending') checking = true;
       else if (state === 'unavailable') unavailable = true;
     }
-    return { cleared, checking, unavailable };
+    return { cleared, checking, unavailable, policyReady: ready };
   }, [ready, q.isError, posts, env, revision]); // eslint-disable-line react-hooks/exhaustive-deps
 }
 
