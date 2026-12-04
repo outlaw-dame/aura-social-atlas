@@ -105,6 +105,7 @@ describe('strict discovery owner policy', () => {
   test('missing, incomplete or mismatched provenance cannot authorize a remote candidate', () => {
     expect(verifiedDiscoverySubjectAllowed(subject, undefined)).toBe(false);
     expect(verifiedDiscoverySubjectAllowed(subject, { ...policy, domainCoverage: 'unavailable' })).toBe(false);
+    expect(verifiedDiscoverySubjectAllowed({ ...subject, sources: [{ handle: 'ann@fedizen.net', actorUrl: 'https://fedizen.net/actor' }] }, { ...policy, domainCoverage: 'unavailable' })).toBe(false);
     expect(verifiedDiscoverySubjectAllowed({ ...subject, sourceComplete: false }, policy)).toBe(false);
     expect(verifiedDiscoverySubjectAllowed({ ...subject, sources: [{ handle: 'ann@example.org', actorUrl: 'https://other.org/actor' }] }, policy)).toBe(false);
   });
