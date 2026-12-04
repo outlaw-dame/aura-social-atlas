@@ -1,0 +1,11 @@
+# Relay discovery interaction rollout
+
+The gateway remains a public read-only discovery service. It never receives Fedizen user grants, sends social actions on behalf of a user, or writes into Bonfire. Atlas uses the existing authenticated Fedizen identity and native conversation actions instead.
+
+Stage 1: explicit selection of a visible gateway item; one bounded, owner-fenced Fedizen search with resolve=false. Require exact canonical status URI, exact original actor URI, explicit matching handle, provider-local IDs, public visibility, unique result, no boost/quote wrapper, complete owner moderation and all actor/ID/domain blocks and mutes. Returned text is screened by the existing strict discovery filter before the user can open the native conversation. Do not pass stale post seeds into the conversation. No background per-card lookup or automatic federation import. Both mobile and desktop use their existing conversation route. Unresolved objects retain Open original. The gateway's human-facing URL is not sufficient proof of target identity.
+
+Rollout flags: server ATLAS_RELAY_ACTION_TARGET_READ=verified, browser VITE_ATLAS_RELAY_ACTION_TARGET_READ=enabled. Both remain unset until complete native owner policy, canonical provider URI/alias behavior, session/grant witness, read-only search behavior (including resolve=false), origin interop and two-account mobile/desktop acceptance are established. Even with these flags, gateway activation remains separately gated. Current read-only result cards are unchanged.
+
+Stage 2: prove explicitly requested resolution/import for public objects not already known to Fedizen through a documented, supported Bonfire endpoint. Do not assume Mastodon resolve=true behavior is supported or safe. Test SSRF, visibility, identity, replay, deduplication, provider budget, account switches, moderation changes, and provider errors before enabling. Never bypass Fedizen's federation rules or mutate its database. No native subscription/ingestion changes are required for stage 1. Follow, inline action bars, and quote author attribution are subsequent user experience and interoperability gates; the existing conversation actions must first pass real acceptance.
+
+No provider settings or live flags are changed by this PR.
