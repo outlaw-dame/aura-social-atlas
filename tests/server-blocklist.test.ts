@@ -118,3 +118,30 @@ describe('reading the whole list', () => {
     } finally { blockDeps.db = real; }
   });
 });
+
+describe('blocklist completeness boundary', () => {
+  test('exact cap requires a terminal empty page; malformed, duplicate or excess rows fail closed', async () => {
+    const { blockDeps, blockedServersOf, PAGE } = await import('../src/lib/server-blocks.server');
+    const real = blockDeps.db;
+    const valid = Array.from({ length: 10_000 }, (_, i) => ({ domain: `s${i}.example` }));
+    let rows: unknown[] = valid;
+    let reads = 0;
+    const fake = {
+      order() { return fake; },
+      async range(from: number, to: number) { reads++; return { data: rows.slice(from, to + 1), error: null }; },
+    };
+    blockDeps.db = async () => ({ from: () => ({ select: () => ({ eq: () => fake }) }) }) as never;
+    try {
+      expect((await blockedServersOf('u'))?.length).toBe(10_000);
+      expect(reads).toBe(10_000 / PAGE + 1);
+      rows = [...valid, { domain: 'excess.example' }];
+      expect(await blockedServersOf('u')).toBeNull();
+      rows = [valid[0], { domain: 'NotCanonical.example' }];
+      expect(await blockedServersOf('u')).toBeNull();
+      rows = [valid[0], { domain: null }];
+      expect(await blockedServersOf('u')).toBeNull();
+      rows = [...valid.slice(0, PAGE), valid[0]];
+      expect(await blockedServersOf('u')).toBeNull();
+    } finally { blockDeps.db = real; }
+  });
+});

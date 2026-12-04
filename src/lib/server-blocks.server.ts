@@ -2,7 +2,7 @@
  * Reading and changing the servers a person blocks in Atlas (atlas_blocked_servers; see server-blocklist.ts).
  * Server-only, through the service role, always scoped to one Atlas account.
  */
-import { MAX_BLOCKED_SERVERS } from './server-blocklist';
+import { MAX_BLOCKED_SERVERS, normalizeServer } from './server-blocklist';
 
 type Ordered = {
   order(c: string, o: { ascending: boolean }): Ordered;
@@ -42,14 +42,23 @@ export async function blockedServersOf(userId: string): Promise<string[] | null>
   try {
     const db = await blockDeps.db();
     const out: string[] = [];
+    const seen = new Set<string>();
     for (let from = 0; from < MAX_BLOCKED_SERVERS + PAGE; from += PAGE) {
       const { data, error } = await db.from(TABLE).select('domain').eq('user_id', userId)
         .order('added_at', { ascending: false }).order('domain', { ascending: true }).range(from, from + PAGE - 1);
-      if (error || !Array.isArray(data)) return null;
-      for (const r of data as { domain: unknown }[]) if (typeof r.domain === 'string') out.push(r.domain);
+      if (error || !Array.isArray(data) || data.length > PAGE) return null;
+      for (const row of data) {
+        const domain = row && typeof row === 'object' ? (row as { domain?: unknown }).domain : null;
+        // Stored values must already be canonical. A malformed or repeated
+        // row may mean an incomplete snapshot, including offset-page drift.
+        if (typeof domain !== 'string' || normalizeServer(domain) !== domain || seen.has(domain)) return null;
+        if (out.length >= MAX_BLOCKED_SERVERS) return null;
+        seen.add(domain);
+        out.push(domain);
+      }
       if (data.length < PAGE) return out;
     }
-    return out;
+    return null;
   } catch { return null; }
 }
 
