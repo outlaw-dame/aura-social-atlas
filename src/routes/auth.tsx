@@ -249,6 +249,17 @@ function AuthPage() {
                 Continue with Bonfire (Fedizen.net)
               </Button>
             )}
+            {!embeddedHref && mode === 'signin' && (
+              <p className="text-center text-xs text-muted-foreground">
+                This signs you into Atlas. To use your personal feed, choose Connect Fedizen in Feeds afterward.
+              </p>
+            )}
+            {!embeddedHref && mode === 'signin' && (
+              <p className="text-center text-xs text-muted-foreground">
+                Switching Fedizen accounts? Signing out of Atlas doesn’t sign you out of Fedizen. Switch accounts
+                on Fedizen.net in this browser before continuing.
+              </p>
+            )}
             <p className="text-center text-sm opacity-75">
               {mode === 'signin' ? "Don't have an account? " : 'Already have an account? '}
               <button

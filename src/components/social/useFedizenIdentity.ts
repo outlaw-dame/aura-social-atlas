@@ -2,7 +2,7 @@ import { useQuery } from '@tanstack/react-query';
 import { useServerFn } from '@tanstack/react-start';
 import { getFedizenViewer, getRelayFollows } from '@/lib/fedizen.functions';
 import { avatarPreset, defaultAvatarKey } from '@/lib/atlas-avatars';
-import { signedInThroughFedizen } from '@/lib/fedizen-viewer';
+import { fedizenIdentityLabels, signedInThroughFedizen } from '@/lib/fedizen-viewer';
 import { useAtlasAuth } from './AuthState';
 
 /**
@@ -45,8 +45,7 @@ export function useFedizenIdentity() {
     isFedizen,
     connected: query.data?.connected === true,
     avatar,
-    name: viewer?.name || profile?.display_name || user?.email || 'Your profile',
-    handle: viewer?.handle || (isFedizen ? 'Fedizen profile not verified' : user?.email || ''),
+    ...fedizenIdentityLabels(viewer, isFedizen, profile?.display_name, user?.email, user?.identities),
     counts: viewer ? {
       followers: viewer.followers,
       following: viewer.following === null ? null : Math.max(0, viewer.following - relayCount),

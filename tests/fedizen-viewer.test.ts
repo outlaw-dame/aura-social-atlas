@@ -1,6 +1,6 @@
 import { describe, expect, test, beforeEach, afterEach } from 'bun:test';
 import { readFileSync } from 'node:fs';
-import { avatarFromVerifiedFedizenActor, parseFedizenViewer, signedInThroughFedizen } from '../src/lib/fedizen-viewer';
+import { avatarFromVerifiedFedizenActor, fedizenIdentityLabels, parseFedizenViewer, signedInThroughFedizen } from '../src/lib/fedizen-viewer';
 import { readVerifiedFedizenViewer, verifyFedizenReadGrant } from '../src/lib/fedizen.server';
 
 import { resetRateLimitState } from '../src/lib/fedizen-rate-limit';
@@ -76,6 +76,33 @@ describe('verified social identity presentation', () => {
     expect(signedInThroughFedizen({ app_metadata: { providers: ['email', 'custom:app-oidc'] } })).toBe(true);
     expect(signedInThroughFedizen({ app_metadata: { provider: 'email' } })).toBe(false);
     expect(signedInThroughFedizen(null)).toBe(false);
+  });
+
+  test('an unverified Fedizen account never displays an Atlas-local name or email as its identity', () => {
+    expect(fedizenIdentityLabels(null, true, 'Local display name', 'local@example.test')).toEqual({
+      name: 'Fedizen account', handle: 'Fedizen feed access not confirmed',
+    });
+    expect(fedizenIdentityLabels({ name: 'Verified', handle: '@reader@fedizen.net' }, true, 'Local')).toEqual({
+      name: 'Verified', handle: '@reader@fedizen.net',
+    });
+    expect(fedizenIdentityLabels(null, false, 'Local display name', 'local@example.test')).toEqual({
+      name: 'Local display name', handle: 'local@example.test',
+    });
+  });
+
+  test('the Fedizen sign-in username identifies the unconnected account without claiming a verified profile', () => {
+    const testIdentity = { provider: 'custom:app-oidc', identity_data: { preferred_username: 'Test1' } };
+    expect(fedizenIdentityLabels(null, true, 'Different local name', 'local@example.test', [testIdentity])).toEqual({
+      name: 'Test1', handle: 'Fedizen feed access not confirmed',
+    });
+    expect(fedizenIdentityLabels(null, true, 'Local', null, [
+      { provider: 'email', identity_data: { preferred_username: 'Local' } },
+    ]).name).toBe('Fedizen account');
+    expect(fedizenIdentityLabels(null, true, 'Local', null, [
+      { provider: 'custom:app-oidc', identity_data: { preferred_username: 'reader@other.example' } },
+    ]).name).toBe('Fedizen account');
+    expect(fedizenIdentityLabels(null, true, 'Local', null, [testIdentity, testIdentity]).name).toBe('Fedizen account');
+    expect(fedizenIdentityLabels({ name: 'Verified', handle: '@reader@fedizen.net' }, true, 'Local', null, [testIdentity]).name).toBe('Verified');
   });
 
   test('real viewer transport uses fixed verified credential path and rejects upstream failures', async () => {
