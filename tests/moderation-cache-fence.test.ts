@@ -108,7 +108,10 @@ describe('fail-closed moderation cache invalidation', () => {
     const spotlight = readFileSync('src/lib/spotlight.functions.ts', 'utf8');
     const replies = readFileSync('src/lib/origin-replies.functions.ts', 'utf8');
     // Both paths have asynchronous enrichment after the initial strict read.
-    expect(spotlight.match(/mc\.isCurrentModeration\(moderationScope, restPolicy\)/g)?.length).toBe(3);
+    const viewer = spotlight.slice(spotlight.indexOf('export const getViewerSpotlight'));
+    expect(viewer.match(/snapshot\.isCurrent\(\)/g)?.length).toBe(3);
+    expect(viewer).toContain('readDiscoveryOwnerPolicy(context.userId, connected)');
+    expect(readFileSync('src/lib/discovery-owner-policy.server.ts', 'utf8')).toContain('isCurrentModeration(scope, rest)');
     expect(replies.match(/mc\.isCurrentModeration\(uid, rest\)/g)?.length).toBe(3);
     expect(replies).toContain('if (!l.fromCache)');
     expect(replies).not.toContain('mc.keepAuthor(uid, acct, found)');
