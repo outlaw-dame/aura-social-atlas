@@ -192,19 +192,35 @@ async function readVerifiedFedizenPayload(token: string, fetcher: typeof fetch):
   const scope = (await import('./owner-read-dispatch.server')).currentOwnerReadDispatch();
   const account = await accountKey(token);
   if (scope && (scope.account !== account || !scope.active())) return null;
+  const allowed = () => (!scope || scope.active()) && waitLeft(account) <= 0 && !fedizenInstanceBudget.isCoolingDown();
+  const refused = () => {
+    fedizenReadMetrics.recordRefusal(!scope || scope.active() ? (waitLeft(account) > 0 || fedizenInstanceBudget.isCoolingDown() ? 'cooldown' : 'capacity') : 'stale');
+    return null;
+  };
+  // Share the reserved essential-read concurrency pool with complete moderation.
+  // No independent identity queue or unlimited OAuth verification sockets.
+  return fedizenReadBudget.schedule<unknown | null>(account, 'moderation', async () => {
   const reservation = await reserveFedizenBudget('rest', 'priority', fedizenInstanceBudget);
-  if (!reservation) return null;
+  if (!reservation) { fedizenReadMetrics.recordRefusal('budget', Date.now(), 'priority'); return null; }
   try {
-    if (scope && !(await scope.mayDispatch())) return null;
-    if (waitLeft(account) > 0 || fedizenInstanceBudget.isCoolingDown()) return null;
+    if (scope && !(await scope.mayDispatch())) { fedizenReadMetrics.recordRefusal('stale'); return null; }
+    if (!allowed()) return refused();
     reservation.commit();
-    const response = await fetcher(`${FEDIZEN}/api/v1/accounts/verify_credentials`, {
+    const started = Date.now();
+    void import('./fedizen-request-stages.server').then(m => m.watchFedizenRequests());
+    noteFetch();
+    let response: Response;
+    try { response = await fetcher(`${FEDIZEN}/api/v1/accounts/verify_credentials`, {
       method: 'GET',
       headers: { authorization: `Bearer ${token}`, accept: 'application/json', 'user-agent': FEDIZEN_USER_AGENT },
       signal: AbortSignal.timeout(10000),
       redirect: 'manual',
       cache: 'no-store',
-    });
+    }); } catch {
+      fedizenReadMetrics.record('/api/v1/accounts/verify_credentials', 0, Date.now() - started);
+      return null;
+    }
+    fedizenReadMetrics.record('/api/v1/accounts/verify_credentials', response.status, Date.now() - started);
     if (response.status === 429) await noteSharedFedizenRateLimited('rest', noteRateLimited(account, response.headers.get('retry-after')), fedizenInstanceBudget);
     if (!response.ok || (scope && !scope.active())) {
       await response.body?.cancel().catch(() => {});
@@ -215,6 +231,7 @@ async function readVerifiedFedizenPayload(token: string, fetcher: typeof fetch):
   } catch {
     return null;
   } finally { reservation.cancel(); }
+  }, refused, allowed);
 }
 
 /** Verify the delegated grant's own account, preserving the original handle
