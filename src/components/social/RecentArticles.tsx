@@ -1,6 +1,14 @@
 import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
 import { useMemo, useState } from 'react';
-import { ArrowUpRight, BookOpen, Heart, MessageCircle, RefreshCw, X } from 'lucide-react';
+import { useServerFn } from '@tanstack/react-start';
+import { getFedizenArticleActionTarget } from '@/lib/fedizen.functions';
+import { useAtlasAuth } from './AuthState';
+import { PostActionBar } from './PostActionBar';
+import { useReactions } from './usePostActions';
+import { useSaveToggle, LIBRARY_PROBLEM } from './useFedizenLibrary';
+import { ReplyComposer } from './ReplyComposer';
+import type { FedizenPost } from '@/lib/fedizen-feed';
+import { ArrowUpRight, BookOpen, X } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { getRecentArticles } from '@/lib/bonfire.functions';
 import { openFediProfile } from '@/lib/fedi-profile';
@@ -52,10 +60,42 @@ export function useArticles(full: boolean) {
 }
 
 
+/** Mounted only for an opened, still-visible article. One owner-keyed lookup,
+ * not a status hydration request for every card in the article grid. */
+function ArticleActions({ article, onClose }: { article: BonfireArticle; onClose: () => void }) {
+  const { user } = useAtlasAuth();
+  const read = useServerFn(getFedizenArticleActionTarget);
+  const reactions = useReactions(), save = useSaveToggle();
+  const [reply, setReply] = useState<FedizenPost | null>(null);
+  const uid = user?.id;
+  const target = useQuery({
+    queryKey: ['article-action-target', uid, article.id, article.url],
+    queryFn: () => {
+      if (!uid) throw new Error('No active Atlas session');
+      return read({ data: { expectedAtlasUserId: uid, articleId: article.id, articleUrl: article.url } });
+    },
+    enabled: !!uid, staleTime: 0, gcTime: 0, retry: false,
+    refetchOnWindowFocus: false,
+  });
+  const post = target.isSuccess && !target.isFetching ? target.data?.post : null;
+  // The public article is not permission to act on an unverified status.
+  // Keep all interactions disabled on resolution failure or account switch.
+  return <div className="min-w-0 flex-1">
+    {post ? <PostActionBar post={post} reactions={{ ...reactions, quote: async p => { await reactions.quote(p); onClose(); } }} save={save} onReply={setReply} />
+      : <div className="text-xs text-muted-foreground">
+        <span>{!uid ? 'Sign in to interact.' : target.isFetching ? 'Checking article actions…' : target.data?.error === 'not-found' ? 'Fedizen could not identify this article for interactions.' : target.data?.error ? LIBRARY_PROBLEM[target.data.error] : 'Article actions are temporarily unavailable.'}</span>
+        {!!uid && !target.isFetching && <Button size="sm" variant="link" onClick={() => void target.refetch()}>Retry</Button>}
+      </div>}
+    {(reactions.error || save.error) && <p role="alert" className="text-xs text-muted-foreground">{reactions.error || save.error}</p>}
+    {reply && post && <ReplyComposer post={reply} onClose={() => setReply(null)} />}
+  </div>;
+}
+
 export function RecentArticles({ full = false }: { full?: boolean }) {
   const a$ = useArticles(full);
   const [open, setOpen] = useState<BonfireArticle | null>(null);
   const articles = full ? a$.articles : a$.articles.slice(0, 9);
+  const active = open && a$.moderation === 'ready' ? a$.articles.find(a => a.id === open.id && a.url === open.url) : undefined;
   return <section aria-labelledby="recent-articles-heading" className="mb-12">
     <div className="mb-5 flex items-baseline justify-between"><h2 id="recent-articles-heading" className="flex items-center gap-2 font-serif text-2xl italic"><BookOpen className="size-5 text-accent" />{full ? 'Articles' : 'Recent articles'}</h2><span className="text-[10px] uppercase text-muted-foreground">Live from Fedizen</span></div>
     {a$.isLoading ? <p className="text-sm text-muted-foreground">Loading articles from Fedizen…</p>
@@ -76,7 +116,7 @@ export function RecentArticles({ full = false }: { full?: boolean }) {
         : a$.moreFailed ? <p className="text-sm text-muted-foreground">Fedizen couldn’t send more articles right now. <Button variant="link" size="sm" className="px-1" onClick={() => a$.retry()}>Try again</Button></p>
         : a$.end ? <p className="text-sm text-muted-foreground">That’s every article Fedizen knows of.</p> : null}
     </div>}
-    {open && <div className="social-backdrop fixed inset-0 z-[60] grid place-items-center px-4 py-6" onClick={() => setOpen(null)}>
+    {active && open && <div className="social-backdrop fixed inset-0 z-[60] grid place-items-center px-4 py-6" onClick={() => setOpen(null)}>
       <section role="dialog" aria-modal="true" aria-labelledby="article-title" className="flex max-h-full w-full max-w-2xl flex-col overflow-hidden rounded-3xl border border-border bg-card text-card-foreground shadow-2xl" onClick={e => e.stopPropagation()}>
         <div className="flex items-center justify-between border-b border-border px-5 py-3"><p className="flex min-w-0 items-center gap-2 text-xs text-muted-foreground">{open.avatar && <img src={open.avatar} alt="" referrerPolicy="no-referrer" onError={e => { e.currentTarget.style.display = 'none'; }} className="size-6 atlas-avatar object-cover" />}<span className="truncate">{open.authorUrl ? <button type="button" onClick={() => openFediProfile({ actor: open.authorUrl, acct: open.handle, name: open.author })} className="font-semibold text-foreground hover:underline" aria-label={`More from ${open.author}`}>{open.author}</button> : <span className="font-semibold text-foreground">{open.author}</span>}{open.handle ? ` ${open.handle}` : ''} · {when(open.date)}</span></p><Button variant="ghost" size="icon" aria-label="Close article" onClick={() => setOpen(null)}><X /></Button></div>
         <div className="overflow-y-auto px-6 py-6">
@@ -86,7 +126,7 @@ export function RecentArticles({ full = false }: { full?: boolean }) {
           <AuthorCards authors={open.authors} />
           <div className="mt-5 space-y-4 text-[15px] leading-relaxed">{open.paragraphs.map((p, i) => <p key={i}>{p}</p>)}</div>
         </div>
-        <div className="flex items-center justify-between border-t border-border px-5 py-3 text-xs text-muted-foreground"><span className="flex items-center gap-3"><span className="flex items-center gap-1"><Heart className="size-3.5" />{open.likes}</span><span className="flex items-center gap-1"><RefreshCw className="size-3.5" />{open.boosts}</span><span className="flex items-center gap-1"><MessageCircle className="size-3.5" />{open.replies}</span></span><Button asChild size="sm" variant="outline"><a href={open.origin ?? open.url} target="_blank" rel="noopener noreferrer">{open.origin ? `Open on ${hostOf(open.origin)}` : 'Open on Fedizen'}<ArrowUpRight /></a></Button></div>
+        <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border px-5 py-3 text-xs text-muted-foreground"><ArticleActions key={`${active.id}:${active.url}`} article={active} onClose={() => setOpen(null)} /><Button asChild size="sm" variant="outline"><a href={open.origin ?? open.url} target="_blank" rel="noopener noreferrer">{open.origin ? `Open on ${hostOf(open.origin)}` : 'Open on Fedizen'}<ArrowUpRight /></a></Button></div>
       </section>
     </div>}
   </section>;
