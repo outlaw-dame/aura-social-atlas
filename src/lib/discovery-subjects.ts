@@ -2,7 +2,13 @@ import { bonfireAuthor, type BonfireArticle } from './spotlight';
 import { verifiedBonfireArticleSource } from './spotlight-curation';
 import type { Voice } from './voices';
 import type { VoiceActivityEvidence } from './voice-recency';
-import type { VerifiedDiscoverySubject } from '@/components/social/useVisibleItems';
+import type { FilterablePost } from './content-filter';
+
+export type VerifiedDiscoverySubject = FilterablePost & {
+  handle?: string;
+  sources: { handle: string; actorUrl: string }[];
+  sourceComplete: boolean;
+};
 
 /** Use the same Bonfire provenance projection as Spotlight; include all
  * verified credited authors, not merely the first displayed byline. */
