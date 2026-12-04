@@ -13,6 +13,7 @@
  * A change made on Fedizen itself shows within those times.
  */
 import type { SpotlightModeration } from './spotlight-curation';
+import { moderationInvalidated } from './moderation-change.server';
 
 export const MODERATION_MS = 3 * 60_000;
 export const AUTHOR_MS = 30 * 60_000;
@@ -111,6 +112,7 @@ export function keepRelation(scope: string, accountId: string, rel: Rel, now = D
 export function forgetModeration(userId: string) {
   const prefix = `${userId}|`;
   for (const m of [lists, authors, relations] as Map<string, unknown>[]) for (const k of m.keys()) if (k.startsWith(prefix)) m.delete(k);
+  moderationInvalidated(userId);
 }
 
 export function _resetModerationCache() { lists.clear(); authors.clear(); relations.clear(); }
