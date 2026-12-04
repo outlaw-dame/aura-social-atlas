@@ -1,6 +1,6 @@
 /** Owner-bound public Spotlight sampling. No global cache, no private feed,
  * no unbounded scrolling, and no retry loop on Fedizen rate limits. */
-import { allowedSpotlightItem, allowedSpotlightSources, type SpotlightModeration } from './spotlight-curation';
+import { compileDiscoveryModeration, type SpotlightModeration } from './spotlight-curation';
 import { fromFederatedLinkCards, fromFederatedVideos, type SpotlightItem } from './spotlight';
 
 export type PublicSpotlightPage = { status: number; data: unknown[]; next?: string };
@@ -28,15 +28,16 @@ export function isPublicSpotlightStatus(value: unknown): boolean {
  * BEFORE combining links or extracting podcast candidates. A blocked source
  * must neither contaminate a safe card nor contribute to its text or score. */
 export function eligiblePublicSpotlightPosts(values: unknown[], moderation: SpotlightModeration): unknown[] {
+  const { allowsSources } = compileDiscoveryModeration(moderation);
   return values.slice(0, 20).filter(value => {
     if (!isPublicSpotlightStatus(value)) return false;
     const status = value as Record<string, unknown>;
     const account = status.account as Record<string, unknown>;
     const actorUrl = typeof account.uri === 'string' ? account.uri :
       typeof account.url === 'string' ? account.url : undefined;
-    return typeof account.acct === 'string' && allowedSpotlightSources(
+    return typeof account.acct === 'string' && allowsSources(
       [{ handle: account.acct, id: typeof account.id === 'string' ? account.id : undefined, actorUrl }],
-      !!actorUrl, moderation,
+      !!actorUrl,
     );
   });
 }
@@ -56,7 +57,8 @@ export async function collectPublicSpotlightCandidates(
   let linked = fromFederatedLinkCards(posts);
   let videos = fromFederatedVideos(posts);
   let pagesRead = 1;
-  if (!hasEligibleAlternative && ![...linked, ...videos].some(it => allowedSpotlightItem(it, moderation)) &&
+  const { allowsItem } = compileDiscoveryModeration(moderation);
+  if (!hasEligibleAlternative && ![...linked, ...videos].some(allowsItem) &&
       first.next && first.next.length <= 512) {
     // Fedizen's Link cursor is parsed and origin-constrained by fedizenGet;
     // only the exact /timelines/public next-page route is allowed downstream.

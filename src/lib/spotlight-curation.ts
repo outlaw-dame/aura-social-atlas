@@ -45,45 +45,63 @@ export function domainBlocked(host: string, domains: readonly string[]): boolean
  */
 /** Apply account blocks, mutes and domain coverage to the raw contributors
  * before any grouped card can inherit blocked text or suppress a safe URL. */
+/** Compile once per batch, not once per card. No global policy cache: the
+ * caller owns the snapshot and its invalidation/authorization lifetime. */
+export function compileDiscoveryModeration(moderation: SpotlightModeration) {
+  const blocked = new Set(hiddenAccountsOf(moderation));
+  const bannedIds = new Set([...moderation.blockedIds, ...moderation.mutedIds]);
+  const domains = new Set(moderation.blockedDomains);
+  const complete = moderation.domainCoverage === 'complete';
+  function permitsAccount(raw: string): boolean {
+    const acct = normalizedAccount(raw);
+    if (!acct || blocked.has(acct)) return false;
+    const host = acct.slice(acct.lastIndexOf('@') + 1);
+    if (!complete && host !== 'fedizen.net') return false;
+    // Match exact domains or parents; never suffix-match unrelated hosts.
+    let domain = host;
+    while (domain) {
+      if (domains.has(domain)) return false;
+      const dot = domain.indexOf('.');
+      if (dot === -1) break;
+      domain = domain.slice(dot + 1);
+    }
+    return true;
+  }
+  function allowsSources(
+    inputSources: SpotlightItem['sourceAccounts'], sourceComplete: SpotlightItem['sourceComplete'],
+  ): boolean {
+    const sources = inputSources ?? [];
+    if (sourceComplete === false || !sources.length) return false;
+    for (const source of sources) {
+      const acct = normalizedAccount(source.handle);
+      if (!acct || !permitsAccount(acct) || (source.id && bannedIds.has(source.id))) return false;
+      const host = acct.slice(acct.lastIndexOf('@') + 1);
+      // A short handle cannot establish local origin without its canonical actor URL.
+      try {
+        const actor = new URL(source.actorUrl ?? '');
+        if (actor.protocol !== 'https:' || actor.username || actor.password || actor.port ||
+            actor.hostname.toLowerCase() !== host) return false;
+      } catch { return false; }
+    }
+    return true;
+  }
+  function allowsItem(item: SpotlightItem): boolean {
+    if (!allowsSources(item.sourceAccounts, item.sourceComplete)) return false;
+    const attributedAuthor = item.authorAccount?.acct;
+    return !attributedAuthor || permitsAccount(attributedAuthor);
+  }
+  return { allowsSources, allowsItem };
+}
+
 export function allowedSpotlightSources(
   inputSources: SpotlightItem['sourceAccounts'], sourceComplete: SpotlightItem['sourceComplete'],
   moderation: SpotlightModeration,
 ): boolean {
-  const sources = inputSources ?? [];
-  if (sourceComplete === false || !sources.length) return false;
-  const blocked = new Set([...moderation.blockedHandles, ...moderation.mutedHandles].map(normalizedAccount).filter(Boolean));
-  const bannedIds = new Set([...moderation.blockedIds, ...moderation.mutedIds]);
-  for (const source of sources) {
-    const acct = normalizedAccount(source.handle);
-    const host = acct && accountHost(acct);
-    // Bonfire's account mapper can fall back to a short username even for a
-    // remote actor when its "acct" field is absent. Cross-check the canonical
-    // actor URL before ever classifying that user as Fedizen-local.
-    let actorHost: string | null = null;
-    try {
-      const actor = new URL(source.actorUrl ?? '');
-      if (actor.protocol === 'https:' && !actor.username && !actor.password && !actor.port) actorHost = actor.hostname.toLowerCase();
-    } catch { /* unknown actor origin is not proof of safety */ }
-    if (!acct || !host || !actorHost || actorHost !== host ||
-      blocked.has(acct) || (source.id && bannedIds.has(source.id))) return false;
-    if (moderation.domainCoverage !== 'complete' && host !== 'fedizen.net') return false;
-    if (domainBlocked(host, moderation.blockedDomains)) return false;
-  }
-  return true;
+  return compileDiscoveryModeration(moderation).allowsSources(inputSources, sourceComplete);
 }
 
 export function allowedSpotlightItem(item: SpotlightItem, moderation: SpotlightModeration): boolean {
-  if (!allowedSpotlightSources(item.sourceAccounts, item.sourceComplete, moderation)) return false;
-  const blocked = new Set([...moderation.blockedHandles, ...moderation.mutedHandles].map(normalizedAccount).filter(Boolean));
-  const attributedAuthor = item.authorAccount?.acct;
-  if (attributedAuthor) {
-    const acct = normalizedAccount(attributedAuthor);
-    const host = acct && accountHost(acct);
-    if (!acct || !host || blocked.has(acct) ||
-        (moderation.domainCoverage !== 'complete' && host !== 'fedizen.net') ||
-        domainBlocked(host, moderation.blockedDomains)) return false;
-  }
-  return true;
+  return compileDiscoveryModeration(moderation).allowsItem(item);
 }
 
 /** Confirm a native Article's author is a real source actor before owner
@@ -152,7 +170,8 @@ export function spotlightInitialLoading(input: {
 export function selectModeratedSpotlight(
   shared: SpotlightItem[], viewer: SpotlightItem[], moderation: SpotlightModeration,
 ): SpotlightItem[] {
-  const eligible = (items: SpotlightItem[]) => items.filter(item => allowedSpotlightItem(item, moderation));
+  const { allowsItem } = compileDiscoveryModeration(moderation);
+  const eligible = (items: SpotlightItem[]) => items.filter(allowsItem);
   return combineSpotlight(
     eligible(shared.filter(item => item.reason === 'trending')),
     eligible(viewer),
