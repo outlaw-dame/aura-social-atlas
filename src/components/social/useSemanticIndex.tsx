@@ -159,7 +159,13 @@ export function makeSimilar(uid: string, s: Semantic): Similar | undefined {
       const texts = [f.text, ...(f.expansions ?? []).slice(0, 8)].map(t => t.replace(/^#/, '')).filter(Boolean);
       const key = JSON.stringify([uid, s.engine, model, f.id, texts]);
       let v = filterVectors.get(key);
-      if (!v) { v = (await s.embed(texts, 'query')) ?? undefined; if (v) { if (filterVectors.size > 300) filterVectors.clear(); filterVectors.set(key, v); } }
+      if (!v) {
+        v = (await s.embed(texts, 'query').catch(() => null)) ?? undefined;
+        if (v?.length === texts.length && v.length && v.every(validVector)) {
+          if (filterVectors.size >= 300) filterVectors.delete(filterVectors.keys().next().value!);
+          filterVectors.set(key, v);
+        } else v = undefined;
+      }
       return { id: f.id, v };
     }));
     if (fv.some(x => !x.v?.length || x.v.some(v => !validVector(v)))) return null;
@@ -167,9 +173,11 @@ export function makeSimilar(uid: string, s: Semantic): Similar | undefined {
     const known = await store.vectorsForText(uid, model, posts).catch(() => new Map<number, Float32Array>());
     const missing = posts.filter(p => !known.has(p.n) && p.text.trim().length > 0);
     if (missing.length) {
-      const got = await s.embed(missing.map(p => p.text), 'document');
-      if (!got || got.length !== missing.length || got.some(v => !validVector(v))) return null;
-      missing.forEach((p, i) => known.set(p.n, got[i]));
+      const got = await s.embed(missing.map(p => p.text), 'document').catch(() => null);
+      // An unavailable provider cannot invalidate exact, already-local vectors.
+      if (got?.length === missing.length) missing.forEach((p, i) => {
+        if (validVector(got[i]!)) known.set(p.n, got[i]!);
+      });
     }
     // Missing/invalid evidence is withheld individually, never an empty
     // successful match and never a reason to discard other valid vectors.
