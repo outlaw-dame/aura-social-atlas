@@ -69,9 +69,13 @@ describe('where the list applies', () => {
     expect(withAtlasServers(m, ['b.example', 'a.example'])?.blockedDomains).toEqual(['a.example', 'b.example']);
     expect(withAtlasServers(m, null)).toBeNull();
     expect(withAtlasServers(null, ['b.example'])).toBeNull();
-    for (const f of ['src/lib/origin-replies.functions.ts', 'src/lib/spotlight.functions.ts']) {
+    for (const f of ['src/lib/origin-replies.functions.ts']) {
       expect(readFileSync(f, 'utf8')).toMatch(/withAtlasServers\(mergeVerifiedOwnerModeration\(\w+, \w+\), atlasServers\)/);
     }
+    const helper = readFileSync('src/lib/discovery-owner-policy.server.ts', 'utf8');
+    expect(helper).toContain('withAtlasServers(mergeVerifiedOwnerModeration(rest, native), atlas)');
+    expect(helper).toContain('blockedServersOf(ownerId)');
+    expect(readFileSync('src/lib/spotlight.functions.ts', 'utf8')).toContain('readDiscoveryOwnerPolicy(context.userId, connected)');
   });
   test('every feed: hidden as a filter would hide it, said to be the server', () => {
     const src = readFileSync('src/components/social/useIntelligence.tsx', 'utf8');
