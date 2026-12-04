@@ -7,6 +7,6 @@ export const getVoiceActivity = createServerFn({ method: 'GET' })
     handles: z.array(z.string().min(3).max(255)).min(1).max(12),
   }).strict().parse(d))
   .handler(async ({ data }) => {
-    const { activityDatesForCandidates } = await import('./voice-activity.server');
-    return activityDatesForCandidates(data.handles);
+    const { activityEvidenceForCandidates } = await import('./voice-activity.server');
+    return activityEvidenceForCandidates(data.handles);
   });
