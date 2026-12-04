@@ -12,4 +12,14 @@ describe('article reader snapshot contract', () => {
     for (const field of ['title', 'paragraphs', 'authors', 'authorUrl', 'avatar', 'image', 'origin', 'url']) expect(reader).toContain(`active.${field}`);
     expect(reader).toContain('article={active}');
   });
+  test('mobile popup hides content when its current moderation snapshot is absent', () => {
+    const source = readFileSync('src/components/f7/FedizenMobile.tsx', 'utf8');
+    const reader = source.slice(source.indexOf('export function MobileRecentArticles'), source.indexOf('export function MobileFedizenFeed'));
+    expect(reader).toContain("a$.moderation === 'ready' ? a$.articles.find(a => a.id === open.id && a.url === open.url)");
+    const popup = reader.slice(reader.indexOf('<Popup opened={!!active}'));
+    expect(popup).toContain('{active && <Block>');
+    expect(popup).not.toMatch(/\bopen(?:\?\.|\.)/);
+    expect(popup).toContain('active.paragraphs');
+    expect(popup).toContain('active.authors');
+  });
 });
