@@ -17,6 +17,9 @@ export function useCuratedSpotlight(): {
   unavailable: boolean;
   checking: boolean;
   screeningUnavailable: boolean;
+  sourcesUnavailable: boolean;
+  coverageLimited: boolean;
+  refresh: () => void;
 } {
   const { user } = useAtlasAuth();
   const viewerFn = useServerFn(getViewerSpotlight);
@@ -72,6 +75,9 @@ export function useCuratedSpotlight(): {
       articlesPending: !shared.data && shared.isPending,
     }),
     unavailable,
+    sourcesUnavailable: !!(shared.isError || shared.data?.sourceUnavailable || trends.isError || viewer.data?.sourceUnavailable),
+    coverageLimited: viewer.data?.coverageLimited === true || policy?.domainCoverage === 'unavailable',
+    refresh: () => { void viewer.refetch(); void shared.refetch(); void trends.refetch(); },
     checking: screening.checking && !items.length,
     screeningUnavailable: screening.unavailable && !items.length,
   };
