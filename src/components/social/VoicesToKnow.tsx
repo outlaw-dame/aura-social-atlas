@@ -176,7 +176,7 @@ export function VoicesToKnow() {
     {followStatus === 'checking' && <p className="text-xs text-muted-foreground">Checking your Fedizen following list before suggesting new creators…</p>}
     {followStatus === 'unavailable' && <p className="text-xs text-muted-foreground">Your complete Fedizen following list is unavailable, so Atlas has paused personalized suggestions rather than recommending accounts you already follow. <button type="button" onClick={retryFollows} className="underline">Retry</button></p>}
     {moderationStatus === 'checking' && <p className="text-xs text-muted-foreground">Checking who you block and mute before suggesting creators…</p>}
-    {moderationStatus === 'unavailable' && <p className="text-xs text-muted-foreground">Atlas couldn’t read your complete block and mute lists, so suggestions are paused. <button type="button" onClick={retryModeration} className="underline">Retry</button></p>}
+    {moderationStatus === 'unavailable' && <p className="text-xs text-muted-foreground">Atlas couldn’t verify your complete moderation policy, so suggestions are paused. <button type="button" onClick={retryModeration} className="underline">Retry</button></p>}
     {activityChecking && !voices.length && followStatus !== 'unavailable' && <p className="text-xs text-muted-foreground">Checking creators’ recent public posts before recommending them…</p>}
     {!activityChecking && !voices.length && moderationStatus === 'ready' && (followStatus === 'public' || followStatus === 'verified') && <p className="text-xs text-muted-foreground">No recently active public creators could be verified from the available directories.</p>}
     <ul className="space-y-5">{voices.map(v => {
