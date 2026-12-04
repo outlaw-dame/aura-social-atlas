@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
-import { hiddenFrom, keepItem, verifiedDiscoverySubjectAllowed, compileVerifiedDiscoveryPolicy } from '../src/components/social/useVisibleItems';
+import { hiddenFrom, keepItem, verifiedDiscoverySubjectAllowed, compileVerifiedDiscoveryPolicy, strictDiscoveryEnabled, uniqueVerifiedSubjects } from '../src/components/social/useVisibleItems';
 import { hiddenAccountsOf } from '../src/lib/spotlight-curation';
 import { readSpotlightModeration } from '../src/lib/spotlight-moderation.server';
 
@@ -88,13 +88,13 @@ describe('wiring', () => {
     expect(src('src/components/f7/Discover.tsx')).toContain("v.moderationStatus === 'unavailable'");
     const articles = src('src/components/social/RecentArticles.tsx');
     expect(articles).toContain('const visible = useVisibleItems(loaded, articleSubject);');
-    expect(articles).toContain('paragraphs: [a.title, a.summary, ...a.paragraphs]');
+    expect(src('src/lib/discovery-subjects.ts')).toContain('paragraphs: [a.title, a.summary, ...a.paragraphs]');
     expect(src('src/components/f7/FedizenMobile.tsx')).toContain("a$.moderation === 'unavailable'");
     const relay = src('src/components/social/GatewayDiscovery.tsx');
     expect(relay).toContain('const visible = useVerifiedDiscoveryItems(items, relaySubject);');
     expect(relay).toContain('{shown.map(item => {');
     const hook = src('src/components/social/useVisibleItems.ts');
-    expect(hook).toContain("if (hidden.status !== 'ready') return [] as T[];");
+    expect(hook).toContain("if (status !== 'ready') return [] as T[];");
     expect(hook).not.toContain('useFedizenBlocks');
   });
 });
@@ -137,5 +137,18 @@ describe('shared discovery policy integration', () => {
     expect(route).not.toContain('cachedModeration(');
     expect(route).toContain('compileDiscoveryModeration(moderation)');
     expect(src('src/components/social/useVisibleItems.ts')).toContain('useMemo(() => compileVerifiedDiscoveryPolicy(hidden.policy), [hidden.policy])');
+  });
+});
+
+describe('strict discovery rollout', () => {
+  test('strict relay never falls back; article and voice rollout is explicit and public signed-out views remain public', () => {
+    expect(strictDiscoveryEnabled('strict', false, undefined)).toBe(true);
+    expect(strictDiscoveryEnabled('rollout', false, 'enabled')).toBe(false);
+    expect(strictDiscoveryEnabled('rollout', true, undefined)).toBe(false);
+    expect(strictDiscoveryEnabled('rollout', true, 'enabled')).toBe(true);
+  });
+  test('ambiguous IDs never share another candidate’s moderation decision', () => {
+    const s = { id: 'duplicate', paragraphs: ['public'], sources: [{ handle: 'ann@example.org', actorUrl: 'https://example.org/actor' }], sourceComplete: true };
+    expect(uniqueVerifiedSubjects([s, { ...s, sourceComplete: false }, { ...s, id: 'unique' }], x => x.sourceComplete).map(x => x.id)).toEqual(['unique']);
   });
 });

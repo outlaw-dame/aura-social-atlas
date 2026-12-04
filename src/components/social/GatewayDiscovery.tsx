@@ -98,8 +98,7 @@ export function GatewayDiscovery() {
     {!loading && !error && items.length === 0 && <p role="status" className="mt-5 text-sm text-muted-foreground">No public posts found yet. Sources must be subscribed and deliver posts before anything appears here.</p>}
     {items.length > 0 && <div className="mt-5 space-y-3">
       {visible.status === 'checking' && <p role="status" className="text-xs text-muted-foreground">Checking your moderation preferences…</p>}
-      {visible.status === 'unavailable' && <p className="text-xs text-muted-foreground">Atlas couldn’t verify your moderation preferences, so these posts are paused. <Button size="sm" variant="link" className="px-1" onClick={visible.retry}>Retry</Button></p>}
-      {visible.coverageLimited && visible.status === 'ready' && <p className="text-xs text-muted-foreground">Remote posts are withheld until your instance-block policy can be verified.</p>}
+      {visible.status === 'unavailable' && <p className="text-xs text-muted-foreground">Atlas couldn’t verify your complete moderation policy, so these posts are paused. <Button size="sm" variant="link" className="px-1" onClick={visible.retry}>Retry</Button></p>}
       {visible.hidden > 0 && <p className="text-xs text-muted-foreground">{visible.hidden} hidden by your filters and blocks.</p>}
       {shown.map(item => {
         const link = safeExternalUrl(item.url);

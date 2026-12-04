@@ -77,7 +77,7 @@ export function MobileVoicesToKnow() {
     </BlockFooter>}
     {v.moderationStatus === 'checking' && <BlockFooter>Checking who you block and mute before suggesting creators…</BlockFooter>}
     {v.moderationStatus === 'unavailable' && <BlockFooter>
-      Atlas couldn’t read your complete block and mute lists, so suggestions are paused.
+      Atlas couldn’t verify your complete moderation policy, so suggestions are paused.
       <button type="button" className="underline" onClick={v.retryModeration}>Retry</button>
     </BlockFooter>}
     {v.activityChecking && !v.voices.length && v.followStatus !== 'unavailable' && <BlockFooter>Checking creators’ public posts from the last 45 days…</BlockFooter>}

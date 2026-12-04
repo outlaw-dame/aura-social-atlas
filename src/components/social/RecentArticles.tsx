@@ -14,10 +14,11 @@ import { getRecentArticles } from '@/lib/bonfire.functions';
 import { openFediProfile } from '@/lib/fedi-profile';
 import { AuthorCards } from './ArticleAuthors';
 import type { BonfireArticle } from '@/lib/spotlight';
-import { useVisibleItems, type ItemSubject } from './useVisibleItems';
+import { useVisibleItems } from './useVisibleItems';
+import { articleDiscoverySubject } from '@/lib/discovery-subjects';
 
 /** An article as your filters read it: title, summary and text, by its author. */
-const articleSubject = (a: BonfireArticle): ItemSubject => ({ id: `article:${a.id}`, paragraphs: [a.title, a.summary, ...a.paragraphs].filter(Boolean), handle: a.handle });
+const articleSubject = articleDiscoverySubject;
 
 const NO_ARTICLES: BonfireArticle[] = [];
 const hostOf = (u: string) => { try { return new URL(u).hostname.replace(/^www\./, ''); } catch { return 'the web'; } };
@@ -108,7 +109,7 @@ export function RecentArticles({ full = false }: { full?: boolean }) {
     <div className="mb-5 flex items-baseline justify-between"><h2 id="recent-articles-heading" className="flex items-center gap-2 font-serif text-2xl italic"><BookOpen className="size-5 text-accent" />{full ? 'Articles' : 'Recent articles'}</h2><span className="text-[10px] uppercase text-muted-foreground">Live from Fedizen</span></div>
     {a$.isLoading ? <p className="text-sm text-muted-foreground">Loading articles from Fedizen…</p>
       : a$.moderation === 'checking' ? <p className="text-sm text-muted-foreground">Checking who you block and mute…</p>
-      : a$.moderation === 'unavailable' ? <p className="text-sm text-muted-foreground">Atlas couldn’t read your complete block and mute lists, so articles are paused. <Button variant="link" size="sm" className="px-1" onClick={() => a$.retryModeration()}>Try again</Button></p>
+      : a$.moderation === 'unavailable' ? <p className="text-sm text-muted-foreground">Atlas couldn’t verify your complete moderation policy, so articles are paused. <Button variant="link" size="sm" className="px-1" onClick={() => a$.retryModeration()}>Try again</Button></p>
       : a$.failed ? <p className="text-sm text-muted-foreground">Fedizen couldn’t be reached right now. <Button variant="link" size="sm" className="px-1" onClick={() => a$.retry()}>Try again</Button></p>
       : !articles.length ? <p className="text-sm text-muted-foreground">{a$.hidden ? 'Your filters hide every article Fedizen sent.' : 'Fedizen answered, but no articles have been published yet.'}</p>
       : <div className="grid grid-cols-[minmax(0,1fr)] gap-x-6 gap-y-7 sm:grid-cols-2 lg:grid-cols-3">{articles.map(a => <article key={a.id}>

@@ -1,6 +1,8 @@
 import { useMemo } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { useServerFn } from '@tanstack/react-start';
+import type { VerifiedDiscoverySubject } from '@/lib/discovery-subjects';
+export type { VerifiedDiscoverySubject } from '@/lib/discovery-subjects';
 import type { FilterablePost, FilterPlace } from '@/lib/content-filter';
 import { compileDiscoveryModeration, normalizedAccount, type SpotlightModeration } from '@/lib/spotlight-curation';
 import { getHiddenAccounts, type HiddenAccounts } from '@/lib/spotlight.functions';
@@ -47,7 +49,7 @@ export function useHiddenAccounts() {
     staleTime: 60_000, refetchInterval: q => q.state.data?.state === 'unavailable' && q.state.dataUpdateCount < 4 ? 30_000 * 2 ** Math.max(0, q.state.dataUpdateCount - 1) : 3 * 60_000, refetchIntervalInBackground: false, refetchOnWindowFocus: 'always', retry: 1, retryDelay: 5_000,
   });
   const { status, people } = useMemo(() => hiddenFrom(!!id, q.data, q.isError), [id, q.data, q.isError]);
-  return { status, people, policy: status === 'ready' && id && q.data?.state === 'ready' ? q.data.policy : undefined, retry: () => void q.refetch() };
+  return { status, people, signedIn: !!id, policy: status === 'ready' && id && q.data?.state === 'ready' ? q.data.policy : undefined, retry: () => void q.refetch() };
 }
 
 /**
@@ -57,32 +59,47 @@ export function useHiddenAccounts() {
  * out of its own timelines; these lists come from elsewhere, so Atlas does it.) Until the block and mute lists are
  * known, nothing is shown (`status`). `subjectOf` must be stable (a module-level function), its ids unique.
  */
-export function useVisibleItems<T>(items: readonly T[], subjectOf: (item: T) => ItemSubject, place: FilterPlace = 'public') {
+/** The rollout is explicit, not an automatic fallback when policy reads fail.
+ * Independent relay discovery is always strict. Signed-out readers keep
+ * their existing public article/creator browsing experience. */
+export function strictDiscoveryEnabled(mode: 'strict' | 'rollout', signedIn: boolean, flag: unknown): boolean {
+  return mode === 'strict' || (signedIn && flag === 'enabled');
+}
+
+const NO_SUBJECTS: VerifiedDiscoverySubject[] = [];
+
+/** A content-filter decision keyed by ID cannot distinguish ambiguous records. */
+export function uniqueVerifiedSubjects(subjects: VerifiedDiscoverySubject[], allows: (s: VerifiedDiscoverySubject) => boolean): VerifiedDiscoverySubject[] {
+  const counts = new Map<string, number>();
+  for (const subject of subjects) counts.set(subject.id, (counts.get(subject.id) ?? 0) + 1);
+  return subjects.filter(subject => counts.get(subject.id) === 1 && allows(subject));
+}
+
+export function useVisibleItems<T>(items: readonly T[], subjectOf: (item: T) => VerifiedDiscoverySubject, place: FilterPlace = 'public', mode: 'strict' | 'rollout' = 'rollout') {
   const hidden = useHiddenAccounts();
+  const strict = strictDiscoveryEnabled(mode, hidden.signedIn, import.meta.env.VITE_ATLAS_STRICT_DISCOVERY_MODERATION);
   const subjects = useMemo(() => items.map(subjectOf), [items, subjectOf]);
-  const out = useFilteredOut(subjects, place);
+  const out = useFilteredOut(strict ? NO_SUBJECTS : subjects, place);
+  const allows = useMemo(() => compileVerifiedDiscoveryPolicy(hidden.policy), [hidden.policy]);
+  const strictSubjects = useMemo(() => strict && hidden.status === 'ready' ? uniqueVerifiedSubjects(subjects, allows) : NO_SUBJECTS, [strict, hidden.status, subjects, allows]);
+  const eligibleIds = useMemo(() => new Set(strictSubjects.map(subject => subject.id)), [strictSubjects]);
+  const screened = useStrictSpotlightFilters(strictSubjects, strict);
+  const coverageLimited = strict && hidden.policy?.domainCoverage !== 'complete';
+  const status: HiddenStatus = hidden.status !== 'ready' ? hidden.status :
+    strict && (coverageLimited || screened.unavailable) ? 'unavailable' :
+    strict && screened.checking ? 'checking' : 'ready';
   const shown = useMemo(() => {
-    if (hidden.status !== 'ready') return [] as T[];
+    if (status !== 'ready') return [] as T[];
+    if (strict) return items.filter((_, i) => eligibleIds.has(subjects[i]!.id) && screened.cleared.has(subjects[i]!.id));
     if (!out.size && !hidden.people.size) return [...items];
     return items.filter((_, i) => keepItem(subjects[i]!, out, hidden.people));
-  }, [items, subjects, out, hidden.status, hidden.people]);
+  }, [items, subjects, out, status, hidden.people, strict, eligibleIds, screened.cleared]);
   return {
-    shown,
-    /** How many your filters and blocks left out (0 while the lists are still being read). */
-    hidden: hidden.status === 'ready' ? items.length - shown.length : 0,
-    status: hidden.status,
-    retry: hidden.retry,
+    shown, hidden: status === 'ready' ? items.length - shown.length : 0,
+    status, retry: hidden.retry, coverageLimited,
   };
 }
 
-/** Strict discovery mode, independent of timeline retrieval. Missing owner
- * policy (including signed out/unlinked) cannot authorize external discovery.
- * The existing query key retains all block/mute/disconnect invalidations.
- */
-export type VerifiedDiscoverySubject = ItemSubject & {
-  sources: { handle: string; actorUrl: string }[];
-  sourceComplete: boolean;
-};
 export function verifiedDiscoverySubjectAllowed(subject: VerifiedDiscoverySubject, policy: SpotlightModeration | undefined): boolean {
   // Independent sources have not passed Fedizen's native keyword rules, even
   // when their actor is local. Require complete coverage for every relay item.
@@ -96,17 +113,5 @@ export function compileVerifiedDiscoveryPolicy(policy: SpotlightModeration | und
   return subject => allowsSources(subject.sources, subject.sourceComplete);
 }
 export function useVerifiedDiscoveryItems<T>(items: readonly T[], subjectOf: (item: T) => VerifiedDiscoverySubject) {
-  const hidden = useHiddenAccounts();
-  const allows = useMemo(() => compileVerifiedDiscoveryPolicy(hidden.policy), [hidden.policy]);
-  const candidates = useMemo(() => items.map(item => ({ item, subject: subjectOf(item) }))
-    .filter(({ subject }) => allows(subject)), [items, subjectOf, allows]);
-  const subjects = useMemo(() => candidates.map(({ subject }) => subject), [candidates]);
-  const screened = useStrictSpotlightFilters(subjects);
-  const shown = useMemo(() => candidates.filter(({ subject }) => screened.cleared.has(subject.id)).map(({ item }) => item), [candidates, screened.cleared]);
-  const status: HiddenStatus = hidden.status !== 'ready' ? hidden.status : !hidden.policy || screened.unavailable ? 'unavailable' : screened.checking ? 'checking' : 'ready';
-  return {
-    shown: status === 'ready' ? shown : [],
-    hidden: status === 'ready' ? items.length - shown.length : 0,
-    status, retry: hidden.retry, coverageLimited: hidden.policy?.domainCoverage !== 'complete',
-  };
+  return useVisibleItems(items, subjectOf, 'public', 'strict');
 }

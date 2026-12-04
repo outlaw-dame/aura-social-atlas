@@ -58,7 +58,7 @@ export function MobileRecentArticles({ full = false }: { full?: boolean }) {
     {a$.isLoading ? <Block strong inset>Loading articles from Fedizen…</Block>
       : a$.failed ? <Block strong inset>Fedizen couldn’t be reached right now. <Link onClick={() => a$.retry()}>Try again</Link></Block>
       : a$.moderation === 'checking' ? <Block strong inset>Checking who you block and mute…</Block>
-      : a$.moderation === 'unavailable' ? <Block strong inset>Atlas couldn’t read your complete block and mute lists, so articles are paused. <Link onClick={() => a$.retryModeration()}>Try again</Link></Block>
+      : a$.moderation === 'unavailable' ? <Block strong inset>Atlas couldn’t verify your complete moderation policy, so articles are paused. <Link onClick={() => a$.retryModeration()}>Try again</Link></Block>
       : !list.length ? <Block strong inset>{a$.hidden ? 'Your filters hide every article Fedizen sent.' : 'No articles on Fedizen yet.'}</Block>
       : list.map(a => <div key={a.id} role="button" tabIndex={0} onClick={() => setOpen(a)} onKeyDown={e => e.key === 'Enter' && setOpen(a)} style={{ cursor: 'pointer' }}><Card outline>
         {a.image && <img src={a.image} alt="" loading="lazy" style={{ width: '100%', aspectRatio: '16/9', objectFit: 'cover', display: 'block' }} />}

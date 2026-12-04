@@ -1,7 +1,7 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowUpRight, RefreshCw } from 'lucide-react';
 import { Button } from '@/components/ui/button';
-import { useQueries, useQuery } from '@tanstack/react-query';
+import { useQueries, useQuery, type UseQueryResult } from '@tanstack/react-query';
 import { getVoiceAvatars, getVoices } from '@/lib/voices.functions';
 import { getVoiceActivity } from '@/lib/voice-activity.functions';
 import { recentlyActiveVoices, spreadVoiceCategories, voiceDatesFromEvidence, type VoiceActivityEvidence } from '@/lib/voice-recency';
@@ -15,12 +15,16 @@ import { VoiceAvatar } from './VoiceAvatar';
 import { VoiceCopy, useVoiceTranslationService } from './VoiceCopy';
 export { compactCount } from '@/lib/voices-format';
 import { readKeptPublic, writeKeptPublic } from '@/lib/kept-public';
-import { useVisibleItems, type ItemSubject } from './useVisibleItems';
+import { useVisibleItems } from './useVisibleItems';
+import { voiceDiscoverySubject } from '@/lib/discovery-subjects';
 
-/** A suggested voice as your filters read it: its name, topic and bio, by its handle. */
-const voiceSubject = (v: Voice): ItemSubject => ({ id: `voice:${v.id}`, paragraphs: [v.name, v.topic, v.bio].filter(Boolean), handle: v.handle });
 
 const DAY = 24 * 3_600_000;
+/** Stable combine lets TanStack Query structurally share unchanged evidence. */
+const combineVoiceActivity = (reads: readonly UseQueryResult<Record<string, VoiceActivityEvidence | null>>[]) => ({
+  evidence: Object.assign({}, ...reads.filter(read => !read.isError).map(read => read.data ?? {})) as Record<string, VoiceActivityEvidence | null>,
+  busy: reads.some(read => read.isFetching || read.isPending),
+});
 
 export const VOICE_BLURB: Record<VoiceCategory | 'all', string> = {
   all: 'Public writers, journalists, artists, musicians, streamers and video creators across the fediverse',
@@ -63,7 +67,7 @@ export function useVoicesToKnow() {
   // Signed in with Fedizen: leave out who they already follow there.
   const { user } = useAtlasAuth();
   const followedFn = useServerFn(getFollowedHandles);
-  const { data: followed, isPending: readingFollows, refetch: refetchFollows } = useQuery({
+  const { data: followed, isPending: readingFollows, isError: followsError, refetch: refetchFollows } = useQuery({
     queryKey: ['fedizen-followed-handles', user?.id],
     queryFn: () => {
       // Explicit retry bypasses the server's cached incomplete read exactly
@@ -79,7 +83,7 @@ export function useVoicesToKnow() {
     queryFn: async () => [], enabled: false, initialData: [],
   });
   const followStatus = !user ? 'public' as const : readingFollows ? 'checking' as const :
-    !followed?.complete || !!followed.error ? 'unavailable' as const : 'verified' as const;
+    followsError || !followed?.complete || !!followed.error ? 'unavailable' as const : 'verified' as const;
   // The public catalog only nominates candidates. A verified PUBLIC post
   // within a rolling 45-day window is required for every displayed card,
   // including signed-out users and curated fallback entries.
@@ -94,7 +98,7 @@ export function useVoicesToKnow() {
   }, [candidatePool, checkedCandidateLimit]);
   const activityFn = useServerFn(getVoiceActivity);
   const canVerify = followStatus === 'public' || followStatus === 'verified';
-  const activityReads = useQueries({
+  const { evidence: activityEvidence, busy: activityBusy } = useQueries({
     queries: batches.map(handles => ({
       queryKey: ['voices-public-activity-45d-v2', ...handles],
       queryFn: () => activityFn({ data: { handles } }),
@@ -103,21 +107,21 @@ export function useVoicesToKnow() {
       refetchOnWindowFocus: true,
       retry: false,
     })),
+    combine: combineVoiceActivity,
   });
-  const activityEvidence = Object.assign({}, ...activityReads.filter(read => !read.isError).map(read => read.data ?? {})) as Record<string, VoiceActivityEvidence | null>;
-  const activityDates = voiceDatesFromEvidence(activityEvidence);
-  const activeCandidates = recentlyActiveVoices(candidatePool, activityDates, clockNow);
+  const activityDates = useMemo(() => voiceDatesFromEvidence(activityEvidence), [activityEvidence]);
+  const activeCandidates = useMemo(() => recentlyActiveVoices(candidatePool, activityDates, clockNow), [candidatePool, activityDates, clockNow]);
   const eligible: Voice[] = useMemo(() => followStatus === 'public' ? activeCandidates
     : followStatus === 'verified'
       ? notFollowed(activeCandidates, followed?.handles ?? [], locallyExcluded)
       : [], [followStatus, activeCandidates, followed?.handles, locallyExcluded]);
   // Your filters, blocked servers, and the people you block or mute on Fedizen apply to suggestions too.
+  const voiceSubject = useCallback((v: Voice) => voiceDiscoverySubject(v, activityEvidence[v.handle.replace(/^@/, '').toLowerCase()]), [activityEvidence]);
   const moderation = useVisibleItems(eligible, voiceSubject);
   const all = moderation.shown;
 
   // Fetch just the next bounded verification tranche when too few genuinely
   // active creators are known. Never scan every remote server per page load.
-  const activityBusy = activityReads.some(read => read.isFetching || read.isPending);
   const eligibleInCategory = kind === 'all' ? all.length : all.filter(v => categoryOf(v) === kind).length;
   useEffect(() => {
     // Not while the block and mute lists are still read (nothing is shown then): that would read every tranche at once.
@@ -172,7 +176,7 @@ export function VoicesToKnow() {
     {followStatus === 'checking' && <p className="text-xs text-muted-foreground">Checking your Fedizen following list before suggesting new creators…</p>}
     {followStatus === 'unavailable' && <p className="text-xs text-muted-foreground">Your complete Fedizen following list is unavailable, so Atlas has paused personalized suggestions rather than recommending accounts you already follow. <button type="button" onClick={retryFollows} className="underline">Retry</button></p>}
     {moderationStatus === 'checking' && <p className="text-xs text-muted-foreground">Checking who you block and mute before suggesting creators…</p>}
-    {moderationStatus === 'unavailable' && <p className="text-xs text-muted-foreground">Atlas couldn’t read your complete block and mute lists, so suggestions are paused. <button type="button" onClick={retryModeration} className="underline">Retry</button></p>}
+    {moderationStatus === 'unavailable' && <p className="text-xs text-muted-foreground">Atlas couldn’t verify your complete moderation policy, so suggestions are paused. <button type="button" onClick={retryModeration} className="underline">Retry</button></p>}
     {activityChecking && !voices.length && followStatus !== 'unavailable' && <p className="text-xs text-muted-foreground">Checking creators’ recent public posts before recommending them…</p>}
     {!activityChecking && !voices.length && moderationStatus === 'ready' && (followStatus === 'public' || followStatus === 'verified') && <p className="text-xs text-muted-foreground">No recently active public creators could be verified from the available directories.</p>}
     <ul className="space-y-5">{voices.map(v => {
