@@ -195,3 +195,23 @@ describe('Blocked and muted people: Bonfire sends the whole list whatever limit 
     });
   }
 });
+
+describe('explicit relay read-only search transport', () => {
+  test('dispatches only the fixed HTTPS provider request and validates bounded results', async () => {
+    const path = '/api/v2/search?q=https%3A%2F%2Fmastodon.social%2Fobjects%2F1&type=statuses&limit=20&resolve=false';
+    const calls: string[] = [];
+    globalThis.fetch = mock(async (url, init) => {
+      calls.push(String(url));
+      expect(init?.redirect).toBe('manual');
+      return new Response(JSON.stringify({ statuses: [{ id:'local', uri:'https://mastodon.social/objects/1', visibility:'public', account:{id:'actor',acct:'ann@mastodon.social',uri:'https://mastodon.social/users/ann'} }] }));
+    }) as typeof fetch;
+    for (const bad of [path.replace('false','true'), path+'&resolve=true', path.replace('limit=20','limit=21'), path+'&x=1'])
+      await expect(fedizenGet('relay-test', bad)).rejects.toThrow('Unsupported Fedizen read path.');
+    const answer = await fedizenGet('relay-test', path, { freshProvider: true });
+    expect(answer.status).toBe(200);
+    expect(answer.data).toMatchObject([{statuses:[{id:'local',uri:'https://mastodon.social/objects/1',account:{uri:'https://mastodon.social/users/ann'}}]}]);
+    expect(calls).toEqual(['https://fedizen.net'+path]);
+    globalThis.fetch = mock(async () => new Response(JSON.stringify({statuses:Array.from({length:21},(_,i)=>({id:String(i)}))}))) as typeof fetch;
+    expect(await fedizenGet('relay-test', path, {freshProvider:true})).toMatchObject({status:502,data:[],failure:'mismatch'});
+  });
+});
