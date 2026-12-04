@@ -61,7 +61,7 @@ export const getSpotlightTrends = createServerFn({ method: 'GET' }).handler(asyn
 });
 
 export type HiddenAccounts =
-  | { state: 'ready'; accounts: string[] }
+  | { state: 'ready'; accounts: string[]; policy?: SpotlightModeration }
   | { state: 'not-connected' }
   | { state: 'unavailable' };
 
@@ -76,18 +76,15 @@ export const getHiddenAccounts = createServerFn({ method: 'POST' })
   .inputValidator(data => z.object({ expectedAtlasUserId: z.string().uuid() }).strict().parse(data))
   .handler(async ({ data, context }): Promise<HiddenAccounts> => {
     assertFedizenSessionIntent(data.expectedAtlasUserId, context.userId);
-    const { tokenFor, fedizenGet } = await import('./fedizen.server');
+    const { tokenFor } = await import('./fedizen.server');
     const connected = await tokenFor(context.userId);
     if (!connected) return { state: 'not-connected' };
     const { ownerPersonalRead } = await import('./owner-personal-read.server');
     const authorized = await ownerPersonalRead<HiddenAccounts>(context.userId, connected, async () => {
-    const mc = await import('./moderation-cache.server');
-    const scope = await mc.moderationScope(context.userId, connected.access_token);
-    const { readSpotlightModeration } = await import('./spotlight-moderation.server');
-    const policy = await mc.cachedModeration(scope, () => readSpotlightModeration(path => fedizenGet(connected.access_token, path, { requireCompleteModeration: true })));
-    // A block or mute made while this was read: the old lists are not answered with.
-    if (!policy || !mc.isCurrentModeration(scope, policy)) return { state: 'unavailable' };
-    return { state: 'ready', accounts: hiddenAccountsOf(policy) };
+    const { readDiscoveryOwnerPolicy } = await import('./discovery-owner-policy.server');
+    const snapshot = await readDiscoveryOwnerPolicy(context.userId, connected);
+    if (!snapshot || !snapshot.isCurrent()) return { state: 'unavailable' };
+    return { state: 'ready', accounts: hiddenAccountsOf(snapshot.policy), policy: snapshot.policy };
     });
     return authorized.ok ? authorized.value : { state: 'unavailable' };
   });

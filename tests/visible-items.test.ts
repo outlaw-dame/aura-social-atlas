@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
-import { hiddenFrom, keepItem } from '../src/components/social/useVisibleItems';
+import { hiddenFrom, keepItem, verifiedDiscoverySubjectAllowed } from '../src/components/social/useVisibleItems';
 import { hiddenAccountsOf } from '../src/lib/spotlight-curation';
 import { readSpotlightModeration } from '../src/lib/spotlight-moderation.server';
 
@@ -62,9 +62,14 @@ describe('wiring', () => {
     const f = src('src/lib/spotlight.functions.ts');
     const at = f.indexOf('export const getHiddenAccounts');
     const route = f.slice(at, f.indexOf('\n  });', at));
-    expect(route).toContain('mc.cachedModeration(scope, () => readSpotlightModeration(');
-    expect(route).toContain('requireCompleteModeration: true');
-    expect(route).toContain("if (!policy || !mc.isCurrentModeration(scope, policy)) return { state: 'unavailable' };");
+    expect(route).toContain('ownerPersonalRead<HiddenAccounts>');
+    expect(route).toContain('readDiscoveryOwnerPolicy(context.userId, connected)');
+    expect(route).toContain("if (!snapshot || !snapshot.isCurrent()) return { state: 'unavailable' };");
+    const helper = src('src/lib/discovery-owner-policy.server.ts');
+    expect(helper).toContain('cachedModeration(scope, () => readSpotlightModeration(');
+    expect(helper).toContain('requireCompleteModeration: true');
+    expect(helper).toContain('isCurrentModeration(scope, rest)');
+    expect(helper).not.toContain('/api/v1/timelines/');
     expect(src('device-lab/src/server/handlers.ts')).toContain('getHiddenAccounts:');
   });
 
@@ -86,10 +91,27 @@ describe('wiring', () => {
     expect(articles).toContain('paragraphs: [a.title, a.summary, ...a.paragraphs]');
     expect(src('src/components/f7/FedizenMobile.tsx')).toContain("a$.moderation === 'unavailable'");
     const relay = src('src/components/social/GatewayDiscovery.tsx');
-    expect(relay).toContain('const visible = useVisibleItems(items, relaySubject);');
+    expect(relay).toContain('const visible = useVerifiedDiscoveryItems(items, relaySubject);');
     expect(relay).toContain('{shown.map(item => {');
     const hook = src('src/components/social/useVisibleItems.ts');
     expect(hook).toContain("if (hidden.status !== 'ready') return [] as T[];");
     expect(hook).not.toContain('useFedizenBlocks');
+  });
+});
+
+describe('strict discovery owner policy', () => {
+  const policy = { blockedHandles: [], mutedHandles: [], blockedIds: [], mutedIds: [], blockedDomains: [], domainCoverage: 'complete' as const };
+  const subject = { id: 'relay:one', paragraphs: ['public'], sourceComplete: true, sources: [{ handle: 'ann@example.org', actorUrl: 'https://example.org/actor' }] };
+  test('missing, incomplete or mismatched provenance cannot authorize a remote candidate', () => {
+    expect(verifiedDiscoverySubjectAllowed(subject, undefined)).toBe(false);
+    expect(verifiedDiscoverySubjectAllowed(subject, { ...policy, domainCoverage: 'unavailable' })).toBe(false);
+    expect(verifiedDiscoverySubjectAllowed({ ...subject, sources: [{ handle: 'ann@fedizen.net', actorUrl: 'https://fedizen.net/actor' }] }, { ...policy, domainCoverage: 'unavailable' })).toBe(false);
+    expect(verifiedDiscoverySubjectAllowed({ ...subject, sourceComplete: false }, policy)).toBe(false);
+    expect(verifiedDiscoverySubjectAllowed({ ...subject, sources: [{ handle: 'ann@example.org', actorUrl: 'https://other.org/actor' }] }, policy)).toBe(false);
+  });
+  test('complete owner policy rejects account and instance blocks and permits eligible sources', () => {
+    expect(verifiedDiscoverySubjectAllowed(subject, policy)).toBe(true);
+    expect(verifiedDiscoverySubjectAllowed(subject, { ...policy, mutedHandles: ['ann@example.org'] })).toBe(false);
+    expect(verifiedDiscoverySubjectAllowed(subject, { ...policy, blockedDomains: ['example.org'] })).toBe(false);
   });
 });
