@@ -4,11 +4,15 @@ import { readFileSync } from 'node:fs';
 const source = (path: string) => readFileSync(path, 'utf8');
 
 describe('opt-in, globally shared Fedizen egress budget #325', () => {
-  test('every upstream REST read, write, media and translated status is covered', () => {
+  test('every upstream REST read, identity proof, write, media and translated status is covered', () => {
     const server = source('src/lib/fedizen.server.ts');
-    expect(server.match(/reserveFedizenBudget\('rest'/g)?.length).toBe(2);
+    expect(server.match(/reserveFedizenBudget\('rest'/g)?.length).toBe(3);
     expect(server.match(/spendFedizenBudget\('rest'/g)?.length).toBe(2);
-    expect(server.match(/noteSharedFedizenRateLimited\('rest'/g)?.length).toBe(4);
+    expect(server.match(/noteSharedFedizenRateLimited\('rest'/g)?.length).toBe(5);
+    const identity = server.slice(server.indexOf('async function readVerifiedFedizenPayload'), server.indexOf('export async function verifyFedizenReadGrant'));
+    expect(identity).toContain("reserveFedizenBudget('rest', 'priority', fedizenInstanceBudget)");
+    expect(identity).toContain('scope.mayDispatch()');
+    expect(identity).not.toContain('fedizenInstanceBudget.spend();');
     expect(server).not.toContain('fedizenInstanceBudget.spend();');
   });
   test('GraphQL queries, mutations and 429s use the same SQL lane', () => {

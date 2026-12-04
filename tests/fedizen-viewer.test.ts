@@ -1,7 +1,13 @@
-import { describe, expect, test } from 'bun:test';
+import { describe, expect, test, beforeEach, afterEach } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { avatarFromVerifiedFedizenActor, parseFedizenViewer, signedInThroughFedizen } from '../src/lib/fedizen-viewer';
 import { readVerifiedFedizenViewer, verifyFedizenReadGrant } from '../src/lib/fedizen.server';
+
+import { resetRateLimitState } from '../src/lib/fedizen-rate-limit';
+import { beginOwnerReadBatch } from '../src/lib/fedizen-owner-batch-witness.server';
+import { withOwnerReadDispatch } from '../src/lib/owner-read-dispatch.server';
+beforeEach(resetRateLimitState);
+afterEach(resetRateLimitState);
 
 const account = {
   id: '01ABCDE', acct: 'reader', username: 'reader',
@@ -89,6 +95,26 @@ describe('verified social identity presentation', () => {
     const failed = (async () => new Response('{}', { status: 401 })) as typeof fetch;
     expect(await readVerifiedFedizenViewer('dummy-test-token', failed)).toBeNull();
     expect(await verifyFedizenReadGrant('dummy-test-token', failed)).toBeNull();
+  });
+
+  test('identity transport does not dispatch after original owner consent is withdrawn', async () => {
+    const owner = '11111111-1111-4111-8111-111111111111';
+    const grant = {access_token:'identity-fixture',cache_generation:'22222222-2222-4222-8222-222222222222'};
+    let valid = true, calls = 0;
+    const authority = await beginOwnerReadBatch(owner, grant, async()=>valid,true);
+    expect(authority).not.toBeNull();
+    valid=false;
+    const viewer = await withOwnerReadDispatch(owner,grant,authority!,()=>readVerifiedFedizenViewer(grant.access_token,(async()=>{calls++;return new Response(JSON.stringify(account));}) as typeof fetch));
+    expect(viewer).toBeNull();
+    expect(calls).toBe(0);
+  });
+
+  test('provider 429 cools identity reads without another upstream attempt', async () => {
+    let calls=0;
+    const fetcher=(async()=>{calls++;return new Response(null,{status:429,headers:{'retry-after':'60'}});}) as typeof fetch;
+    expect(await readVerifiedFedizenViewer('identity-rate-limit-fixture',fetcher)).toBeNull();
+    expect(await readVerifiedFedizenViewer('identity-rate-limit-fixture',fetcher)).toBeNull();
+    expect(calls).toBe(1);
   });
 
   test('all owner views use the verified profile source and server checks the stored connection owner', () => {
