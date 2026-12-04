@@ -2,10 +2,10 @@ import { useMemo } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { useServerFn } from '@tanstack/react-start';
 import type { FilterablePost, FilterPlace } from '@/lib/content-filter';
-import { normalizedAccount } from '@/lib/spotlight-curation';
+import { allowedSpotlightSources, normalizedAccount, type SpotlightModeration } from '@/lib/spotlight-curation';
 import { getHiddenAccounts, type HiddenAccounts } from '@/lib/spotlight.functions';
 import { useAtlasAuth } from './AuthState';
-import { useFilteredOut } from './useIntelligence';
+import { useFilteredOut, useStrictSpotlightFilters } from './useIntelligence';
 import { hiddenAccountsKey } from './originRepliesCache';
 
 export type ItemSubject = FilterablePost & { handle?: string };
@@ -47,7 +47,7 @@ export function useHiddenAccounts() {
     staleTime: 60_000, refetchInterval: q => q.state.data?.state === 'unavailable' && q.state.dataUpdateCount < 4 ? 30_000 * 2 ** Math.max(0, q.state.dataUpdateCount - 1) : 3 * 60_000, refetchIntervalInBackground: false, refetchOnWindowFocus: 'always', retry: 1, retryDelay: 5_000,
   });
   const { status, people } = useMemo(() => hiddenFrom(!!id, q.data, q.isError), [id, q.data, q.isError]);
-  return { status, people, retry: () => void q.refetch() };
+  return { status, people, policy: status === 'ready' && id && q.data?.state === 'ready' ? q.data.policy : undefined, retry: () => void q.refetch() };
 }
 
 /**
@@ -72,5 +72,31 @@ export function useVisibleItems<T>(items: readonly T[], subjectOf: (item: T) => 
     hidden: hidden.status === 'ready' ? items.length - shown.length : 0,
     status: hidden.status,
     retry: hidden.retry,
+  };
+}
+
+/** Strict discovery mode, independent of timeline retrieval. Missing owner
+ * policy (including signed out/unlinked) cannot authorize external discovery.
+ * The existing query key retains all block/mute/disconnect invalidations.
+ */
+export type VerifiedDiscoverySubject = ItemSubject & {
+  sources: { handle: string; actorUrl: string }[];
+  sourceComplete: boolean;
+};
+export function verifiedDiscoverySubjectAllowed(subject: VerifiedDiscoverySubject, policy: SpotlightModeration | undefined): boolean {
+  return !!policy && allowedSpotlightSources(subject.sources, subject.sourceComplete, policy);
+}
+export function useVerifiedDiscoveryItems<T>(items: readonly T[], subjectOf: (item: T) => VerifiedDiscoverySubject) {
+  const hidden = useHiddenAccounts();
+  const candidates = useMemo(() => items.map(item => ({ item, subject: subjectOf(item) }))
+    .filter(({ subject }) => verifiedDiscoverySubjectAllowed(subject, hidden.policy)), [items, subjectOf, hidden.policy]);
+  const subjects = useMemo(() => candidates.map(({ subject }) => subject), [candidates]);
+  const screened = useStrictSpotlightFilters(subjects);
+  const shown = useMemo(() => candidates.filter(({ subject }) => screened.cleared.has(subject.id)).map(({ item }) => item), [candidates, screened.cleared]);
+  const status: HiddenStatus = hidden.status !== 'ready' ? hidden.status : !hidden.policy || screened.unavailable ? 'unavailable' : screened.checking ? 'checking' : 'ready';
+  return {
+    shown: status === 'ready' ? shown : [],
+    hidden: status === 'ready' ? items.length - shown.length : 0,
+    status, retry: hidden.retry, coverageLimited: hidden.policy?.domainCoverage !== 'complete',
   };
 }
