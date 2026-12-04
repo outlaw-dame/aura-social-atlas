@@ -26,8 +26,8 @@ export function RelayInteraction({ ownerId, candidate, onClose }: {
   const items = useMemo(() => post ? [post] : [], [post]);
   const subject = useCallback((p: FedizenPost): VerifiedDiscoverySubject => ({
     ...p, id: `relay-action:${p.statusId}`, handle: candidate.handle,
-    sourceComplete: !!p.statusId && p.visibility === 'public',
-    sources: [{ handle: candidate.handle, actorUrl: candidate.actorId }],
+    sourceComplete: !!p.statusId && !!p.authorId && p.visibility === 'public',
+    sources: [{ handle: candidate.handle, actorUrl: candidate.actorId, id: p.authorId }],
   }), [candidate.handle, candidate.actorId]);
   const visible = useVerifiedDiscoveryItems(items, subject);
   const cleared = visible.shown[0];
