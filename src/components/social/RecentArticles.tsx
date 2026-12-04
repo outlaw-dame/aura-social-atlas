@@ -1,5 +1,5 @@
 import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
-import { useMemo, useState } from 'react';
+import { useMemo, useState, type ReactNode } from 'react';
 import { useServerFn } from '@tanstack/react-start';
 import { getFedizenArticleActionTarget } from '@/lib/fedizen.functions';
 import { useAtlasAuth } from './AuthState';
@@ -62,16 +62,18 @@ export function useArticles(full: boolean) {
 
 /** Mounted only for an opened, still-visible article. One owner-keyed lookup,
  * not a status hydration request for every card in the article grid. */
-export function ArticleActions(props: { article: BonfireArticle; onClose: () => void }) {
+type ArticleActionsProps = { article: BonfireArticle; onClose: () => void; renderMobileReply?: (post: FedizenPost, close: () => void) => ReactNode };
+export function ArticleActions(props: ArticleActionsProps) {
   const { user } = useAtlasAuth();
   return <OwnerArticleActions key={user?.id ?? 'signed-out'} {...props} />;
 }
 
-function OwnerArticleActions({ article, onClose }: { article: BonfireArticle; onClose: () => void }) {
+function OwnerArticleActions({ article, onClose, renderMobileReply }: ArticleActionsProps) {
   const { user } = useAtlasAuth();
   const read = useServerFn(getFedizenArticleActionTarget);
   const reactions = useReactions(), save = useSaveToggle();
   const [reply, setReply] = useState<FedizenPost | null>(null);
+  const [mobileReply, setMobileReply] = useState<FedizenPost | null>(null);
   const uid = user?.id;
   const target = useQuery({
     queryKey: ['article-action-target', uid, article.id, article.url],
@@ -86,13 +88,14 @@ function OwnerArticleActions({ article, onClose }: { article: BonfireArticle; on
   // The public article is not permission to act on an unverified status.
   // Keep all interactions disabled on resolution failure or account switch.
   return <div className="min-w-0 flex-1">
-    {post ? <PostActionBar post={post} reactions={{ ...reactions, quote: async p => { await reactions.quote(p); onClose(); } }} save={save} onReply={setReply} />
+    {post ? <PostActionBar post={post} reactions={{ ...reactions, quote: async p => { await reactions.quote(p); onClose(); } }} save={save} onReply={renderMobileReply ? setMobileReply : setReply} />
       : <div className="text-xs text-muted-foreground">
         <span>{!uid ? 'Sign in to interact.' : target.isFetching ? 'Checking article actions…' : target.data?.error === 'not-found' ? 'Fedizen could not identify this article for interactions.' : target.data?.error ? LIBRARY_PROBLEM[target.data.error] : 'Article actions are temporarily unavailable.'}</span>
         {!!uid && !target.isFetching && <Button size="sm" variant="link" onClick={() => void target.refetch()}>Retry</Button>}
       </div>}
     {(reactions.error || save.error) && <p role="alert" className="text-xs text-muted-foreground">{reactions.error || save.error}</p>}
-    {reply && post && <ReplyComposer post={reply} onClose={() => setReply(null)} />}
+    {mobileReply && post && renderMobileReply?.(mobileReply, () => setMobileReply(null))}
+    {reply && post && <ReplyComposer aboveArticle post={reply} onClose={() => setReply(null)} />}
   </div>;
 }
 
