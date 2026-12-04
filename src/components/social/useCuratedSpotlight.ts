@@ -45,7 +45,7 @@ export function useCuratedSpotlight(): {
       return viewerFn({ data: { expectedAtlasUserId: identity } });
     },
     enabled: !!identity, staleTime: 30_000, retry: false,
-    refetchOnWindowFocus: 'always', refetchInterval: 2 * 60_000,
+    refetchOnWindowFocus: 'always', refetchInterval: q => q.state.data && !q.state.data.moderation && q.state.dataUpdateCount < 4 ? 30_000 * 2 ** Math.max(0, q.state.dataUpdateCount - 1) : 2 * 60_000, refetchIntervalInBackground: false,
   });
 
   // Continue using the last *successfully validated* owner-scoped policy

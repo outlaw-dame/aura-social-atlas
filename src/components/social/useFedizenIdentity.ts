@@ -15,13 +15,19 @@ export function useFedizenIdentity() {
   const viewerFn = useServerFn(getFedizenViewer);
   const query = useQuery({
     queryKey: ['fedizen-viewer', user?.id],
-    queryFn: () => viewerFn(),
+    queryFn: async () => {
+      if (!user) throw new Error('Atlas session unavailable');
+      return viewerFn({ data: { expectedAtlasUserId: user.id } });
+    },
     enabled: !!user,
     staleTime: 90_000,
-    retry: false,
+    retry: 2,
+    retryDelay: attempt => Math.min(15_000, 2_000 * 2 ** attempt),
+    refetchInterval: q => q.state.data?.connected && !q.state.data.viewer && q.state.dataUpdateCount < 4 ? 20_000 * 2 ** Math.max(0, q.state.dataUpdateCount - 1) : false,
+    refetchIntervalInBackground: false,
     refetchOnWindowFocus: true,
   });
-  const viewer = query.data?.viewer ?? null;
+  const viewer = query.isSuccess ? query.data?.viewer ?? null : null;
   // FediBuzz relays the account follows (hashtags' relays, followed behind the scenes): plumbing, not people, so the
   // following count Atlas shows leaves them out (src/lib/fedibuzz-follows.server.ts).
   const relaysFn = useServerFn(getRelayFollows);

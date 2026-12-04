@@ -186,7 +186,18 @@ export function parseFedizenAccount(payload: unknown): string | null {
 }
 
 async function readVerifiedFedizenPayload(token: string, fetcher: typeof fetch): Promise<unknown | null> {
+  // OAuth redemption has not yet registered this bearer in the owner cache.
+  // Do not use tokenFor here. Existing owner reads carry the original scope;
+  // both paths must participate in the same upstream priority budget.
+  const scope = (await import('./owner-read-dispatch.server')).currentOwnerReadDispatch();
+  const account = await accountKey(token);
+  if (scope && (scope.account !== account || !scope.active())) return null;
+  const reservation = await reserveFedizenBudget('rest', 'priority', fedizenInstanceBudget);
+  if (!reservation) return null;
   try {
+    if (scope && !(await scope.mayDispatch())) return null;
+    if (waitLeft(account) > 0 || fedizenInstanceBudget.isCoolingDown()) return null;
+    reservation.commit();
     const response = await fetcher(`${FEDIZEN}/api/v1/accounts/verify_credentials`, {
       method: 'GET',
       headers: { authorization: `Bearer ${token}`, accept: 'application/json', 'user-agent': FEDIZEN_USER_AGENT },
@@ -194,14 +205,16 @@ async function readVerifiedFedizenPayload(token: string, fetcher: typeof fetch):
       redirect: 'manual',
       cache: 'no-store',
     });
-    if (!response.ok) {
+    if (response.status === 429) await noteSharedFedizenRateLimited('rest', noteRateLimited(account, response.headers.get('retry-after')), fedizenInstanceBudget);
+    if (!response.ok || (scope && !scope.active())) {
       await response.body?.cancel().catch(() => {});
       return null;
     }
-    return await readBoundedFedizenJson(response, 16384);
+    const payload = await readBoundedFedizenJson(response, 16384);
+    return scope && !scope.active() ? null : payload;
   } catch {
     return null;
-  }
+  } finally { reservation.cancel(); }
 }
 
 /** Verify the delegated grant's own account, preserving the original handle

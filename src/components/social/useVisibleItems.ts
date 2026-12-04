@@ -44,7 +44,7 @@ export function useHiddenAccounts() {
     queryFn: () => { if (!id) throw new Error('Atlas user is not signed in.'); return read({ data: { expectedAtlasUserId: id } }); },
     enabled: !!id,
     // The server keeps them 3 minutes; a change made on Fedizen itself shows within that, as in Spotlight.
-    staleTime: 60_000, refetchInterval: 3 * 60_000, refetchOnWindowFocus: 'always', retry: 1,
+    staleTime: 60_000, refetchInterval: q => q.state.data?.state === 'unavailable' && q.state.dataUpdateCount < 4 ? 30_000 * 2 ** Math.max(0, q.state.dataUpdateCount - 1) : 3 * 60_000, refetchIntervalInBackground: false, refetchOnWindowFocus: 'always', retry: 1, retryDelay: 5_000,
   });
   const { status, people } = useMemo(() => hiddenFrom(!!id, q.data, q.isError), [id, q.data, q.isError]);
   return { status, people, retry: () => void q.refetch() };
