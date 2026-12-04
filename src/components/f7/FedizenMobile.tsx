@@ -11,7 +11,7 @@ import { openPost } from '@/lib/open-post';
 import { Segmented } from 'framework7-react';
 import { openTag } from '@/lib/hashtags';
 import { useQuery } from '@tanstack/react-query';
-import { useArticles } from '@/components/social/RecentArticles';
+import { ArticleActions, useArticles } from '@/components/social/RecentArticles';
 import { useRef, useState } from 'react';
 import { Block, BlockFooter, BlockTitle, Button, Card, CardContent, CardFooter, Link, List, ListItem, Navbar, NavRight, Page, Popup, f7 } from 'framework7-react';
 import { useLiveAvatar } from '@/components/social/useLiveAvatar';
@@ -75,10 +75,11 @@ export function MobileRecentArticles({ full = false }: { full?: boolean }) {
                 <span style={{ display: 'flex', flexDirection: 'column', lineHeight: 1.3 }}><b style={{ fontSize: 14 }}>{active.author}</b><span style={{ opacity: .6, fontSize: 12 }}>{active.handle}</span></span>
               </Link>
             : null}
-          <p style={{ opacity: .6, fontSize: 12 }}>{active.authorUrl ? '' : `${active.handle ?? ''} · `}{when(active.date)} · ♥ {active.likes} · ↻ {active.boosts}</p>
+          <p style={{ opacity: .6, fontSize: 12 }}>{active.authorUrl ? '' : `${active.handle ?? ''} · `}{when(active.date)}</p>
           {/* Its authors as Atlas verified them on the page it was published at (article-origins.server.ts). */}
           {active.authors?.length ? <div className="atlas-article"><AuthorRows authors={active.authors} /></div> : null}
           {active.paragraphs.map((p, i) => <p key={i} style={{ lineHeight: 1.6 }}>{p}</p>)}
+          <ArticleActions key={`${active.id}:${active.url}`} article={active} onClose={() => setOpen(null)} />
           <Button fill round external target="_blank" href={active.origin ?? active.url} style={{ marginTop: 16 }}>{active.origin ? `Open on ${hostOf(active.origin)}` : 'Open on Fedizen'}</Button>
         </Block>}
       </Page>
