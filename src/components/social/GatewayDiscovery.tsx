@@ -46,6 +46,9 @@ export function GatewayDiscovery() {
   // Your filters, blocked servers, and the people you block or mute on Fedizen apply to relay posts too.
   const visible = useVerifiedDiscoveryItems(items, relaySubject);
   const shown = visible.shown;
+  useEffect(() => {
+    if (selected && (selected.ownerId !== user?.id || !shown.some(item => JSON.stringify([item.id, item.author?.id ?? '', item.author?.handle ?? '']) === selected.key))) setSelected(null);
+  }, [selected, user?.id, shown]);
 
   useEffect(() => {
     if (!configured) return;
