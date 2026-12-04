@@ -540,7 +540,7 @@ export const translation: Impl<typeof Translation> = {
 // synthetic public fixture activity, never claimed as origin verification.
 export const voiceActivity: Impl<typeof VoiceActivity> = {
   getVoiceActivity: (data: { handles: string[] }) => Object.fromEntries(data.handles.map(handle => [
-    handle.replace(/^@/, '').toLowerCase(), new Date(Date.now() - 2 * 86400_000).toISOString(),
+    handle.replace(/^@/, '').toLowerCase(), { date: new Date(Date.now() - 2 * 86400_000).toISOString(), actorId: null },
   ])),
 };
 
