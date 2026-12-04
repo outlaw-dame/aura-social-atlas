@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
-import { hiddenFrom, keepItem, verifiedDiscoverySubjectAllowed } from '../src/components/social/useVisibleItems';
+import { hiddenFrom, keepItem, verifiedDiscoverySubjectAllowed, compileVerifiedDiscoveryPolicy } from '../src/components/social/useVisibleItems';
 import { hiddenAccountsOf } from '../src/lib/spotlight-curation';
 import { readSpotlightModeration } from '../src/lib/spotlight-moderation.server';
 
@@ -113,5 +113,29 @@ describe('strict discovery owner policy', () => {
     expect(verifiedDiscoverySubjectAllowed(subject, policy)).toBe(true);
     expect(verifiedDiscoverySubjectAllowed(subject, { ...policy, mutedHandles: ['ann@example.org'] })).toBe(false);
     expect(verifiedDiscoverySubjectAllowed(subject, { ...policy, blockedDomains: ['example.org'] })).toBe(false);
+  });
+});
+
+describe('shared discovery policy integration', () => {
+  test('compiled relay rules are independent for each policy and reject incomplete coverage', () => {
+    const empty = { blockedHandles: [], mutedHandles: [], blockedIds: [], mutedIds: [], blockedDomains: [], domainCoverage: 'complete' as const };
+    const subject = { id: 'relay:1', paragraphs: ['public'], sourceComplete: true, sources: [{ handle: 'ann@example.org', actorUrl: 'https://example.org/actor' }] };
+    const allow = compileVerifiedDiscoveryPolicy(empty);
+    const deny = compileVerifiedDiscoveryPolicy({ ...empty, blockedDomains: ['example.org'] });
+    expect(allow(subject)).toBe(true);
+    expect(deny(subject)).toBe(false);
+    expect(allow(subject)).toBe(true);
+    expect(compileVerifiedDiscoveryPolicy({ ...empty, domainCoverage: 'unavailable' })(subject)).toBe(false);
+    expect(compileVerifiedDiscoveryPolicy(undefined)(subject)).toBe(false);
+  });
+  test('Spotlight and the hidden-accounts endpoint use one owner policy reader, with publication rechecks', () => {
+    const functions = src('src/lib/spotlight.functions.ts');
+    const route = functions.slice(functions.indexOf('export const getViewerSpotlight'));
+    expect(route).toContain('ownerPersonalRead(context.userId, connected');
+    expect(route).toContain('readDiscoveryOwnerPolicy(context.userId, connected)');
+    expect(route.match(/snapshot\.isCurrent\(\)/g)?.length).toBeGreaterThanOrEqual(3);
+    expect(route).not.toContain('cachedModeration(');
+    expect(route).toContain('compileDiscoveryModeration(moderation)');
+    expect(src('src/components/social/useVisibleItems.ts')).toContain('useMemo(() => compileVerifiedDiscoveryPolicy(hidden.policy), [hidden.policy])');
   });
 });

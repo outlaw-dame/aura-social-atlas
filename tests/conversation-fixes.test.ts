@@ -118,7 +118,8 @@ describe('moderation read once a while, not per conversation', () => {
     expect(readFileSync('src/components/social/useThread.ts', 'utf8')).toMatch(/refetchInterval: 5 \* 60_000, refetchIntervalInBackground: false/);
   });
   test('Spotlight and replies from other servers share it; Atlas blocks and mutes forget it', () => {
-    for (const f of ['src/lib/spotlight.functions.ts', 'src/lib/origin-replies.functions.ts']) expect(readFileSync(f, 'utf8')).toMatch(/cachedModeration\(/);
+    for (const f of ['src/lib/discovery-owner-policy.server.ts', 'src/lib/origin-replies.functions.ts']) expect(readFileSync(f, 'utf8')).toMatch(/cachedModeration\(/);
+    expect(readFileSync('src/lib/spotlight.functions.ts', 'utf8')).toContain('readDiscoveryOwnerPolicy(context.userId, connected)');
     expect(readFileSync('src/lib/fedizen.functions.ts', 'utf8').match(/forgetModeration\(context\.userId\)/g)?.length).toBe(2);
     expect(readFileSync('src/lib/fedizen-profile.functions.ts', 'utf8')).toMatch(/forgetModeration\(context\.userId\)/);
   });

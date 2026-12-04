@@ -2,7 +2,7 @@ import { createServerFn } from '@tanstack/react-start';
 import { z } from 'zod';
 import { requireSupabaseAuth } from '@/integrations/supabase/auth-middleware';
 import { assertFedizenSessionIntent } from './fedizen-feed';
-import { allowedSpotlightItem, hiddenAccountsOf, verifiedBonfireArticleSource, type SpotlightModeration } from './spotlight-curation';
+import { compileDiscoveryModeration, hiddenAccountsOf, verifiedBonfireArticleSource, type SpotlightModeration } from './spotlight-curation';
 import {
   bonfireAuthor, combineSpotlight, fromMastodonLinks, type SpotlightItem,
 } from './spotlight';
@@ -104,30 +104,17 @@ export const getViewerSpotlight = createServerFn({ method: 'POST' })
     if (!connected) return { items: [], moderation: null };
     const { ownerPersonalRead } = await import('./owner-personal-read.server');
     const authorized = await ownerPersonalRead(context.userId, connected, async () => {
-    const mc = await import('./moderation-cache.server');
-    const moderationScope = await mc.moderationScope(context.userId, connected.access_token);
-    const { readSpotlightModeration } = await import('./spotlight-moderation.server');
-    // Read the local and federated PUBLIC views concurrently. A sparse global
-    // first page (often remote actors withheld pending blocked-instance policy)
-    // must not suppress local stories that passed this viewer's own blocks.
-    const { readOwnerNativeModeration, mergeVerifiedOwnerModeration } = await import('./spotlight-native-moderation.server');
-    const { blockedServersOf, withAtlasServers } = await import('./server-blocks.server');
-    const [restPolicy, response, local, nativePolicy, atlasServers] = await Promise.all([
-      // Kept briefly per person, shared with replies from other servers (moderation-cache.server.ts).
-      mc.cachedModeration(moderationScope, () => readSpotlightModeration(path => fedizenGet(connected.access_token, path, { requireCompleteModeration: true }))),
+    const { readDiscoveryOwnerPolicy } = await import('./discovery-owner-policy.server');
+    // Owner policy and both PUBLIC sources can load independently. Preserve
+    // the existing authorization batch and recheck its policy after enrichment.
+    const [snapshot, response, local] = await Promise.all([
+      readDiscoveryOwnerPolicy(context.userId, connected),
       fedizenGet(connected.access_token, '/api/v1/timelines/public?limit=20'),
       fedizenGet(connected.access_token, '/api/v1/timelines/local?limit=20'),
-      // Off by default. An unrecognized schema, incomplete provider snapshot,
-      // mismatched bearer owner or native keyword rule never enables remote cards.
-      readOwnerNativeModeration(connected.access_token, connected.account_handle ?? ''),
-      // Servers the person blocks in Atlas: never in their Spotlight; unreadable means none from anywhere is shown.
-      blockedServersOf(context.userId),
     ]);
-    // Invalidation may occur while the public timelines and native filters
-    // are still loading. Never render using a superseded owner snapshot.
-    if (!mc.isCurrentModeration(moderationScope, restPolicy)) return { items: [], moderation: null };
-    const moderation = withAtlasServers(mergeVerifiedOwnerModeration(restPolicy, nativePolicy), atlasServers);
-    if (!moderation || (response.status !== 200 && local.status !== 200)) return { items: [], moderation, sourceUnavailable: true, coverageLimited: moderation?.domainCoverage !== 'complete' };
+    if (!snapshot || !snapshot.isCurrent()) return { items: [], moderation: null };
+    const moderation = snapshot.policy;
+    if (response.status !== 200 && local.status !== 200) return { items: [], moderation, sourceUnavailable: true, coverageLimited: moderation.domainCoverage !== 'complete' };
     // Use the same bounded sampler for local and global sources. Local
     // provenance is especially important when domain policy is unavailable.
     const localSample = await collectPublicSpotlightCandidates(
@@ -139,7 +126,8 @@ export const getViewerSpotlight = createServerFn({ method: 'POST' })
     const localVideos = localSample.videos;
     const coverage = { sourceUnavailable: response.status !== 200 || local.status !== 200,
       coverageLimited: moderation.domainCoverage !== 'complete' };
-    const localEligible = [...localLinked, ...localVideos].some(it => allowedSpotlightItem(it, moderation));
+    const { allowsItem } = compileDiscoveryModeration(moderation);
+    const localEligible = [...localLinked, ...localVideos].some(allowsItem);
     // When a sparse first page has no candidate whose authors pass the viewer's
     // moderation snapshot, inspect at most one older PUBLIC page. Preserve the
     // transport's fixed-host, fixed-route, opaque-cursor bounds and 429 cooldown.
@@ -168,13 +156,13 @@ export const getViewerSpotlight = createServerFn({ method: 'POST' })
         handle: author.acct, actorUrl }, text: status.content.slice(0, 1400) }];
     }).slice(0, 4);
     if (!candidates.length) {
-      if (!mc.isCurrentModeration(moderationScope, restPolicy)) return { items: [], moderation: null };
+      if (!snapshot.isCurrent()) return { items: [], moderation: null };
       return {
       items: combineSpotlight(
-        linked.filter(it => allowedSpotlightItem(it, moderation)),
-        localLinked.filter(it => allowedSpotlightItem(it, moderation)),
-        videos.filter(it => allowedSpotlightItem(it, moderation)),
-        localVideos.filter(it => allowedSpotlightItem(it, moderation)),
+        linked.filter(allowsItem),
+        localLinked.filter(allowsItem),
+        videos.filter(allowsItem),
+        localVideos.filter(allowsItem),
       ), moderation, ...coverage,
       };
     }
@@ -196,13 +184,13 @@ export const getViewerSpotlight = createServerFn({ method: 'POST' })
     }
     // Podcast author resolution is another asynchronous window for a block,
     // mute or account change. Recheck before exposing any recommendation.
-    if (!mc.isCurrentModeration(moderationScope, restPolicy)) return { items: [], moderation: null };
+    if (!snapshot.isCurrent()) return { items: [], moderation: null };
     return { items: combineSpotlight(
-      linked.filter(it => allowedSpotlightItem(it, moderation)),
-      localLinked.filter(it => allowedSpotlightItem(it, moderation)),
-      podcasts.filter(it => allowedSpotlightItem(it, moderation)),
-      videos.filter(it => allowedSpotlightItem(it, moderation)),
-      localVideos.filter(it => allowedSpotlightItem(it, moderation)),
+      linked.filter(allowsItem),
+      localLinked.filter(allowsItem),
+      podcasts.filter(allowsItem),
+      videos.filter(allowsItem),
+      localVideos.filter(allowsItem),
     ), moderation, ...coverage };
     });
     return authorized.ok ? authorized.value : { items: [], moderation: null };
