@@ -11,7 +11,7 @@ import { usePublish } from './usePublish';
  * audience). It's a dialog of its own, so it opens over a profile or any other dialog the post is in, and on pages
  * without the Compose button. Closing it drops the reply.
  */
-export function ReplyComposer({ post, onClose }: { post: FedizenPost | null; onClose: () => void }) {
+export function ReplyComposer({ post, onClose, aboveArticle = false }: { post: FedizenPost | null; onClose: () => void; aboveArticle?: boolean }) {
   const publish = usePublish();
   const field = useRef<HTMLTextAreaElement>(null);
   const started = useRef<string | null>(null);
@@ -29,7 +29,7 @@ export function ReplyComposer({ post, onClose }: { post: FedizenPost | null; onC
   }, [post, publish.canPost]);
   const close = () => { if (!publish.sending) { publish.reset(); onClose(); } };
   return <Dialog open={!!post} onOpenChange={o => { if (!o) close(); }}>
-    <DialogContent className="gap-0 overflow-hidden p-0 sm:max-w-xl">
+    <DialogContent overlayClassName={aboveArticle ? "z-[13999]" : undefined} className={`gap-0 overflow-hidden p-0 sm:max-w-xl${aboveArticle ? " z-[14000]" : ""}`}>
       {post && <>
         <DialogHeader className="border-b border-border px-4 py-3 text-left">
           <DialogTitle className="text-sm">Reply</DialogTitle>
