@@ -3,6 +3,7 @@ import { useQuery } from '@tanstack/react-query';
 import { useServerFn } from '@tanstack/react-start';
 import { useAtlasAuth } from './AuthState';
 import { useStrictSpotlightFilters } from './useIntelligence';
+import { useHiddenAccounts } from './useVisibleItems';
 import { getSpotlight, getSpotlightTrends, getViewerSpotlight } from '@/lib/spotlight.functions';
 import type { SpotlightItem } from '@/lib/spotlight';
 import { selectModeratedSpotlight, spotlightFilterPost, spotlightInitialLoading } from '@/lib/spotlight-curation';
@@ -24,6 +25,9 @@ export function useCuratedSpotlight(): {
   const { user } = useAtlasAuth();
   const viewerFn = useServerFn(getViewerSpotlight);
   const identity = user?.id;
+  // Share the existing owner query with Articles, Voices and relay discovery.
+  // Public candidates do not need to wait for personalized timeline enrichment.
+  const owner = useHiddenAccounts();
 
   const shared = useQuery({
     queryKey: ['spotlight'],
@@ -55,29 +59,29 @@ export function useCuratedSpotlight(): {
   // during ordinary background refreshes. Local block/mute writes immediately
   // clear this query's policy in useFedizenLibrary/useOwnPosts; a failed read
   // or changed account still fails closed. Never share policies across users.
-  const policy = viewer.isError ? null : viewer.data?.moderation;
+  const policy = owner.status === 'ready' ? owner.policy : undefined;
   const candidates = useMemo(() => {
     if (!identity || !policy) return [];
     const base = [...(trends.data?.items ?? []), ...(shared.data?.items ?? [])];
-    return selectModeratedSpotlight(base, viewer.data?.items ?? [], policy);
-  }, [identity, policy, trends.data, shared.data, viewer.data]);
+    return selectModeratedSpotlight(base, !viewer.isError && viewer.data?.moderation ? viewer.data.items : [], policy);
+  }, [identity, policy, trends.data, shared.data, viewer.data, viewer.isError]);
   const filterable = useMemo(() => candidates.map(spotlightFilterPost), [candidates]);
   const screening = useStrictSpotlightFilters(filterable);
   const items = useMemo(() => candidates.filter(item => screening.cleared.has(item.id)), [candidates, screening]);
-  const unavailable = !identity || viewer.isError || (!!viewer.data && !viewer.data.moderation);
+  const unavailable = !identity || owner.status === 'unavailable' || (owner.status === 'ready' && !policy);
   return {
     items,
     // Initial owner policy and public Articles may be essential, but trending
     // is strictly optional and can be absent/slow without prolonging loading.
     loading: spotlightInitialLoading({
       signedIn: !!identity, hasItems: items.length > 0, moderationUnavailable: unavailable,
-      viewerPending: !viewer.data && viewer.isPending,
+      viewerPending: owner.status === 'checking' || (!viewer.data && viewer.isPending),
       articlesPending: !shared.data && shared.isPending,
     }),
     unavailable,
-    sourcesUnavailable: !!(shared.isError || shared.data?.sourceUnavailable || trends.isError || viewer.data?.sourceUnavailable),
-    coverageLimited: viewer.data?.coverageLimited === true || policy?.domainCoverage === 'unavailable',
-    refresh: () => { void viewer.refetch(); void shared.refetch(); void trends.refetch(); },
+    sourcesUnavailable: !!(viewer.isError || (viewer.data && !viewer.data.moderation) || shared.isError || shared.data?.sourceUnavailable || trends.isError || viewer.data?.sourceUnavailable),
+    coverageLimited: policy?.domainCoverage === 'unavailable',
+    refresh: () => { owner.retry(); void viewer.refetch(); void shared.refetch(); void trends.refetch(); },
     checking: screening.checking && !items.length,
     screeningUnavailable: screening.unavailable && !items.length,
   };
