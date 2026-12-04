@@ -117,6 +117,23 @@ describe('verified social identity presentation', () => {
     expect(calls).toBe(1);
   });
 
+  test('concurrent identity reads share essential-read capacity instead of opening unlimited sockets', async () => {
+    const { fedizenReadBudget, FEDIZEN_READ_BUDGET } = await import('../src/lib/fedizen-read-budget');
+    let calls = 0, release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    const fetcher = (async () => { calls++; await gate; return new Response(JSON.stringify(account)); }) as typeof fetch;
+    const jobs = Array.from({ length: FEDIZEN_READ_BUDGET.perAccountModeration + 2 }, () =>
+      readVerifiedFedizenViewer('identity-concurrent-fixture', fetcher));
+    try {
+      const deadline = Date.now() + 1500;
+      while (calls < FEDIZEN_READ_BUDGET.perAccountModeration && Date.now() < deadline)
+        await new Promise(resolve => setTimeout(resolve, 5));
+      expect(calls).toBe(FEDIZEN_READ_BUDGET.perAccountModeration);
+      expect(fedizenReadBudget.snapshot.waiting).toBe(2);
+    } finally { release(); await Promise.all(jobs); }
+    expect(fedizenReadBudget.snapshot.waiting).toBe(0);
+  });
+
   test('all owner views use the verified profile source and server checks the stored connection owner', () => {
     const server = readFileSync('src/lib/fedizen.functions.ts', 'utf8');
     expect(server).toContain('getFedizenViewer');
