@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowUpRight, RefreshCw } from 'lucide-react';
 import { Button } from '@/components/ui/button';
-import { useQueries, useQuery } from '@tanstack/react-query';
+import { useQueries, useQuery, type UseQueryResult } from '@tanstack/react-query';
 import { getVoiceAvatars, getVoices } from '@/lib/voices.functions';
 import { getVoiceActivity } from '@/lib/voice-activity.functions';
 import { recentlyActiveVoices, spreadVoiceCategories, voiceDatesFromEvidence, type VoiceActivityEvidence } from '@/lib/voice-recency';
@@ -20,6 +20,11 @@ import { voiceDiscoverySubject } from '@/lib/discovery-subjects';
 
 
 const DAY = 24 * 3_600_000;
+/** Stable combine lets TanStack Query structurally share unchanged evidence. */
+const combineVoiceActivity = (reads: readonly UseQueryResult<Record<string, VoiceActivityEvidence | null>>[]) => ({
+  evidence: Object.assign({}, ...reads.filter(read => !read.isError).map(read => read.data ?? {})) as Record<string, VoiceActivityEvidence | null>,
+  busy: reads.some(read => read.isFetching || read.isPending),
+});
 
 export const VOICE_BLURB: Record<VoiceCategory | 'all', string> = {
   all: 'Public writers, journalists, artists, musicians, streamers and video creators across the fediverse',
@@ -93,7 +98,7 @@ export function useVoicesToKnow() {
   }, [candidatePool, checkedCandidateLimit]);
   const activityFn = useServerFn(getVoiceActivity);
   const canVerify = followStatus === 'public' || followStatus === 'verified';
-  const activityReads = useQueries({
+  const { evidence: activityEvidence, busy: activityBusy } = useQueries({
     queries: batches.map(handles => ({
       queryKey: ['voices-public-activity-45d-v2', ...handles],
       queryFn: () => activityFn({ data: { handles } }),
@@ -102,10 +107,10 @@ export function useVoicesToKnow() {
       refetchOnWindowFocus: true,
       retry: false,
     })),
+    combine: combineVoiceActivity,
   });
-  const activityEvidence = Object.assign({}, ...activityReads.filter(read => !read.isError).map(read => read.data ?? {})) as Record<string, VoiceActivityEvidence | null>;
-  const activityDates = voiceDatesFromEvidence(activityEvidence);
-  const activeCandidates = recentlyActiveVoices(candidatePool, activityDates, clockNow);
+  const activityDates = useMemo(() => voiceDatesFromEvidence(activityEvidence), [activityEvidence]);
+  const activeCandidates = useMemo(() => recentlyActiveVoices(candidatePool, activityDates, clockNow), [candidatePool, activityDates, clockNow]);
   const eligible: Voice[] = useMemo(() => followStatus === 'public' ? activeCandidates
     : followStatus === 'verified'
       ? notFollowed(activeCandidates, followed?.handles ?? [], locallyExcluded)
@@ -117,7 +122,6 @@ export function useVoicesToKnow() {
 
   // Fetch just the next bounded verification tranche when too few genuinely
   // active creators are known. Never scan every remote server per page load.
-  const activityBusy = activityReads.some(read => read.isFetching || read.isPending);
   const eligibleInCategory = kind === 'all' ? all.length : all.filter(v => categoryOf(v) === kind).length;
   useEffect(() => {
     // Not while the block and mute lists are still read (nothing is shown then): that would read every tranche at once.
