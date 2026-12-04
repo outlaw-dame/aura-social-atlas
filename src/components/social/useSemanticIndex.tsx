@@ -164,19 +164,21 @@ export function makeSimilar(uid: string, s: Semantic): Similar | undefined {
     }));
     if (fv.some(x => !x.v?.length || x.v.some(v => !validVector(v)))) return null;
     const store = await import('@/lib/semantic/index-store');
-    const known = await store.vectorsForText(uid, model, posts).catch(() => new Map<string, Float32Array>());
-    const missing = posts.filter(p => !known.has(p.id));
+    const known = await store.vectorsForText(uid, model, posts).catch(() => new Map<number, Float32Array>());
+    const missing = posts.filter(p => !known.has(p.n) && p.text.trim().length > 0);
     if (missing.length) {
       const got = await s.embed(missing.map(p => p.text), 'document');
       if (!got || got.length !== missing.length || got.some(v => !validVector(v))) return null;
-      missing.forEach((p, i) => known.set(p.id, got[i]));
+      missing.forEach((p, i) => known.set(p.n, got[i]));
     }
-    if (posts.some(p => { const pv = known.get(p.id); return !pv || !validVector(pv) || fv.some(f => f.v!.some(v => v.length !== pv.length)); })) return null;
-    return posts.map(p => {
-      const pv = known.get(p.id)!;
+    // Missing/invalid evidence is withheld individually, never an empty
+    // successful match and never a reason to discard other valid vectors.
+    return posts.flatMap(p => {
+      const pv = known.get(p.n);
+      if (!pv || !validVector(pv) || fv.some(f => f.v!.some(v => v.length !== pv.length))) return [];
       const matches = fv.map(f => ({ id: f.id, score: Math.max(...f.v!.map(v => dot(v, pv))) }))
         .filter(m => m.score >= FILTER_NEAR).map(m => ({ id: m.id, strong: m.score >= FILTER_CLOSE }));
-      return { n: p.n, matches };
+      return [{ n: p.n, matches }];
     });
   };
 }
