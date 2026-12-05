@@ -106,16 +106,35 @@ BEGIN
       ON CONFLICT(config,object_key,relay_actor) DO UPDATE SET seen_at=excluded.seen_at;
     END LOOP;
   END LOOP;
-  -- Hard global bounds; at most one successful writer and 120 additions per
-  -- transaction. Index-backed oldest eviction; no unbounded per-owner scan.
-  DELETE FROM public.atlas_ingestion_objects o USING
-    (SELECT object_key FROM public.atlas_ingestion_objects WHERE config=p_config
-      ORDER BY seen_at DESC,object_key DESC OFFSET 10000) excess
-    WHERE o.config=p_config AND o.object_key=excess.object_key;
-  DELETE FROM public.atlas_ingestion_sources s USING
-    (SELECT object_key,relay_actor FROM public.atlas_ingestion_sources WHERE config=p_config
-      ORDER BY seen_at DESC,object_key DESC,relay_actor OFFSET 30000) excess
-    WHERE s.config=p_config AND s.object_key=excess.object_key AND s.relay_actor=excess.relay_actor;
+  -- Only rank retained rows when the global cap would be exceeded. With
+  -- at most 128 configured sources, 48 reserved identities per source
+  -- protect at most 6144 objects, leaving room for the recent global pool.
+  -- A busy instance cannot evict every recently observed niche membership.
+  IF EXISTS(SELECT 1 FROM public.atlas_ingestion_objects WHERE config=p_config OFFSET 10000 LIMIT 1) THEN
+    WITH ranked AS MATERIALIZED (
+      SELECT object_key,row_number() OVER(PARTITION BY relay_actor ORDER BY seen_at DESC,object_key DESC) AS source_rank
+      FROM public.atlas_ingestion_sources WHERE config=p_config
+    ), protected AS MATERIALIZED (
+      SELECT DISTINCT object_key FROM ranked WHERE source_rank<=48
+    ), excess AS (
+      SELECT o.object_key FROM public.atlas_ingestion_objects o
+      LEFT JOIN protected p USING(object_key) WHERE o.config=p_config
+      ORDER BY (p.object_key IS NOT NULL AND NOT o.conflicted) DESC,o.seen_at DESC,o.object_key DESC OFFSET 10000
+    )
+    DELETE FROM public.atlas_ingestion_objects o USING excess
+      WHERE o.config=p_config AND o.object_key=excess.object_key;
+  END IF;
+  IF EXISTS(SELECT 1 FROM public.atlas_ingestion_sources WHERE config=p_config OFFSET 30000 LIMIT 1) THEN
+    WITH ranked AS MATERIALIZED (
+      SELECT object_key,relay_actor,seen_at,row_number() OVER(PARTITION BY relay_actor ORDER BY seen_at DESC,object_key DESC) AS source_rank
+      FROM public.atlas_ingestion_sources WHERE config=p_config
+    ), excess AS (
+      SELECT object_key,relay_actor FROM ranked
+      ORDER BY (source_rank<=48) DESC,seen_at DESC,object_key DESC,relay_actor OFFSET 30000
+    )
+    DELETE FROM public.atlas_ingestion_sources s USING excess
+      WHERE s.config=p_config AND s.object_key=excess.object_key AND s.relay_actor=excess.relay_actor;
+  END IF;
   RETURN true;
 END;
 $$;
