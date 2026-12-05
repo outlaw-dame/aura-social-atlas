@@ -58,6 +58,9 @@ describe('relay interaction target', () => {
     const ui = readFileSync('src/components/social/RelayInteraction.tsx','utf8');
     expect(ui).toContain('useVerifiedDiscoveryItems(items, subject)');
     expect(ui).toContain('openPost({ statusId: cleared.statusId })');
+    expect(ui).toContain('if (onOpen) onOpen(cleared.statusId)');
+    const desktop = readFileSync('src/components/social/Discovery.tsx','utf8');
+    expect(desktop).toContain("<GatewayDiscovery onOpen={id => void navigate({ to: '/post/$id', params: { id } })}");
     const list = readFileSync('src/components/social/GatewayDiscovery.tsx','utf8');
     expect(list).toContain('canResolve && active && user && <RelayInteraction');
   });
