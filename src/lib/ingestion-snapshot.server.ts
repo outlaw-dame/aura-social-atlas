@@ -54,9 +54,10 @@ export async function finishIngestionSnapshot(config: string, ticket: string, sn
   const safe = verified && progress && new TextEncoder().encode(JSON.stringify(verified.candidates)).length <= INGESTION_MAX_BYTES ? verified : null;
   const args={p_config:config,p_ticket:ticket,p_candidates:safe?.candidates??null,p_limited:safe?.limited??false,p_progress:safe?progress:null};
   if (ingestionIndexEnabled()) {
-    const batch=safe?validateIngestionObservations(observations):[];
+    const bounded=safe?boundIngestionObservations(observations):{observations:[],limited:false};
+    const batch=validateIngestionObservations(bounded.observations);
     if (!batch) return false;
-    return await rpc('atlas_ingestion_index_finish',{...args,p_observations:batch})===true && (!snapshot || !!safe);
+    return await rpc('atlas_ingestion_index_finish',{...args,p_limited:args.p_limited||bounded.limited,p_observations:batch})===true && (!snapshot || !!safe);
   }
   return await rpc('atlas_ingestion_finish',args)===true && (!snapshot || !!safe);
 }
@@ -90,6 +91,21 @@ export function validIngestionRelay(actor:unknown):actor is string {
   return kind==='instance'&&topic.length<=253&&topic.split('.').length>=2&&
     topic.split('.').every(s=>/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(s));
 }
+const INDEX_CANDIDATE_BYTES=16_000, INDEX_BATCH_BYTES=750_000;
+const utf8Bytes=(value:unknown)=>new TextEncoder().encode(JSON.stringify(value)).length;
+/** A valid but unusually large identity must not poison every later scan.
+ * Preserve the checkpoint, explicitly mark limited coverage, and admit the
+ * remaining observations within the exact compact byte budget. */
+export function boundIngestionObservations(value:readonly IngestionObservation[]) {
+  const observations:IngestionObservation[]=[];
+  let bytes=2,limited=false;
+  for(const entry of value){
+    const size=utf8Bytes(entry)+1;
+    if(utf8Bytes(entry.candidate)>INDEX_CANDIDATE_BYTES||bytes+size>INDEX_BATCH_BYTES){limited=true;continue;}
+    observations.push(entry);bytes+=size;
+  }
+  return {observations,limited};
+}
 export function validateIngestionObservations(value:unknown):IngestionObservation[]|null{
   if(!Array.isArray(value)||value.length>120)return null;
   const out:IngestionObservation[]=[];
@@ -100,12 +116,12 @@ export function validateIngestionObservations(value:unknown):IngestionObservatio
       !entry.relayActors.length||entry.relayActors.length>120||!entry.relayActors.every(validIngestionRelay)||
       new Set(entry.relayActors).size!==entry.relayActors.length)return null;
     const candidate=validateIngestionSnapshot({candidates:[entry.candidate],limited:false})?.candidates[0];
-    if(!candidate||seen.has(candidate.objectId))return null;
+    if(!candidate||utf8Bytes(candidate)>INDEX_CANDIDATE_BYTES||seen.has(candidate.objectId))return null;
     memberships+=entry.relayActors.length;
     if(memberships>120)return null;
     seen.add(candidate.objectId);out.push({candidate,relayActors:[...entry.relayActors]});
   }
-  return new TextEncoder().encode(JSON.stringify(out)).length<=768*1024?out:null;
+  return utf8Bytes(out)<=INDEX_BATCH_BYTES?out:null;
 }
 
 type IndexCursor={seenAt:string;key:string};
