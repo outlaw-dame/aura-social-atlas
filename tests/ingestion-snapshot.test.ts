@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { ingestionConfigDigest, validateIngestionSnapshot, validateIngestionObservations } from '../src/lib/ingestion-snapshot.server';
+import { ingestionConfigDigest, validateIngestionSnapshot, validateIngestionObservations, boundIngestionObservations } from '../src/lib/ingestion-snapshot.server';
 
 const row={objectId:'https://mastodon.social/objects/1',actorId:'https://mastodon.social/users/a',handle:'a@mastodon.social',statusId:'native1',observedAt:'2026-12-04T00:00:00Z'};
 describe('durable ingestion snapshot adapter',()=>{
@@ -26,4 +26,16 @@ test('bounded index observations contain no unknown fields or arbitrary relay ac
   for(const bad of [{...valid,relayActors:['https://evil.example/tag/technology']},{...valid,relayActors:['https://relay.fedi.buzz/instance/foo..bar']},{...valid,relayActors:[valid.relayActors[0],valid.relayActors[0]]},{...valid,candidate:{...row,content:'forbidden'}},{...valid,token:'forbidden'}])
     expect(validateIngestionObservations([bad])).toBeNull();
   expect(validateIngestionObservations([valid,valid])).toBeNull();
+});
+
+test('multibyte identifiers fit the per-record cap while the entire batch is bounded',()=>{
+  const actor='https://relay.fedi.buzz/tag/technology';
+  const long={...row,objectId:'https://mastodon.social/'+'日'.repeat(2000),actorId:'https://mastodon.social/'+'語'.repeat(2000)};
+  const batch=Array.from({length:120},(_,i)=>({candidate:{...long,objectId:long.objectId+i,statusId:'id'+i},relayActors:[actor]}));
+  expect(validateIngestionObservations(batch.slice(0,1))).not.toBeNull();
+  const bounded=boundIngestionObservations(batch);
+  expect(bounded.limited).toBe(true);
+  expect(bounded.observations.length).toBeGreaterThan(1);
+  expect(bounded.observations.length).toBeLessThan(120);
+  expect(validateIngestionObservations(bounded.observations)).not.toBeNull();
 });
