@@ -7,6 +7,7 @@ import { BREAKER, mayAskFedizen, noteFedizenAnswered, noteFedizenTimeout, noteFe
 import { noteFedizenFetch as noteFetch } from './fedizen-request-stages.server';
 import { FEDIZEN_USER_AGENT, transportDetail, type FedizenTransportFailure } from './fedizen-http';
 import { FEDIZEN, FEDIZEN_API_SCOPE } from './fedizen-feed';
+import { ingestionConsentFor, requestedIngestionScope, ingestionConsentMatches } from './ingestion-consent.server';
 import { accountKey, accountReadEpoch, accountGrantEpoch, isCurrentReadEpoch, isCurrentGrantEpoch, isUsableAccountGrant, retireAccountGrant, validateAccountGrant, activateAccountGrantAfterConnect, grantSha256, cachedStatus, forgetAccountReads, holdForLimit, keepStatus, noteRateLimited, waitLeft } from './fedizen-rate-limit';
 import { forgetModeration } from './moderation-cache.server';
 import { localOwnerConnectionChanged } from './owner-connection-change.server';
@@ -133,6 +134,8 @@ async function appFor(redirectUri: string) {
 }
 
 export async function startConnect(userId: string, redirectUri: string) {
+  const scope = requestedIngestionScope(ingestionConsentFor(userId, process.env));
+  if (!scope) throw new FedizenConnectError('storage');
   const app = await appFor(redirectUri);
   const state = random(24); const verifier = random(48);
   const challenge = b64url(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(verifier)));
@@ -141,7 +144,7 @@ export async function startConnect(userId: string, redirectUri: string) {
   if (clearError) throw new FedizenConnectError('storage');
   const { error: insertError } = await db.from('fedizen_oauth_states').insert({ state, user_id: userId, code_verifier: verifier, redirect_uri: redirectUri });
   if (insertError) throw new FedizenConnectError('storage');
-  const q = new URLSearchParams({ client_id: app.client_id, redirect_uri: redirectUri, response_type: 'code', scope: FEDIZEN_API_SCOPE, state, code_challenge: challenge, code_challenge_method: 'S256' });
+  const q = new URLSearchParams({ client_id: app.client_id, redirect_uri: redirectUri, response_type: 'code', scope, state, code_challenge: challenge, code_challenge_method: 'S256' });
   return `${FEDIZEN}/oauth/authorize?${q}`;
 }
 
@@ -316,6 +319,8 @@ export async function finishConnect(userId: string, code: string, state: string)
   const { grant } = exchange;
   const handle = await verifyFedizenReadGrant(grant.access_token);
   if (!handle) return { ok: false as const, error: 'Fedizen could not verify the connected account. Connect again.' };
+  if (!ingestionConsentMatches(ingestionConsentFor(userId, process.env), handle, grant.scope))
+    return { ok: false as const, error: 'The designated ingestion connection requires the configured account and an explicitly read-only grant.' };
   // Lock this owner's grant before any storage lookup or upsert. Previous
   // handlers may hold an old bearer even after their 15-second cache entry
   // expired. They must not dispatch while we replace the connection.
