@@ -38,3 +38,16 @@ export async function revokeDiscoveryModeration(qc: QueryClient, userId: string)
   });
   await Promise.all([viewer, revokeHiddenAccounts(qc, userId)]);
 }
+
+/** A completed disconnect must not depend on a live stream notification.
+ * Withdraw every owner discovery target, including future subqueries, without
+ * starting new provider reads. Other Atlas owners remain untouched. */
+export async function withdrawDiscoveryGrant(qc: QueryClient, userId: string): Promise<void> {
+  const viewerKey = ['spotlight-viewer', userId] as const;
+  const targetKey = ['relay-action-target', userId] as const;
+  const hiddenKey = hiddenAccountsKey(userId);
+  await Promise.all([viewerKey, targetKey, hiddenKey].map(queryKey => qc.cancelQueries({ queryKey })));
+  qc.setQueriesData({ queryKey: viewerKey }, { items: [], moderation: null });
+  qc.setQueriesData({ queryKey: targetKey }, { post: null, error: 'not-connected' });
+  qc.setQueryData(hiddenKey, { state: 'not-connected' });
+}
