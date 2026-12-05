@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { ingestionCandidates } from '../src/lib/ingestion-candidates';
+import { ingestionCandidates, ingestionObservations } from '../src/lib/ingestion-candidates';
 import { tagRelay } from '../src/lib/fedibuzz';
 const relay = tagRelay('technology')!;
 const at = '2026-12-04T00:00:00Z';
@@ -28,4 +28,15 @@ describe('ingestion candidate boundary', () => {
     const actor='https://relay.fedi.buzz/instance/mastodon.social';
     expect(ingestionCandidates([{...delivery,account:{id:'relay2',acct:'instance-mastodon.social@relay.fedi.buzz',uri:actor}}],new Set([actor]),at)).toHaveLength(1);
   });
+});
+
+test('one canonical object preserves exact verified overlapping relay subscriptions',()=>{
+  const other=tagRelay('science')!;
+  const second={...delivery,id:'wrapper2',account:{id:'relay2',acct:other.acct,uri:other.actor}};
+  const approved=new Set([relay.actor,other.actor]);
+  const out=ingestionObservations([delivery,second,delivery],approved,at);
+  expect(out).toHaveLength(1);
+  expect(out[0]!.relayActors).toEqual([other.actor,relay.actor].sort());
+  expect(ingestionObservations([delivery,second],subscriptions,at)[0]!.relayActors).toEqual([relay.actor]);
+  expect(ingestionObservations([delivery,{...second,reblog:{...original,id:'conflicting'}}],approved,at)).toEqual([]);
 });
