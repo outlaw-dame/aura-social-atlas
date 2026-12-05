@@ -1,0 +1,53 @@
+name: Native Bonfire relay extension acceptance
+on:
+  pull_request:
+    paths:
+      - 'bonfire_relay_client/**'
+      - '.github/workflows/native-relay-extension-acceptance.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  extension:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: temporary-ci-only
+          POSTGRES_DB: relay_client_test
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U postgres -d relay_client_test"
+          --health-interval 2s
+          --health-timeout 3s
+          --health-retries 15
+    defaults:
+      run:
+        working-directory: bonfire_relay_client
+    env:
+      MIX_ENV: test
+      RELAY_CLIENT_PG_URL: ecto://postgres:temporary-ci-only@127.0.0.1:5432/relay_client_test
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: erlef/setup-beam@v1
+        with:
+          otp-version: '27'
+          elixir-version: '1.18.5'
+      - name: Install locked dependencies
+        run: |
+          mix local.hex --force
+          mix local.rebar --force
+          mix deps.get --check-locked
+      - name: Compile with warnings treated as errors
+        run: mix compile --warnings-as-errors
+      - name: Full extension suite including real PostgreSQL
+        run: |
+          mix test --seed 0
+          mix test --seed 314159
+      - name: Check database tests were not excluded
+        run: mix test --only pg --seed 0
