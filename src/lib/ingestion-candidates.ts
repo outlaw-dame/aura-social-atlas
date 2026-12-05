@@ -3,6 +3,7 @@ import { INGESTION_MAX_ROWS } from './ingestion-progress';
 import { validRelayActionCandidate, type RelayActionCandidate } from './relay-action-target';
 
 export type IngestionCandidate = RelayActionCandidate & { statusId: string; observedAt: string };
+export type IngestionObservation = { candidate: IngestionCandidate; relayActors: string[] };
 const record = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
 const localId = (v: unknown): v is string => typeof v === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(v);
 export const MAX_INGESTION_PAGE = INGESTION_MAX_ROWS;
@@ -10,9 +11,9 @@ export const MAX_INGESTION_PAGE = INGESTION_MAX_ROWS;
 /** No content, personal engagement state, or grant is copied from the ingestion
  * account. These are lookup hints only, never authorization to publish.
  * The configured subscription set comes from the operator, not the timeline. */
-export function ingestionCandidates(rows: unknown, subscriptions: ReadonlySet<string>, observedAt: string): IngestionCandidate[] {
+export function ingestionObservations(rows: unknown, subscriptions: ReadonlySet<string>, observedAt: string): IngestionObservation[] {
   if (!Array.isArray(rows) || rows.length > MAX_INGESTION_PAGE || !Number.isFinite(Date.parse(observedAt))) return [];
-  const candidates = new Map<string, IngestionCandidate>();
+  const candidates = new Map<string, {candidate:IngestionCandidate; relayActors:Set<string>}>();
   const ambiguous = new Set<string>();
   for (const row of rows) {
     if (!record(row) || row.visibility !== 'public' || !record(row.account) || !record(row.reblog)) continue;
@@ -32,10 +33,18 @@ export function ingestionCandidates(rows: unknown, subscriptions: ReadonlySet<st
     const candidate = { objectId: post.uri, actorId: author.uri, handle: author.acct, statusId: post.id, observedAt };
     if (candidate.objectId.length > 2048 || candidate.actorId.length > 2048 || candidate.handle.length > 320 || !validRelayActionCandidate(candidate)) continue;
     const previous = candidates.get(candidate.objectId);
-    if (previous && (previous.statusId !== candidate.statusId || previous.actorId !== candidate.actorId || previous.handle.toLowerCase() !== candidate.handle.toLowerCase())) {
+    if (previous && (previous.candidate.statusId !== candidate.statusId || previous.candidate.actorId !== candidate.actorId || previous.candidate.handle.toLowerCase() !== candidate.handle.toLowerCase())) {
       ambiguous.add(candidate.objectId);
     }
-    if (!previous) candidates.set(candidate.objectId, candidate);
+    if (!previous) candidates.set(candidate.objectId, {candidate,relayActors:new Set([relay.actor])});
+    else previous.relayActors.add(relay.actor);
   }
-  return [...candidates.values()].filter(c => !ambiguous.has(c.objectId));
+  return [...candidates.values()].filter(c => !ambiguous.has(c.candidate.objectId))
+    .map(c=>({candidate:c.candidate,relayActors:[...c.relayActors].sort()}));
+}
+
+/** Compatibility projection: the rolling snapshot still contains only its
+ * five existing identity fields. Source membership lives in the index. */
+export function ingestionCandidates(rows: unknown, subscriptions: ReadonlySet<string>, observedAt: string): IngestionCandidate[] {
+  return ingestionObservations(rows,subscriptions,observedAt).map(o=>o.candidate);
 }
