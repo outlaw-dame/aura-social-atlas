@@ -1,0 +1,43 @@
+name: Atlas discovery checkpoint browser acceptance
+on:
+  pull_request:
+    paths:
+      - 'src/lib/semantic/discovery-checkpoint*.ts'
+      - 'src/lib/semantic/index-store.ts'
+      - 'src/lib/semantic/vectors.ts'
+      - 'src/lib/content-filter.ts'
+      - 'scripts/test-atlas-discovery-checkpoint-browser.mjs'
+      - 'scripts/fixtures/discovery-checkpoint-browser.ts'
+      - '.github/workflows/atlas-discovery-checkpoint-browser.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'src/lib/semantic/discovery-checkpoint*.ts'
+      - 'src/lib/semantic/index-store.ts'
+      - 'src/lib/semantic/vectors.ts'
+      - 'src/lib/content-filter.ts'
+      - 'scripts/test-atlas-discovery-checkpoint-browser.mjs'
+      - 'scripts/fixtures/discovery-checkpoint-browser.ts'
+      - '.github/workflows/atlas-discovery-checkpoint-browser.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  chromium:
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: '1.3.4'
+      - name: Locate runner browser
+        run: |
+          set -euo pipefail
+          browser="$(command -v chromium || command -v chromium-browser || command -v google-chrome)"
+          "$browser" --version
+          echo "ATLAS_TEST_CHROMIUM=$browser" >> "$GITHUB_ENV"
+      - name: Actual multi-tab IndexedDB and renderer-crash acceptance
+        run: bun scripts/test-atlas-discovery-checkpoint-browser.mjs
