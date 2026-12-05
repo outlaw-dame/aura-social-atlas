@@ -31,14 +31,15 @@ export function RelayInteraction({ ownerId, candidate, onClose, onOpen }: {
   }), [candidate.handle, candidate.actorId]);
   const visible = useVerifiedDiscoveryItems(items, subject);
   const cleared = visible.shown[0];
+  const statusId = cleared?.statusId;
   const checking = target.isFetching || (!!post && visible.status === 'checking');
   return <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-    {cleared?.statusId && !checking ?
+    {statusId && !checking ?
       <Button type="button" size="sm" variant="outline" onClick={() => {
         // No stale provider post seed: the ordinary owner-scoped thread
         // route fetches current content and supplies its existing actions.
-        if (onOpen) onOpen(cleared.statusId);
-        else openPost({ statusId: cleared.statusId });
+        if (onOpen) onOpen(statusId);
+        else openPost({ statusId });
         onClose();
       }}>Open conversation in Atlas</Button> :
       <span role="status">{checking ? 'Checking the original post…' :
