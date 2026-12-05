@@ -82,7 +82,7 @@ export function Discovery({ view = 'discover', profileSection, groupId }: { view
         <div className="mb-8 animate-float-up"><p className="mb-3 flex items-center gap-2 text-[10px] font-semibold uppercase text-muted-foreground"><span className="social-status-dot" />{view === 'discover' ? 'Discover the open social web' : 'A feed of your own'}</p><h1 className="font-serif text-4xl leading-tight sm:text-5xl">{title}</h1><p className="mt-3 text-sm text-muted-foreground">{view === 'discover' ? 'Find creators, fresh perspectives, and conversations beyond your usual circle.' : 'The latest from the voices you choose.'}</p></div>
         <div className="grid grid-cols-[minmax(0,1fr)] items-start gap-10 xl:grid-cols-[minmax(0,1fr)_260px]">
           <section aria-label={submitted ? 'Search results' : view === 'feeds' ? 'Feeds' : 'Discover'}>
-            {submitted ? <PostSearchResults q={submitted} /> : view === 'feeds' ? <FeedsView /> : <><GatewayDiscovery /><Spotlight /><RecentArticles /></>}
+            {submitted ? <PostSearchResults q={submitted} /> : view === 'feeds' ? <FeedsView /> : <><GatewayDiscovery onOpen={id => void navigate({ to: '/post/$id', params: { id } })} /><Spotlight /><RecentArticles /></>}
           </section>
           <aside aria-label="Creator discovery" className="border-t border-border pt-6 xl:border-t-0 xl:pt-0"><div className="mb-5 flex items-center justify-between"><h2 className="font-serif text-2xl italic">Voices to know</h2><Sparkles className="size-4 text-accent" /></div><VoicesToKnow /></aside>
         </div>
