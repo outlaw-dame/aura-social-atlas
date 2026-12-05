@@ -56,6 +56,7 @@ export async function sampleIngestionPages(
 ): Promise<Sample> {
   const rows: unknown[]=[];
   const seen=new Set<string>();
+  const seenIds=new Set<string>();
   let {anchor,head,cursor,pages,gap}=prior;
   const bootstrap=anchor===null;
   let limited=false;
@@ -68,10 +69,21 @@ export async function sampleIngestionPages(
   for(let i=0;i<INGESTION_MAX_PAGES;i++){
     if(cursor)seen.add(cursor);
     const page=await read(PAGE+(cursor?'&max_id='+encodeURIComponent(cursor):''));
-    if(page.status!==200 || !Array.isArray(page.data) || page.data.length>20)return {state:'unavailable'};
+    if(page.status!==200){
+      // A throttled later request cannot erase the authorized prefix. Keep
+      // the last successful cursor, never advance beyond the failed page.
+      if(i>0 && (page.status===429 || page.status===503)){
+        limited=true;
+        if(bootstrap){anchor=head;head=null;cursor=null;pages=0;}
+        return finish();
+      }
+      return {state:'unavailable'};
+    }
+    if(!Array.isArray(page.data) || page.data.length>20)return {state:'unavailable'};
     // Every wrapper must have an unambiguous local ID for watermark traversal.
     const ids=page.data.map(idOf);
-    if(ids.some(id=>id===null)||new Set(ids).size!==ids.length)return {state:'unavailable'};
+    if(ids.some(id=>id===null || seenIds.has(id))||new Set(ids).size!==ids.length)return {state:'unavailable'};
+    for(const id of ids)if(id)seenIds.add(id);
     if(head===null && ids.length)head=ids[0]!;
     const boundary=anchor===null?-1:ids.indexOf(anchor);
     rows.push(...(boundary>=0?page.data.slice(0,boundary):page.data));
