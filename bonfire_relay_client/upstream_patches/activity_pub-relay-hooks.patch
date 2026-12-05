@@ -205,7 +205,7 @@ new file mode 100644
 diff --git a/lib/federator/ap_publisher.ex b/lib/federator/ap_publisher.ex
 --- a/lib/federator/ap_publisher.ex
 +++ b/lib/federator/ap_publisher.ex
-@@ -163,9 +163,22 @@
+@@ -163,9 +163,23 @@
    * `actor`: the actor which is signing the message
    * `id`: the ActivityStreams URI of the message
    """
@@ -218,7 +218,8 @@ diff --git a/lib/federator/ap_publisher.ex b/lib/federator/ap_publisher.ex
 +  def publish_one(%{relay_required_signer: signer} = params) do
 +    with true <- is_binary(signer) and signer != "",
 +         {:ok, %Actor{ap_id: ^signer} = actor} <- Actor.get_cached(ap_id: signer),
-+         {:ok, %{"actor" => ^signer}} <- Jason.decode(params[:json] || "") do
++         json when is_binary(json) <- params[:json],
++         {:ok, %{"actor" => ^signer}} <- Jason.decode(json) do
 +      sign_and_publish_one(actor, params)
 +    else
 +      _ -> {:cancel, :relay_signer_unavailable}
@@ -231,7 +232,7 @@ diff --git a/lib/federator/ap_publisher.ex b/lib/federator/ap_publisher.ex
  
    def publish_one(%{actor_id: id, inbox: _inbox} = params) when is_binary(id) do
      with {:ok, actor} <- Actor.get_cached(id: id) do
-@@ -286,7 +299,9 @@
+@@ -286,7 +300,9 @@
      end
    end
  
@@ -242,7 +243,7 @@ diff --git a/lib/federator/ap_publisher.ex b/lib/federator/ap_publisher.ex
      digest = "SHA-256=" <> (:crypto.hash(:sha256, json) |> Base.encode64())
      date = Utils.format_date()
  
-@@ -344,9 +359,13 @@
+@@ -344,9 +360,13 @@
             }) do
        do_publish_one(params, date, digest, [{"signature", signature}])
      else
