@@ -84,10 +84,12 @@ export async function vectorsForText(uid: string, model: string, posts: readonly
 }
 
 /** Adds posts with their vectors, then trims the oldest past the cap. */
-export async function addToIndex<P>(uid: string, model: string, items: { id: string; vec: Float32Array; post: P }[]) {
-  if (!items.length) return;
+export async function addToIndex<P>(uid: string, model: string, items: { id: string; vec: Float32Array; post: P }[], isCurrent:()=>boolean=()=>true) {
+  if (!items.length || !isCurrent()) return;
   const at = Date.now();
   await run('readwrite', s => {
+    // Recheck after the asynchronous database open, before issuing writes.
+    if(!isCurrent())return;
     items.forEach((it, i) => s.put({ key: keyOf(uid, model, it.id), uid, model, id: it.id, at: at + i, vec: it.vec, post: it.post } satisfies IndexedPost<P>));
     const count = s.index('index').count(range(uid, model));
     count.onsuccess = () => {
