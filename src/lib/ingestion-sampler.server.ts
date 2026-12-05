@@ -1,6 +1,7 @@
 import { ingestionCandidates, type IngestionCandidate } from './ingestion-candidates';
 import { FEDIBUZZ_HOST, tagRelay } from './fedibuzz';
 import { fullAcct } from './fedizen-feed';
+import { ingestionSnapshotEnabled, ingestionConfigDigest, claimIngestionSnapshot, finishIngestionSnapshot } from './ingestion-snapshot.server';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const CURSOR = /^[A-Za-z0-9_.~=-]{1,512}$/;
@@ -84,7 +85,7 @@ export class IngestionSampler {
 
 async function sampleConfiguredIngestion(): Promise<Sample> {
   const config = ingestionConfig(process.env);
-  if (!config) return { state: 'disabled' };
+  if (!config || !ingestionSnapshotEnabled()) return { state: 'disabled' };
   const [{ ownerWitnessEnabled }, { sharedFedizenBudgetEnabled }] = await Promise.all([
     import('./fedizen-owner-batch-witness.server'), import('./fedizen-shared-budget.server'),
   ]);
@@ -93,15 +94,20 @@ async function sampleConfiguredIngestion(): Promise<Sample> {
   const { tokenFor, fedizenGet } = await import('./fedizen.server');
   const grant = await tokenFor(config.owner);
   if (!grant || !ingestionGrantAllowed(config, grant)) return { state: 'unavailable' };
+  const digest = await ingestionConfigDigest(config);
+  const ticket = await claimIngestionSnapshot(digest);
+  if (!ticket) return { state: 'deferred' };
   const { ownerPersonalRead } = await import('./owner-personal-read.server');
   const result = await ownerPersonalRead(config.owner, grant, () => sampleIngestionPages(
     path => fedizenGet(grant.access_token, path, { background: true, freshProvider: true }),
     config.subscriptions, new Date().toISOString(),
   ));
-  return result.ok ? result.value : { state: 'unavailable' };
+  const sample = result.ok ? result.value : { state: 'unavailable' as const };
+  const published = await finishIngestionSnapshot(digest, ticket, sample.state === 'ready' ? { candidates: sample.candidates, limited: sample.limited } : null);
+  return published ? sample : { state: 'unavailable' };
 }
 
 const sampler = new IngestionSampler(sampleConfiguredIngestion);
-// Internal worker entry only. No HTTP endpoint, scheduler, storage write,
-// public cache publication or user impersonation is introduced here.
+// Internal worker entry only. No HTTP endpoint, scheduler or user-facing
+// publication. Writes only identity hints under the gated SQL lease.
 export const runConfiguredIngestionSample = () => sampler.run();
