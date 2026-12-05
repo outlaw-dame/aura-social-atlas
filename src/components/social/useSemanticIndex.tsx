@@ -8,6 +8,7 @@ import type { Similar } from '@/lib/filter-engine';
 import { localEmbed, localState, localSupported, onLocalState, startLocal, stopLocal, type LocalState } from '@/lib/semantic/local-embedder';
 import { useAtlasAuth } from './AuthState';
 import { useAiRunner } from './useIntelligence';
+import { semanticSessionEpoch, semanticSessionCurrent } from '@/lib/semantic/session-fence';
 import { EMBEDDING_INDEX_KEYS } from '@/lib/semantic/embedding-keys';
 
 /**
@@ -66,11 +67,20 @@ const EMBEDDING_KEYS: Record<string, string> = EMBEDDING_INDEX_KEYS;
 
 const queue = new Map<string, FedizenPost>();
 let flushing = false;
-let current: { uid: string; s: Semantic } | null = null;
+type IndexScope={uid:string;epoch:number;model:string;engine:Engine;s:Semantic};
+let current:IndexScope|null=null;
+const scopeCurrent=(scope:IndexScope)=>current===scope&&semanticSessionCurrent(scope.uid,scope.epoch)&&scope.s.ready;
+function configureIndex(uid:string|undefined,s:Semantic){
+  const epoch=uid?semanticSessionEpoch(uid):null;
+  if(!uid||epoch===null||!s.model||!s.engine||!s.ready){current=null;queue.clear();return;}
+  if(current?.uid===uid&&current.epoch===epoch&&current.model===s.model&&current.engine===s.engine){current.s=s;return;}
+  queue.clear();current={uid,epoch,model:s.model,engine:s.engine,s};
+}
 
 /** Queues a post shown in a feed for the index (no-op unless an engine is ready). Direct messages never are. */
 export function queueForIndex(p: FedizenPost) {
-  if (!current?.s.ready || !p.statusId || p.visibility === 'direct' || queue.has(p.id)) return;
+  if (!current || !scopeCurrent(current) || !p.statusId || p.visibility === 'direct') return;
+  // Same-ID edits replace queued text; exact-input checks guard stored vectors.
   queue.set(p.id, p);
   if (queue.size > 200) queue.delete(queue.keys().next().value as string);
   void flush();
@@ -81,18 +91,22 @@ async function flush() {
   flushing = true;
   try {
     const store = await import('@/lib/semantic/index-store');
-    while (queue.size && current?.s.ready && current.s.model) {
+    while (queue.size && current && scopeCurrent(current)) {
+      const scope=current;
       await new Promise(r => setTimeout(r, 1500));
-      const { uid, s } = current ?? {};
-      if (!uid || !s?.model) break;
+      if(!scopeCurrent(scope))continue;
+      const {uid,model,s}=scope;
       const batch = [...queue.values()].slice(0, 16);
       batch.forEach(p => queue.delete(p.id));
-      const have = await store.indexed(uid, s.model, batch.map(p => p.id));
-      const todo = batch.filter(p => !have.has(p.id)).map(p => ({ p, text: postText(p, 1500) })).filter(x => x.text.length >= 12);
+      const texts=batch.map((p,n)=>({p,n,id:p.id,text:postText(p,1500)}));
+      const have=await store.vectorsForText(uid,model,texts);
+      if(!scopeCurrent(scope))continue;
+      const todo=texts.filter(x=>!have.has(x.n)&&x.text.length>=12);
       if (!todo.length) continue;
       const vecs = await s.embed(todo.map(x => x.text), 'document');
-      if (!vecs || vecs.length !== todo.length) break; // the engine failed: stop until the next post is shown
-      await store.addToIndex(uid, s.model, todo.map((x, i) => ({ id: x.p.id, vec: vecs[i], post: x.p })));
+      if(!scopeCurrent(scope))continue;
+      if (!vecs || vecs.length !== todo.length || !vecs.every(validVector)) break; // the engine failed: stop until the next post is shown
+      await store.addToIndex(uid,model,todo.map((x,i)=>({id:x.p.id,vec:vecs[i]!,post:x.p})),()=>scopeCurrent(scope));
     }
   } catch { /* storage blocked or full: the index is a convenience */ } finally { flushing = false; }
 }
@@ -108,7 +122,8 @@ export function SemanticIndexer() {
     if (s.engine === 'device' && localSupported()) startLocal();
     if (s.engine !== 'device') stopLocal();
   }, [s.engine]);
-  useEffect(() => { current = user ? { uid: user.id, s } : null; if (current?.s.ready) void flush(); }, [user, s]);
+  useEffect(() => { configureIndex(user?.id,s); if(current)void flush(); },[user?.id,s]);
+  useEffect(()=>()=>{current=null;queue.clear();},[]);
   return null;
 }
 
