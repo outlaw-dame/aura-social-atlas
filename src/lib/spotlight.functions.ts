@@ -196,3 +196,39 @@ export const getViewerSpotlight = createServerFn({ method: 'POST' })
     return authorized.ok ? authorized.value : { items: [], moderation: null };
   });
 
+
+/** Supplemental ingestion stories. Separate from ordinary Spotlight sampling:
+ * a slow source never prevents other independently cleared content loading.
+ * Only the actual reader's grant reads native original objects. */
+export const getViewerIngestionSpotlight = createServerFn({method:'POST'})
+  .middleware([requireSupabaseAuth])
+  .inputValidator(data=>z.object({expectedAtlasUserId:z.string().uuid()}).strict().parse(data))
+  .handler(async({data,context}):Promise<import('./ingestion-spotlight').IngestionSpotlightResult>=>{
+    assertFedizenSessionIntent(data.expectedAtlasUserId,context.userId);
+    const empty={items:[],moderation:null} as const;
+    if(process.env.ATLAS_INGESTION_SPOTLIGHT!=='verified')return {...empty,items:[]};
+    const {ingestionConfig}=await import('./ingestion-sampler.server');
+    const config=ingestionConfig(process.env);
+    if(!config || config.owner===context.userId)return {...empty,items:[]};
+    const {ingestionConfigDigest,readIngestionSnapshot}=await import('./ingestion-snapshot.server');
+    const snapshot=await readIngestionSnapshot(await ingestionConfigDigest(config));
+    if(!snapshot)return {items:[],moderation:null,sourceUnavailable:true};
+    const {tokenFor,fedizenGet}=await import('./fedizen.server');
+    const connected=await tokenFor(context.userId);
+    if(!connected)return {items:[],moderation:null};
+    const {ownerPersonalRead}=await import('./owner-personal-read.server');
+    const authorized=await ownerPersonalRead(context.userId, connected, async ()=>{
+      const {readDiscoveryOwnerPolicy}=await import('./discovery-owner-policy.server');
+      const evidence=await readDiscoveryOwnerPolicy(context.userId,connected);
+      if(!evidence || evidence.policy.domainCoverage!=='complete' || !evidence.isCurrent())
+        return {items:[],moderation:null,coverageLimited:true} as const;
+      const {hydrateIngestionCandidates}=await import('./ingestion-hydration.server');
+      const {ingestionSpotlightEntries,rotateIngestionHints}=await import('./ingestion-spotlight');
+      const hydrated=await hydrateIngestionCandidates(rotateIngestionHints(snapshot.candidates,context.userId,Date.now()),[],evidence,
+        path=>fedizenGet(connected.access_token,path,{background:true,freshProvider:true}));
+      const items=ingestionSpotlightEntries(hydrated.rows);
+      if(!evidence.isCurrent())return {items:[],moderation:null} as const;
+      return {items,moderation:true as const,sourceUnavailable:hydrated.unavailable,coverageLimited:snapshot.limited||hydrated.limited};
+    });
+    return authorized.ok ? authorized.value : {items:[],moderation:null};
+  });
