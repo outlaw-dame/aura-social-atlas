@@ -19,7 +19,7 @@ export function ingestionConfig(env: Record<string, string | undefined>): Config
   const owner = env.ATLAS_INGESTION_OWNER_ID ?? '';
   const handle = env.ATLAS_INGESTION_HANDLE ?? '';
   const raw = env.ATLAS_INGESTION_RELAY_ACTORS ?? '';
-  if (env.ATLAS_INGESTION_SAMPLE !== 'verified' || !UUID.test(owner) ||
+  if (env.ATLAS_INGESTION_CONSENT !== 'enabled' || env.ATLAS_INGESTION_SAMPLE !== 'verified' || !UUID.test(owner) ||
       handle !== fullAcct(handle) || !handle.endsWith('@fedizen.net') ||
       raw.length > 8192) return null;
   const actors = raw.split(',').map(s => s.trim());
