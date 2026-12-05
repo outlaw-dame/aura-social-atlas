@@ -142,15 +142,23 @@ $$;
 -- Exact topic/instance membership or origin-host selection. A bounded
 -- keyset page, not an offset scan or per-reader table of copied objects.
 CREATE FUNCTION public.atlas_ingestion_index_page(p_config text,p_relay text DEFAULT NULL,p_origin text DEFAULT NULL,
-  p_limit integer DEFAULT 20,p_before timestamptz DEFAULT NULL,p_before_key text DEFAULT NULL)
+  p_limit integer DEFAULT 20,p_before text DEFAULT NULL,p_before_key text DEFAULT NULL)
 RETURNS jsonb LANGUAGE plpgsql STABLE SECURITY INVOKER SET search_path='' AS $$
-DECLARE result jsonb; n integer;
+DECLARE result jsonb; before_at timestamptz;
 BEGIN
   IF p_config IS NULL OR p_config !~ '^[a-f0-9]{64}$' OR p_limit IS NULL OR p_limit NOT BETWEEN 1 AND 40 OR
      (p_relay IS NOT NULL AND (p_origin IS NOT NULL OR NOT public.atlas_ingestion_relay_valid(p_relay))) OR
      (p_origin IS NOT NULL AND (length(p_origin) NOT BETWEEN 1 AND 253 OR p_origin !~ '^[a-z0-9.-]+$')) OR
      ((p_before IS NULL)<>(p_before_key IS NULL)) OR
      (p_before_key IS NOT NULL AND p_before_key !~ '^[a-f0-9]{64}$') THEN RETURN NULL; END IF;
+  -- Keep timestamp text through PostgREST and SQL drivers: JavaScript Date
+  -- rounds to milliseconds and can silently skip a tied microsecond page.
+  IF p_before IS NOT NULL THEN
+    IF length(p_before)>40 THEN RETURN NULL; END IF;
+    BEGIN before_at:=p_before::timestamptz;
+    EXCEPTION WHEN invalid_datetime_format OR datetime_field_overflow THEN RETURN NULL; END;
+    IF NOT isfinite(before_at) THEN RETURN NULL; END IF;
+  END IF;
   -- No live snapshot -> no discovery, even though identities are retained.
   IF NOT EXISTS(SELECT 1 FROM public.atlas_lookup_cache WHERE kind='ingestion' AND key='fedizen:v2'
     AND value->>'config'=p_config AND (value->>'snapshot_until')::timestamptz>statement_timestamp()) THEN RETURN NULL; END IF;
@@ -158,13 +166,13 @@ BEGIN
     SELECT o.candidate,o.object_key,o.seen_at FROM public.atlas_ingestion_objects o
     WHERE p_relay IS NULL AND o.config=p_config AND NOT o.conflicted AND (p_origin IS NULL OR o.origin_host=p_origin)
       AND o.seen_at>statement_timestamp()-interval '24 hours'
-      AND (p_before IS NULL OR (o.seen_at,o.object_key)<(p_before,decode(p_before_key,'hex')))
+      AND (p_before IS NULL OR (o.seen_at,o.object_key)<(before_at,decode(p_before_key,'hex')))
     UNION ALL
     SELECT o.candidate,s.object_key,s.seen_at FROM public.atlas_ingestion_sources s
     JOIN public.atlas_ingestion_objects o USING(config,object_key)
     WHERE p_relay IS NOT NULL AND s.config=p_config AND s.relay_actor=p_relay AND NOT o.conflicted
       AND s.seen_at>statement_timestamp()-interval '24 hours'
-      AND (p_before IS NULL OR (s.seen_at,s.object_key)<(p_before,decode(p_before_key,'hex')))
+      AND (p_before IS NULL OR (s.seen_at,s.object_key)<(before_at,decode(p_before_key,'hex')))
     ORDER BY seen_at DESC,object_key DESC LIMIT p_limit+1
   ), selected AS (
     SELECT * FROM page ORDER BY seen_at DESC,object_key DESC LIMIT p_limit
@@ -179,8 +187,8 @@ END;
 $$;
 REVOKE ALL ON FUNCTION public.atlas_ingestion_relay_valid(text),
   public.atlas_ingestion_index_finish(text,uuid,jsonb,boolean,jsonb,jsonb),
-  public.atlas_ingestion_index_page(text,text,text,integer,timestamptz,text) FROM PUBLIC,anon,authenticated;
+  public.atlas_ingestion_index_page(text,text,text,integer,text,text) FROM PUBLIC,anon,authenticated;
 GRANT EXECUTE ON FUNCTION public.atlas_ingestion_relay_valid(text),
   public.atlas_ingestion_index_finish(text,uuid,jsonb,boolean,jsonb,jsonb),
-  public.atlas_ingestion_index_page(text,text,text,integer,timestamptz,text) TO service_role;
+  public.atlas_ingestion_index_page(text,text,text,integer,text,text) TO service_role;
 COMMIT;
