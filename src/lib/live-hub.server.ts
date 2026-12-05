@@ -34,6 +34,7 @@
  */
 import { DurableStream } from '@durable-streams/client';
 import { openUpstream, type Outgoing } from './live.server';
+import { ingestionLiveEnabled, readIngestionLiveRevision } from './ingestion-live-revision.server';
 import { onModerationInvalidated } from './moderation-change.server';
 import { onLocalOwnerConnectionChange } from './owner-connection-change.server';
 import { liveMayPublish, type LiveOwnerAuthority } from './live-owner-authority.server';
@@ -92,6 +93,7 @@ type Hub = {
   poll: { on: boolean; timer: ReturnType<typeof setTimeout> | null; delay: number; last: number; seen: string[] | null; running: boolean };
   /** Conversations open in a tab, by status id (watchConversation). */
   watched: Map<string, Watch>;
+  discoveryRevision?: string | null;
 };
 /** `sig`: what the last read found (null before one); `subs`: each tab's lease (its id → until when). */
 type Watch = { subs: Map<string, number>; sig: string | null; timer: ReturnType<typeof setTimeout> | null; delay: number; last: number; running: boolean };
@@ -493,6 +495,21 @@ let config: { base: string; token: string } | null = null;
  */
 const idle = (h: Hub, now: number) => now - h.lastRead > (h.readers > 0 ? 2 * ROTATE_MS : IDLE_MS);
 
+let discoverySweep:Promise<void>|null=null;
+function reconcileDiscoveryHubs(){
+  if(discoverySweep||!hubs.size||!ingestionLiveEnabled())return;
+  const task=readIngestionLiveRevision().then(revision=>{
+    for(const h of hubs.values()){
+      if(h.closed||h.discoveryRevision===revision)continue;
+      h.discoveryRevision=revision;
+      // Public revision metadata only. Existing owner stream admission and
+      // read fences remain authoritative; this cannot grant access to posts.
+      append(h,{type:'discovery-revision',revision});
+    }
+  }).catch(()=>undefined).finally(()=>{if(discoverySweep===task)discoverySweep=null;});
+  discoverySweep=task;
+}
+
 function sweep() {
   const now = hubDeps.now();
   for (const h of [...hubs.values()]) {
@@ -500,6 +517,7 @@ function sweep() {
     if (config && now - h.createdAt > ROTATE_MS) rotate(h, config);
     if (h.connectedAt && now - h.connectedAt > RENEW_MS && h.upstreams.size === 1 && !h.retry) { h.connectedAt = now; connect(h, true); }
   }
+  reconcileDiscoveryHubs();
   if (!hubs.size && sweeper) { clearInterval(sweeper); sweeper = null; }
 }
 
