@@ -118,6 +118,11 @@ try {
   const longTicket=await claim(a,B);assert.ok(longTicket);
   assert.equal(await indexFinish(b,B,longTicket,[],[{candidate:long,relayActors:[instance]}]),true);
   assert.deepEqual((await indexPage(b,B,instance)).candidates,[long]);
+  const port={...row,objectId:'https://MASTODON.SOCIAL:443/port',actorId:'HTTPS://Mastodon.Social:443/users/a',statusId:'port',observedAt:new Date().toISOString()};
+  await expire();
+  const portTicket=await claim(a,B);assert.ok(portTicket);
+  assert.equal(await indexFinish(b,B,portTicket,[],[{candidate:port,relayActors:[instance]}]),true);
+  assert.ok((await indexPage(b,B,instance)).candidates.some(v=>v.objectId===port.objectId));
   // A high-volume origin must not evict an older, still-live niche member.
   const quiet={...row,objectId:'https://mastodon.social/niche',statusId:'quiet',observedAt:new Date().toISOString()};
   await a.unsafe("INSERT INTO public.atlas_ingestion_objects(config,object_key,candidate,origin_host,seen_at) VALUES($1,sha256(convert_to($2,'UTF8')),$3::jsonb,'mastodon.social',clock_timestamp()-interval '2 hours')",[B,quiet.objectId,a.json(quiet)]);
