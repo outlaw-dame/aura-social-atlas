@@ -20,10 +20,10 @@ hashtag/instance rules. It lives in the Atlas repo because no writable
     pass. The admin LiveComponent is compiled and render-tested with
     Phoenix LiveView 1.x.
 - `Federation.Bonfire` is **fail-closed and capability-gated**. Until
-  `ActivityPub.RelayHooks.version() == 1` and `Incoming.receive_relayed/2`
+  `ActivityPub.RelayHooks.version() == 2` and `Incoming.receive_relayed/2`
   exist (see `upstream_patches/`), every call returns
   `{:error, {:upstream_hook_required, _}}`.
-- The upstream patches apply with zero fuzz to the **RC.1 app-lockfile
+- The original version-1 upstream patches applied with zero fuzz to the **RC.1 app-lockfile
   dependency revisions** (2026-11-06); all four patched Elixir files parse.
   Older HEAD checks are historical. Full Community compilation, Surface
   integration and runtime federation remain **unverified**.
@@ -38,6 +38,10 @@ hashtag/instance rules. It lives in the Atlas repo because no writable
   actor-resolver setting between test modules was fixed with teardown/reset;
   federation and production code were unchanged. Full host integration
   remains unverified.
+
+### December 4 signed-delivery hardening
+
+Version 2 requires a canonical signer on relay-specific publisher jobs and cancels missing/mismatched signers and failed signatures. The isolated pinned-patch CI checks actual changed clauses. This is not full-host verification; ingest authentication, relay/group semantics, queued subscription withdrawal and provider image provenance remain blockers. No live flags or Fedizen deployment have changed.
 
 ### Remaining integration steps (in order)
 
