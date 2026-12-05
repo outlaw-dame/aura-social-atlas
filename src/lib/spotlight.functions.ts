@@ -215,8 +215,9 @@ export const getViewerIngestionSpotlight = createServerFn({method:'POST'})
     const {ingestionConfig}=await import('./ingestion-sampler.server');
     const config=ingestionConfig(process.env);
     if(!config || config.owner===context.userId)return {...empty,items:[]};
-    const {ingestionConfigDigest,readIngestionSnapshot}=await import('./ingestion-snapshot.server');
-    const snapshot=await readIngestionSnapshot(await ingestionConfigDigest(config));
+    const {ingestionConfigDigest}=await import('./ingestion-snapshot.server');
+    const {selectIngestionCandidates}=await import('./ingestion-selection.server');
+    const snapshot=await selectIngestionCandidates(await ingestionConfigDigest(config),config.subscriptions,{kind:'recent'});
     if(!snapshot)return {items:[],moderation:null,sourceUnavailable:true};
     const {tokenFor,fedizenGet}=await import('./fedizen.server');
     const connected=await tokenFor(context.userId);
