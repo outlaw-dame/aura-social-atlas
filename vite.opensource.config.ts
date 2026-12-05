@@ -17,7 +17,7 @@ export default defineConfig({
   plugins: [
     tsconfigPaths(),
     tailwindcss(),
-    nitro({ preset: 'node-server' }),
+    nitro({ preset: 'node-server', plugins: ['./src/lib/ingestion-runtime.server.ts'] }),
     tanstackStart({
       // Preserve Atlas's HTTP error-boundary and security-header wrapper,
       // rather than replacing it with TanStack Start's bare server entry.
