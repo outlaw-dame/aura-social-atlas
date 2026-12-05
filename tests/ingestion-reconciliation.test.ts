@@ -34,6 +34,21 @@ describe('ingestion reconciliation',()=>{
       expect(qc.getQueryData(key)).toEqual({items:[],moderation:null});
     }finally{qc.clear();}
   });
+  test('a newer revision cannot undo pending withdrawal of expired data',async()=>{
+    const qc=new QueryClient();
+    const key=['spotlight-viewer','owner-a','ingestion'];
+    qc.setQueryData(key,{items:['expired'],moderation:true});
+    const cancel=qc.cancelQueries.bind(qc);
+    let release!:()=>void;
+    qc.cancelQueries=async(...args)=>{await new Promise<void>(r=>{release=r});await cancel(...args);};
+    const reconcile=createIngestionReconciler(qc,'owner-a');
+    try{
+      const withdrawing=reconcile.receive(null);
+      await reconcile.receive(a);
+      release();await withdrawing;
+      expect(qc.getQueryData(key)).toEqual({items:[],moderation:null});
+    }finally{qc.clear();}
+  });
   test('no new query or provider request for unseen owners or malformed events',async()=>{
     const qc=new QueryClient();
     const reconcile=createIngestionReconciler(qc,'owner-a');
