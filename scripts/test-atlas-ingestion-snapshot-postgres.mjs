@@ -33,10 +33,12 @@ try {
   assert.equal(await finish(b,B,t,[row]),false);
   assert.equal(await finish(b,A,t,[row],{...pending,pages:60},true),false);
   assert.equal(await finish(b,A,t,[row],{...pending,head:null},true),false);
-  const pool=Array.from({length:240},(_,i)=>({...row,objectId:'https://mastodon.social/'+i+'x'.repeat(38),statusId:'native'+i}));
+  const pool=Array.from({length:240},(_,i)=>({...row,objectId:'https://mastodon.social/'+i,statusId:'native'+i}));
   // Pad within the compact 48KB budget until JSONB whitespace crosses the
   // previous 50KB SQL ceiling; prove that the actual row still fits.
-  for(let i=0;Buffer.byteLength(JSON.stringify(pool))<47_800;i=(i+1)%pool.length)pool[i].objectId+='x';
+  const pad=47_800-Buffer.byteLength(JSON.stringify(pool));
+  assert.ok(pad>=0);
+  pool.forEach((v,i)=>{v.objectId+='x'.repeat(Math.floor(pad/pool.length)+(i<pad%pool.length?1:0));});
   assert.ok(Buffer.byteLength(JSON.stringify(pool))<=48_000);
   const bytes=(await a.unsafe('SELECT octet_length($1::jsonb::text) AS n',[a.json(pool)]))[0].n;
   assert.ok(bytes>50_000 && bytes<=53_000);
