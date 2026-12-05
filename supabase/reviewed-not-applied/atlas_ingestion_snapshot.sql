@@ -51,7 +51,7 @@ BEGIN
     IF (p_progress->>'pages')::integer>=60 OR
        (p_progress->'anchor'<>'null'::jsonb AND (jsonb_typeof(p_progress->'anchor')<>'string' OR (p_progress->>'anchor') !~ '^[A-Za-z0-9_-]{1,64}$')) OR
        (p_progress->'head'<>'null'::jsonb AND (jsonb_typeof(p_progress->'head')<>'string' OR (p_progress->>'head') !~ '^[A-Za-z0-9_-]{1,64}$')) OR
-       (p_progress->'cursor'<>'null'::jsonb AND (jsonb_typeof(p_progress->'cursor')<>'string' OR (p_progress->>'cursor') !~ '^[A-Za-z0-9_.~=%-]{1,512}$')) THEN RETURN false; END IF;
+       (p_progress->'cursor'<>'null'::jsonb AND (jsonb_typeof(p_progress->'cursor')<>'string' OR (p_progress->>'cursor') !~ '^[A-Za-z0-9_.~=%-]+$' OR length(p_progress->>'cursor') NOT BETWEEN 1 AND 512)) THEN RETURN false; END IF;
     IF (p_progress->'cursor'='null'::jsonb AND (p_progress->'head'<>'null'::jsonb OR (p_progress->>'pages')::integer<>0)) OR
        (p_progress->'cursor'<>'null'::jsonb AND (p_progress->'anchor'='null'::jsonb OR p_progress->'head'='null'::jsonb OR (p_progress->>'pages')::integer<1)) OR
        (NOT p_limited AND (p_progress->'cursor'<>'null'::jsonb OR p_progress->'gap'='true'::jsonb)) THEN RETURN false; END IF;
