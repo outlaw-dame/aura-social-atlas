@@ -5,7 +5,7 @@ BEGIN;
 CREATE TABLE public.atlas_ingestion_objects (
   config text NOT NULL CHECK (config ~ '^[a-f0-9]{64}$'),
   object_key bytea NOT NULL CHECK (octet_length(object_key)=32),
-  candidate jsonb NOT NULL CHECK (jsonb_typeof(candidate)='object' AND octet_length(candidate::text)<=6000),
+  candidate jsonb NOT NULL CHECK (jsonb_typeof(candidate)='object' AND octet_length(candidate::text)<=17000),
   origin_host text NOT NULL CHECK (length(origin_host) BETWEEN 1 AND 253),
   seen_at timestamptz NOT NULL,
   conflicted boolean NOT NULL DEFAULT false,
@@ -56,7 +56,7 @@ BEGIN
     IF jsonb_typeof(c)<>'object' OR NOT(c ?& ARRAY['objectId','actorId','handle','statusId','observedAt']) OR
        (c-ARRAY['objectId','actorId','handle','statusId','observedAt'])<>'{}'::jsonb OR
        EXISTS(SELECT 1 FROM jsonb_each(c) WHERE jsonb_typeof(value)<>'string') THEN RETURN false; END IF;
-    IF length(c->>'objectId') NOT BETWEEN 1 AND 2048 OR length(c->>'actorId') NOT BETWEEN 1 AND 2048 OR
+    IF octet_length(c::text)>17000 OR length(c->>'objectId') NOT BETWEEN 1 AND 2048 OR length(c->>'actorId') NOT BETWEEN 1 AND 2048 OR
        length(c->>'handle') NOT BETWEEN 1 AND 320 OR (c->>'statusId') !~ '^[A-Za-z0-9_-]{1,64}$' OR
        length(c->>'observedAt') NOT BETWEEN 20 AND 32 THEN RETURN false; END IF;
     host:=lower(split_part(regexp_replace(c->>'handle','^@',''),'@',2));
