@@ -3,7 +3,8 @@ import { compileDiscoveryModeration, type SpotlightModeration } from './spotligh
 import type { IngestionCandidate } from './ingestion-candidates';
 
 const ID = /^[A-Za-z0-9_-]{1,64}$/;
-const MAX_HINTS = 40;
+import { INGESTION_MAX_HINTS } from './ingestion-progress';
+const MAX_HINTS = INGESTION_MAX_HINTS;
 export const MAX_NEW_HYDRATIONS = 3;
 type NativeRead = (path: string) => Promise<{ status: number; data: unknown[] }>;
 type Evidence = { policy: SpotlightModeration; isCurrent: () => boolean };
