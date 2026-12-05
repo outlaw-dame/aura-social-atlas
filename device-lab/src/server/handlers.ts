@@ -535,6 +535,7 @@ export const spotlight: Impl<typeof Spotlight> = {
   getSpotlightTrends: () => ({ items: [] }),
   getHiddenAccounts: () => ({ state: 'ready' as const, accounts: [...blocked, ...muted].map(p => p.handle.replace(/^@/, '').toLowerCase()), policy:labSpotlightPolicy() }),
   getViewerSpotlight: () => ({items:[],moderation:labSpotlightPolicy()}),
+  getViewerIngestionJournal: () => ({state:'reset' as const}),
   getViewerIngestionSpotlight: () => ({
     moderation:true as const, items:[{
       item:{id:'lab-ingestion-story',source:'Bonfire' as const,title:'Community gardens share practical lessons',description:'A sample discussion of growing food in shared public spaces.',url:'https://example.org/gardens',provider:'Sample community',reason:'recent' as const,kind:'link' as const,sourceComplete:true,sourceAccounts:[{id:'lab-ingestion-author',handle:'sample@fedizen.net',actorUrl:'https://fedizen.net/pub/actors/lab-sample'}]},

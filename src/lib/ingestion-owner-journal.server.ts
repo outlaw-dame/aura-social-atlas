@@ -1,0 +1,92 @@
+/** Authenticated, withdrawal-only journal projection. A signed receipt is
+ * not authorization; current grant/session/policy checks remain mandatory.
+ * No browser-provided candidate hashes or global additions are returned. */
+import {createHmac,timingSafeEqual} from 'node:crypto';
+import type {SpotlightModeration} from './spotlight-curation';
+import {MAX_JOURNAL_STEPS,parseIngestionJournalStep} from './ingestion-journal.server';
+const HASH=/^[a-f0-9]{64}$/;
+const UUID=/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+const hash=(v:unknown):v is string=>typeof v==='string'&&HASH.test(v);
+const uuid=(v:unknown):v is string=>typeof v==='string'&&UUID.test(v);
+const record=(v:unknown):v is Record<string,unknown>=>v!==null&&typeof v==='object'&&!Array.isArray(v);
+const validKey=(key:Uint8Array)=>key instanceof Uint8Array&&key.length===32;
+export const OWNER_JOURNAL_RECEIPT_MS=120_000;
+const MAX_RECEIPT_IDS=3,MAX_POLICY_ITEMS=8192,MAX_POLICY_CHARS=262144;
+type Proof={v:1;scope:string;revision:string;identities:string[];expiresAt:number};
+export type OwnerJournalResponse=
+  |{state:'reset'}
+  |{state:'current';revision:string}
+  |{state:'delta';previous:string;revision:string;withdraw:string[];needsRead:true;receipt:string};
+const mac=(key:Uint8Array,purpose:string,value:string)=>createHmac('sha256',key).update(purpose+'\0'+value,'utf8').digest('hex');
+/** Bind to the exact current authenticated session, canonical OAuth grant,
+ * ingestion config and complete server moderation policy, not a client hash. */
+export function ownerJournalScope(key:Uint8Array,input:{owner:unknown;session:unknown;generation:unknown;grantHash:unknown;config:unknown;policy:SpotlightModeration}):string|null{
+  if(!validKey(key)||!uuid(input.owner)||!uuid(input.session)||!uuid(input.generation)||!hash(input.grantHash)||!hash(input.config)||input.policy?.domainCoverage!=='complete')return null;
+  const policy=input.policy;
+  const lists=[policy.blockedHandles,policy.mutedHandles,policy.blockedIds,policy.mutedIds,policy.blockedDomains];
+  let chars=0;
+  for(const list of lists){
+    if(!Array.isArray(list)||list.length>MAX_POLICY_ITEMS)return null;
+    for(const item of list){if(typeof item!=='string'||item.length>512)return null;chars+=item.length+1;if(chars>MAX_POLICY_CHARS)return null;}
+  }
+  const canonical=lists.map(list=>[...new Set(list)].sort());
+  return mac(key,'atlas-owner-journal-scope-v1',JSON.stringify([input.owner,input.session,input.generation,input.grantHash,input.config,canonical]));
+}
+function validProof(value:unknown,now:number):value is Proof{
+  return record(value)&&Object.keys(value).length===5&&value.v===1&&hash(value.scope)&&hash(value.revision)&&
+    Array.isArray(value.identities)&&value.identities.length<=MAX_RECEIPT_IDS&&value.identities.every(hash)&&new Set(value.identities).size===value.identities.length&&
+    typeof value.expiresAt==='number'&&Number.isSafeInteger(value.expiresAt)&&value.expiresAt>now&&value.expiresAt<=now+OWNER_JOURNAL_RECEIPT_MS;
+}
+function seal(key:Uint8Array,proof:Proof):string{
+  const payload=Buffer.from(JSON.stringify(proof),'utf8').toString('base64url');
+  return payload+'.'+mac(key,'atlas-owner-journal-receipt-v1',payload);
+}
+/** Internal issuer: callers pass ONLY hashes derived from verified native
+ * public rows and exact committed rolling membership. Never a client list. */
+export function mintOwnerJournalReceipt(key:Uint8Array,scope:string,revision:string,identities:readonly string[],expiresAt:number,now=Date.now()):string|null{
+  if(!validKey(key)||!identities.length||identities.length>MAX_RECEIPT_IDS)return null;
+  const proof:Proof={v:1,scope,revision,identities:[...identities],expiresAt};
+  return validProof(proof,now)?seal(key,proof):null;
+}
+export function verifyOwnerJournalReceipt(key:Uint8Array,receipt:unknown,now=Date.now()):Proof|null{
+  if(!validKey(key)||typeof receipt!=='string'||receipt.length>1024)return null;
+  const m=/^([A-Za-z0-9_-]+)\.([a-f0-9]{64})$/.exec(receipt);
+  if(!m)return null;
+  const [,payload,signature]=m;
+  if(!timingSafeEqual(Buffer.from(signature,'hex'),Buffer.from(mac(key,'atlas-owner-journal-receipt-v1',payload),'hex')))return null;
+  try{
+    const bytes=Buffer.from(payload,'base64url');
+    if(bytes.toString('base64url')!==payload)return null;
+    const proof:unknown=JSON.parse(bytes.toString('utf8'));
+    return validProof(proof,now)?proof:null;
+  }catch{return null;}
+}
+/** Reconcile at most four exact journal probes. A gap, timeout, expired
+ * receipt, scope change or ambiguous chain resets to a fresh authorized read.
+ * No raw additions, no other identities, no receipt lifetime extension. */
+export async function projectOwnerJournal(key:Uint8Array,receipt:string,scope:string,isCurrent:()=>boolean,read:(after:string)=>Promise<unknown>,now=Date.now):Promise<OwnerJournalResponse>{
+  const reset:OwnerJournalResponse={state:'reset'};
+  const proof=verifyOwnerJournalReceipt(key,receipt,now());
+  if(!proof||proof.scope!==scope||!isCurrent())return reset;
+  const current=()=>isCurrent()&&proof.expiresAt>now();
+  const survivors=new Set(proof.identities),seen=new Set([proof.revision]);
+  let cursor=proof.revision;
+  try{
+    for(let n=0;n<MAX_JOURNAL_STEPS;n++){
+      if(!current())return reset;
+      const step=parseIngestionJournalStep(await read(cursor),cursor);
+      if(!current()||!step||step.state==='reset')return reset;
+      if(step.state==='current'){
+        if(cursor===proof.revision)return {state:'current',revision:cursor};
+        const withdraw=proof.identities.filter(id=>!survivors.has(id));
+        const next:Proof={...proof,revision:cursor,identities:proof.identities.filter(id=>survivors.has(id))};
+        if(!validProof(next,now()))return reset;
+        return {state:'delta',previous:proof.revision,revision:cursor,withdraw,needsRead:true,receipt:seal(key,next)};
+      }
+      if(step.state!=='delta'||seen.has(step.revision))return reset;
+      for(const id of [...step.changes.change,...step.changes.remove])survivors.delete(id);
+      cursor=step.revision;seen.add(cursor);
+    }
+  }catch{return reset;}
+  return reset;
+}
