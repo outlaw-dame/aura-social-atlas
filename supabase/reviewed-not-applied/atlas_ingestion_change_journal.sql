@@ -11,6 +11,7 @@ CREATE TABLE public.atlas_ingestion_change_journal (
   PRIMARY KEY(config,revision)
 );
 CREATE INDEX atlas_ingestion_change_recent ON public.atlas_ingestion_change_journal(config,committed_at DESC,revision);
+CREATE INDEX atlas_ingestion_change_successor ON public.atlas_ingestion_change_journal(config,previous_revision);
 ALTER TABLE public.atlas_ingestion_change_journal ENABLE ROW LEVEL SECURITY;
 REVOKE ALL ON public.atlas_ingestion_change_journal FROM PUBLIC,anon,authenticated;
 GRANT SELECT,INSERT,DELETE ON public.atlas_ingestion_change_journal TO service_role;
@@ -23,8 +24,10 @@ DECLARE
 BEGIN
   IF NEW.kind<>'ingestion' OR NEW.key<>'fedizen:v2' THEN RETURN NEW; END IF;
   -- A claim or failed sample must not become a committed discovery event.
-  IF jsonb_typeof(NEW.value->'candidates') IS DISTINCT FROM 'array' OR
+  IF OLD.value->>'lease' IS NULL OR NEW.value->>'lease' IS NOT NULL OR
+     jsonb_typeof(NEW.value->'candidates') IS DISTINCT FROM 'array' OR
      NEW.value->>'snapshot_until' IS NULL OR
+     (NEW.value->>'snapshot_until')::timestamptz<=stamp OR
      NEW.value->>'snapshot_until' IS NOT DISTINCT FROM OLD.value->>'snapshot_until' THEN RETURN NEW; END IF;
   cfg:=NEW.value->>'config';
   rev:=encode(sha256(convert_to(cfg||':'||(NEW.value->>'snapshot_until'),'UTF8')),'hex');
@@ -75,10 +78,10 @@ BEGIN
   current_rev:=public.atlas_ingestion_revision(p_config);
   IF current_rev IS NULL THEN RETURN NULL; END IF;
   IF p_after=current_rev THEN RETURN jsonb_build_object('state','current','revision',current_rev); END IF;
-  IF p_after IS NULL OR NOT EXISTS(SELECT 1 FROM public.atlas_ingestion_change_journal WHERE config=p_config AND revision=p_after)
+  IF p_after IS NULL OR NOT EXISTS(SELECT 1 FROM public.atlas_ingestion_change_journal WHERE config=p_config AND revision=p_after AND committed_at>statement_timestamp()-interval '1 hour')
     THEN RETURN jsonb_build_object('state','reset','revision',current_rev); END IF;
   SELECT * INTO next_row FROM public.atlas_ingestion_change_journal
-    WHERE config=p_config AND previous_revision=p_after ORDER BY committed_at,revision LIMIT 1;
+    WHERE config=p_config AND previous_revision=p_after AND committed_at>statement_timestamp()-interval '1 hour' ORDER BY committed_at,revision LIMIT 1;
   IF NOT FOUND THEN RETURN jsonb_build_object('state','reset','revision',current_rev); END IF;
   RETURN jsonb_build_object('state','delta','previous',p_after,'revision',next_row.revision,'changes',next_row.changes);
 END;
