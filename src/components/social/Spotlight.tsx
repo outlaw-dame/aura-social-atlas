@@ -71,9 +71,9 @@ function Carousel({ items }: { items: SpotlightItem[] }) {
 }
 
 export function Spotlight() {
-  const { items, loading: isLoading, unavailable, checking, screeningUnavailable, sourcesUnavailable, coverageLimited, refresh } = useCuratedSpotlight();
+  const { items, loading: isLoading, unavailable, checking, screeningUnavailable, sourcesUnavailable, coverageLimited, refresh,order,setOrder } = useCuratedSpotlight();
   return <section aria-labelledby="spotlight-heading" className="mb-12 min-w-0 max-w-full">
-    <div className="mb-5 flex items-baseline justify-between"><h2 id="spotlight-heading" className="flex items-center gap-2 font-serif text-2xl italic"><Flame className="size-5 text-accent" />Spotlight</h2></div>
+    <div className="mb-5 flex items-baseline justify-between"><h2 id="spotlight-heading" className="flex items-center gap-2 font-serif text-2xl italic"><Flame className="size-5 text-accent" />Spotlight</h2><label className="text-sm text-muted-foreground">Story order <select className="ml-2 rounded border bg-background p-1" value={order} onChange={e=>setOrder(e.target.value as typeof order)}><option value="default">Default</option><option value="recent">Recent first</option><option value="diverse">More variety</option></select></label></div>
     {isLoading ? <p role="status" className="text-sm text-muted-foreground">Finding public stories and verifying your moderation settings…</p>
       : unavailable ? <p role="status" className="text-sm text-muted-foreground">Spotlight is paused until your account's moderation settings are available.</p>
       : screeningUnavailable ? <p role="status" className="text-sm text-muted-foreground">Spotlight cannot verify all of your keyword or semantic filters right now. Your preferences remain enforced; check Settings → Intelligence and Moderation.</p>
