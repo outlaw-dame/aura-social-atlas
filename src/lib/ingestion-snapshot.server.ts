@@ -101,7 +101,12 @@ export function boundIngestionObservations(value:readonly IngestionObservation[]
   let bytes=2,limited=false;
   for(const entry of value){
     const size=utf8Bytes(entry)+1;
-    if(utf8Bytes(entry.candidate)>INDEX_CANDIDATE_BYTES||bytes+size>INDEX_BATCH_BYTES){limited=true;continue;}
+    const host=entry.candidate.handle.trim().replace(/^@/,'').split('@')[1]?.toLowerCase();
+    // SQL deliberately accepts only literal named authorities, not alternate
+    // URL-parser spellings (encoded hosts, whitespace or Unicode aliases).
+    const literal=(url:string)=>/^https:\/\/([^/?#]+)/i.exec(url)?.[1]?.toLowerCase();
+    const compatible=(url:string)=>!!host&&(literal(url)===host||literal(url)===host+':443');
+    if(!compatible(entry.candidate.objectId)||!compatible(entry.candidate.actorId)||utf8Bytes(entry.candidate)>INDEX_CANDIDATE_BYTES||bytes+size>INDEX_BATCH_BYTES){limited=true;continue;}
     observations.push(entry);bytes+=size;
   }
   return {observations,limited};
