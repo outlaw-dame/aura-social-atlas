@@ -55,7 +55,10 @@ BEGIN
     IF (p_progress->'cursor'='null'::jsonb AND (p_progress->'head'<>'null'::jsonb OR (p_progress->>'pages')::integer<>0)) OR
        (p_progress->'cursor'<>'null'::jsonb AND (p_progress->'anchor'='null'::jsonb OR p_progress->'head'='null'::jsonb OR (p_progress->>'pages')::integer<1)) OR
        (NOT p_limited AND (p_progress->'cursor'<>'null'::jsonb OR p_progress->'gap'='true'::jsonb)) THEN RETURN false; END IF;
-    IF jsonb_array_length(p_candidates)>240 OR octet_length(p_candidates::text)>50000 THEN RETURN false; END IF;
+    -- JSONB text inserts spaces between the five keys and values and array
+    -- entries (up to ten extra bytes per candidate). Preserve the 48 KB
+    -- compact client limit while admitting its valid PostgreSQL encoding.
+    IF jsonb_array_length(p_candidates)>240 OR octet_length(p_candidates::text)>53000 THEN RETURN false; END IF;
     IF EXISTS (SELECT 1 FROM jsonb_array_elements(p_candidates) AS e(v)
       WHERE CASE WHEN jsonb_typeof(v) <> 'object' THEN true ELSE
         NOT (v ?& ARRAY['objectId','actorId','handle','statusId','observedAt'])
