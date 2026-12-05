@@ -69,12 +69,20 @@ const queue = new Map<string, FedizenPost>();
 let flushing = false;
 type IndexScope={uid:string;epoch:number;model:string;engine:Engine;s:Semantic};
 let current:IndexScope|null=null;
+let scopeVersion=0;
+const scopeListeners=new Set<()=>void>();
+const notifyScope=()=>{scopeVersion++;scopeListeners.forEach(l=>l());};
+const subscribeScope=(l:()=>void)=>{scopeListeners.add(l);return()=>{scopeListeners.delete(l);};};
+/** Mounted cards retry only when the indexing scope changes, not on every
+ * provider render. No post is buffered before its owner scope is ready. */
+export function useIndexScopeVersion(){return useSyncExternalStore(subscribeScope,()=>scopeVersion,()=>0);}
+function retireIndex(){const changed=!!current;current=null;queue.clear();if(changed)notifyScope();}
 const scopeCurrent=(scope:IndexScope)=>current===scope&&semanticSessionCurrent(scope.uid,scope.epoch)&&scope.s.ready;
 function configureIndex(uid:string|undefined,s:Semantic){
   const epoch=uid?semanticSessionEpoch(uid):null;
-  if(!uid||epoch===null||!s.model||!s.engine||!s.ready){current=null;queue.clear();return;}
+  if(!uid||epoch===null||!s.model||!s.engine||!s.ready){retireIndex();return;}
   if(current?.uid===uid&&current.epoch===epoch&&current.model===s.model&&current.engine===s.engine){current.s=s;return;}
-  queue.clear();current={uid,epoch,model:s.model,engine:s.engine,s};
+  queue.clear();current={uid,epoch,model:s.model,engine:s.engine,s};notifyScope();
 }
 
 /** Queues a post shown in a feed for the index (no-op unless an engine is ready). Direct messages never are. */
@@ -123,7 +131,7 @@ export function SemanticIndexer() {
     if (s.engine !== 'device') stopLocal();
   }, [s.engine]);
   useEffect(() => { configureIndex(user?.id,s); if(current)void flush(); },[user?.id,s]);
-  useEffect(()=>()=>{current=null;queue.clear();},[]);
+  useEffect(()=>()=>{retireIndex();},[]);
   return null;
 }
 
