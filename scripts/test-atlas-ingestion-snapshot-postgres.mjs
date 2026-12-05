@@ -9,7 +9,7 @@ const b=postgres(url,{max:1,prepare:false,connect_timeout:3});
 const A='a'.repeat(64), B='b'.repeat(64);
 const sql=p=>readFileSync(new URL('../'+p,import.meta.url),'utf8');
 const claim=async(db,c)=>(await db.unsafe('SELECT public.atlas_ingestion_claim($1) AS v',[c]))[0].v;
-const finish=async(db,c,t,rows)=>(await db.unsafe('SELECT public.atlas_ingestion_finish($1,$2::uuid,$3::jsonb,false) AS v',[c,t,rows===null?null:JSON.stringify(rows)]))[0].v;
+const finish=async(db,c,t,rows)=>(await db.unsafe('SELECT public.atlas_ingestion_finish($1,$2::uuid,$3::jsonb,false) AS v',[c,t,rows===null?null:db.json(rows)]))[0].v;
 const snapshot=async(db,c)=>(await db.unsafe('SELECT public.atlas_ingestion_snapshot($1) AS v',[c]))[0].v;
 const row={objectId:'https://mastodon.social/1',actorId:'https://mastodon.social/users/a',handle:'a@mastodon.social',statusId:'native1',observedAt:'2026-12-04T00:00:00Z'};
 const expire=()=>a.unsafe("UPDATE public.atlas_lookup_cache SET value=value||jsonb_build_object('lease_until',clock_timestamp()-interval '1 second','next_at',clock_timestamp()-interval '1 second') WHERE kind='ingestion'");
