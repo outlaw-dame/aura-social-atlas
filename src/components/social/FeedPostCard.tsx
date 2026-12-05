@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { queueForIndex } from './useSemanticIndex';
+import { queueForIndex, useIndexScopeVersion } from './useSemanticIndex';
 import { Link, useNavigate } from '@tanstack/react-router';
 import { Tag } from 'lucide-react';
 import { foldCredits, selectedImageAlt, type FedizenPost } from '@/lib/fedizen-feed';
@@ -91,7 +91,8 @@ export type CardMode = 'feed' | 'thread' | 'focus';
 
 export function FeedPostCard(props: { post: FedizenPost; actions: FeedActions; reasons?: ForYouReason[]; /** The hashtag page this card is on. */ inTag?: string; mode?: CardMode }) {
   const deleted = useIsDeleted(props.post.statusId);
-  useEffect(() => { if (!deleted) queueForIndex(props.post); }, [deleted, props.post]);
+  const indexScopeVersion=useIndexScopeVersion();
+  useEffect(() => { if (!deleted) queueForIndex(props.post); }, [deleted, props.post, indexScopeVersion]);
   if (deleted) return null;
   // A reply and the post it answers translate together (TranslationScope); in a conversation, the whole conversation.
   return <FilterGate post={props.post}><TranslationScope><FeedPostCardBody {...props} /></TranslationScope></FilterGate>;
