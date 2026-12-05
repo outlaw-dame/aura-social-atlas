@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { queueForIndex } from '@/components/social/useSemanticIndex';
+import { queueForIndex, useIndexScopeVersion } from '@/components/social/useSemanticIndex';
 import { Card, CardContent, CardFooter, Link } from 'framework7-react';
 import { foldCredits, selectedImageAlt, type FedizenPost } from '@/lib/fedizen-feed';
 import { shortAgo, type ForYouReason } from '@/lib/feed-types';
@@ -124,7 +124,8 @@ function Avatar({ post: p }: { post: FedizenPost }) {
 /** Phone: one post, unless the person's keyword filters hide it (or show it behind a notice, or blur its media). */
 export function MobilePostCard(props: { post: FedizenPost; actions: MobileActions; reasons?: ForYouReason[]; /** The hashtag feed this card is in: no need to name that tag again. */ inTag?: string; mode?: CardMode }) {
   const deleted = useIsDeleted(props.post.statusId);
-  useEffect(() => { if (!deleted) queueForIndex(props.post); }, [deleted, props.post]);
+  const indexScopeVersion=useIndexScopeVersion();
+  useEffect(() => { if (!deleted) queueForIndex(props.post); }, [deleted, props.post, indexScopeVersion]);
   if (deleted) return null;
   // A reply and the post it answers translate together (TranslationScope); in a conversation, the whole conversation.
   return <MobileFilterGate post={props.post}><TranslationScope><MobilePostCardBody {...props} /></TranslationScope></MobileFilterGate>;
