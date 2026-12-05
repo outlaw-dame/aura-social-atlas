@@ -13,8 +13,8 @@ export const relayInteractionsEnabled = () => import.meta.env.VITE_ATLAS_RELAY_A
 /** Mounted only after an explicit request for a currently visible gateway
  * record. The provider can have a newer version of the text, so screen the
  * returned content as well as the original relay card before navigation. */
-export function RelayInteraction({ ownerId, candidate, onClose }: {
-  ownerId: string; candidate: RelayActionCandidate; onClose: () => void;
+export function RelayInteraction({ ownerId, candidate, onClose, onOpen }: {
+  ownerId: string; candidate: RelayActionCandidate; onClose: () => void; onOpen?: (id: string) => void;
 }) {
   const read = useServerFn(getFedizenRelayActionTarget);
   const target = useQuery({
@@ -37,7 +37,8 @@ export function RelayInteraction({ ownerId, candidate, onClose }: {
       <Button type="button" size="sm" variant="outline" onClick={() => {
         // No stale provider post seed: the ordinary owner-scoped thread
         // route fetches current content and supplies its existing actions.
-        openPost({ statusId: cleared.statusId });
+        if (onOpen) onOpen(cleared.statusId);
+        else openPost({ statusId: cleared.statusId });
         onClose();
       }}>Open conversation in Atlas</Button> :
       <span role="status">{checking ? 'Checking the original post…' :
