@@ -34,7 +34,7 @@ export async function ingestionConfigDigest(config: { owner: string; handle: str
 // Explicit gate; RPC names are constrained until the reviewed SQL is applied
 // and generated DB types include the exact signatures.
 export const ingestionSnapshotEnabled = () => process.env.ATLAS_INGESTION_SNAPSHOT === 'verified';
-async function rpc(name: 'atlas_ingestion_claim' | 'atlas_ingestion_finish' | 'atlas_ingestion_snapshot' | 'atlas_ingestion_progress' | 'atlas_ingestion_index_finish' | 'atlas_ingestion_index_page', args: Record<string, unknown>): Promise<unknown> {
+async function rpc(name: 'atlas_ingestion_claim' | 'atlas_ingestion_finish' | 'atlas_ingestion_snapshot' | 'atlas_ingestion_progress' | 'atlas_ingestion_index_finish' | 'atlas_ingestion_index_page' | 'atlas_ingestion_snapshot_with_revision', args: Record<string, unknown>): Promise<unknown> {
   const { supabaseAdmin } = await import('@/integrations/supabase/client.server');
   const db = supabaseAdmin as unknown as { rpc(n: string,a: Record<string,unknown>): {abortSignal(signal:AbortSignal):PromiseLike<{data:unknown;error:unknown}>} };
   const {data,error}=await db.rpc(name,args).abortSignal(AbortSignal.timeout(2500));
@@ -65,6 +65,20 @@ export async function readIngestionSnapshot(config: string): Promise<Snapshot | 
   if (!ingestionSnapshotEnabled() || !SHA.test(config)) return null;
   try { return validateIngestionSnapshot(await rpc('atlas_ingestion_snapshot',{p_config:config})); }
   catch { return null; }
+}
+
+/** Exact committed rolling membership and its revision from one SQL statement.
+ * This is not an authoritative snapshot of the larger indexed candidate set. */
+export type VersionedIngestionSnapshot=Snapshot&{revision:string;expiresAt:number};
+export function validateVersionedIngestionSnapshot(value:unknown,now=Date.now()):VersionedIngestionSnapshot|null{
+  if(!record(value)||Object.keys(value).length!==4||typeof value.revision!=='string'||!SHA.test(value.revision)||
+    typeof value.expiresAt!=='number'||!Number.isSafeInteger(value.expiresAt)||value.expiresAt<=now||value.expiresAt>now+305_000)return null;
+  const verified=validateIngestionSnapshot(value);
+  return verified?{...verified,revision:value.revision,expiresAt:Math.min(value.expiresAt,now+300_000)}:null;
+}
+export async function readVersionedIngestionSnapshot(config:string):Promise<VersionedIngestionSnapshot|null>{
+  if(!ingestionSnapshotEnabled()||!SHA.test(config))return null;
+  try{return validateVersionedIngestionSnapshot(await rpc('atlas_ingestion_snapshot_with_revision',{p_config:config}));}catch{return null;}
 }
 
 /** Private checkpoint metadata only for the current unexpired lease.

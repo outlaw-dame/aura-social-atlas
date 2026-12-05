@@ -20,14 +20,24 @@ export class IngestionRevisionReader {
 export const ingestionJournalEnabled=()=>ingestionLiveEnabled()&&process.env.ATLAS_INGESTION_JOURNAL==='verified';
 async function readConfiguredRevisionRpc(name:'atlas_ingestion_revision'|'atlas_ingestion_change_after',after?:string|null):Promise<unknown>{
   if(!ingestionLiveEnabled()||(name==='atlas_ingestion_change_after'&&!ingestionJournalEnabled()))return null;
-  const [{ingestionConfig},{ingestionConfigDigest},{supabaseAdmin}]=await Promise.all([
-    import('./ingestion-sampler.server'),import('./ingestion-snapshot.server'),import('@/integrations/supabase/client.server'),
+  const [{ingestionConfig},{ingestionConfigDigest}]=await Promise.all([
+    import('./ingestion-sampler.server'),import('./ingestion-snapshot.server'),
   ]);
   const config=ingestionConfig(process.env);
   if(!config)return null;
+  return readRevisionRpc(name,await ingestionConfigDigest(config),after);
+}
+async function readRevisionRpc(name:'atlas_ingestion_revision'|'atlas_ingestion_change_after',config:string,after?:string|null):Promise<unknown>{
+  const {supabaseAdmin}=await import('@/integrations/supabase/client.server');
   const db=supabaseAdmin as unknown as {rpc(n:string,a:Record<string,unknown>):{abortSignal(signal:AbortSignal):PromiseLike<{data:unknown;error:unknown}>}};
-  const {data,error}=await db.rpc(name,{p_config:await ingestionConfigDigest(config),...(name==='atlas_ingestion_change_after'?{p_after:after??null}:{})}).abortSignal(AbortSignal.timeout(2500));
+  const {data,error}=await db.rpc(name,{p_config:config,...(name==='atlas_ingestion_change_after'?{p_after:after??null}:{})}).abortSignal(AbortSignal.timeout(2500));
   return error?null:data;
+}
+/** Internal only. The caller must verify the owner-bound receipt and current
+ * grant/policy before accessing this unfiltered journal. Never a client RPC. */
+export async function readIngestionJournalAfter(config:string,after:string):Promise<unknown>{
+  if(!ingestionJournalEnabled()||!REVISION.test(config)||!REVISION.test(after))return null;
+  try{return await readRevisionRpc('atlas_ingestion_change_after',config,after);}catch{return null;}
 }
 const reader=new IngestionRevisionReader(()=>readConfiguredRevisionRpc('atlas_ingestion_revision'));
 const journal=new IngestionJournalReader(after=>readConfiguredRevisionRpc('atlas_ingestion_change_after',after));

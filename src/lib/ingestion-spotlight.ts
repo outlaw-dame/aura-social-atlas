@@ -2,8 +2,11 @@ import { fromStatuses } from './fedizen-feed';
 import { fromFederatedLinkCards, fromFederatedVideos, type SpotlightItem } from './spotlight';
 import type { FilterablePost } from './content-filter';
 
-export type IngestionSpotlightEntry = { item: SpotlightItem; subject: FilterablePost };
-export type IngestionSpotlightResult = { items: IngestionSpotlightEntry[]; moderation: true | null; sourceUnavailable?: boolean; coverageLimited?: boolean };
+export type IngestionSpotlightEntry = { item: SpotlightItem; subject: FilterablePost; identityHash?:string };
+/** Receipt is withdrawal-only metadata, not a bearer or permission to display
+ * a post. Device policy must still clear each entry before local persistence. */
+export type IngestionJournalReceipt={scope:string;revision:string;expiresAt:number;receipt:string};
+export type IngestionSpotlightResult = { items: IngestionSpotlightEntry[]; moderation: true | null; sourceUnavailable?: boolean; coverageLimited?: boolean; sync?:IngestionJournalReceipt };
 
 /** One original contributor per card until every source passes the device
  * filter engine. Never merge a blocked source's text into a safe card. */
