@@ -12,6 +12,16 @@ import { postText, type FilterablePost } from '../content-filter';
 
 const DB = 'atlas-semantic', VERSION = 2, STORE = 'posts';
 export const DISCOVERY_CHECKPOINT_STORE='discovery-checkpoints';
+export const DISCOVERY_CHECKPOINT_FENCE='__withdrawal_fence__';
+/** Rotate a database-local nonce and delete the owner's checkpoint atomically.
+ * No owner-specific tombstone is retained after account cleanup. The nonce
+ * fences the absent -> withdrawn -> absent (ABA) cross-tab race. */
+export function withdrawDiscoveryCheckpointInTransaction(store:IDBObjectStore,owner:string):void{
+  if(owner===DISCOVERY_CHECKPOINT_FENCE)throw Error('Invalid discovery owner');
+  const generation=Array.from(crypto.getRandomValues(new Uint8Array(16)),n=>n.toString(16).padStart(2,'0')).join('');
+  store.put({owner:DISCOVERY_CHECKPOINT_FENCE,generation});
+  store.delete(owner);
+}
 export const MAX_PER_INDEX = 4000;
 
 export type IndexedPost<P> = { key: string; uid: string; model: string; id: string; at: number; vec: Float32Array; post: P };
@@ -131,7 +141,7 @@ export async function clearIndex(uid: string) {
   try{
     await new Promise<void>((resolve,reject)=>{
       const tx=db.transaction([STORE,DISCOVERY_CHECKPOINT_STORE],'readwrite');
-      tx.objectStore(DISCOVERY_CHECKPOINT_STORE).delete(uid);
+      withdrawDiscoveryCheckpointInTransaction(tx.objectStore(DISCOVERY_CHECKPOINT_STORE),uid);
       const cur=tx.objectStore(STORE).index('index').openCursor(IDBKeyRange.bound([uid,'',-Infinity],[uid,'￿',Infinity]));
       cur.onsuccess=()=>{const c=cur.result;if(c){c.delete();c.continue();}};
       tx.oncomplete=()=>resolve();tx.onabort=()=>reject(tx.error);tx.onerror=()=>reject(tx.error);

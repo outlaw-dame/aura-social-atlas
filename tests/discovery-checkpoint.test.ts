@@ -32,6 +32,11 @@ describe('atomic device discovery checkpoint',()=>{
     expect(db).toContain('db.transaction([STORE,DISCOVERY_CHECKPOINT_STORE]');
     const store=readFileSync('src/lib/semantic/discovery-checkpoint-store.ts','utf8');
     expect(store).toContain("db.transaction(DISCOVERY_CHECKPOINT_STORE,'readwrite')");
-    expect(store.indexOf('sameDiscoveryCheckpoint(current,expected)')).toBeLessThan(store.indexOf('store.put('));
+    expect(store.indexOf('generation!==expected.generation')).toBeLessThan(store.indexOf('store.put('));
+    expect(store.indexOf('sameDiscoveryCheckpoint(current,expected.checkpoint)')).toBeLessThan(store.indexOf('store.put('));
+    expect(store).toContain('withdrawDiscoveryCheckpointInTransaction(tx.objectStore(DISCOVERY_CHECKPOINT_STORE),owner)');
+    expect(db).toContain('withdrawDiscoveryCheckpointInTransaction(tx.objectStore(DISCOVERY_CHECKPOINT_STORE),uid)');
+    expect(db).toContain('store.put({owner:DISCOVERY_CHECKPOINT_FENCE,generation});');
+    expect(db).toContain('store.delete(owner);');
   });
 });
