@@ -9,7 +9,10 @@ const b=postgres(url,{max:1,prepare:false,connect_timeout:3});
 const A='a'.repeat(64), B='b'.repeat(64);
 const sql=p=>readFileSync(new URL('../'+p,import.meta.url),'utf8');
 const claim=async(db,c)=>(await db.unsafe('SELECT public.atlas_ingestion_claim($1) AS v',[c]))[0].v;
-const finish=async(db,c,t,rows)=>(await db.unsafe('SELECT public.atlas_ingestion_finish($1,$2::uuid,$3::jsonb,false) AS v',[c,t,rows===null?null:db.json(rows)]))[0].v;
+const initial={anchor:null,head:null,cursor:null,pages:0,gap:false};
+const pending={anchor:'old',head:'new',cursor:'next',pages:6,gap:false};
+const finish=async(db,c,t,rows,progress=initial,limited=false)=>(await db.unsafe('SELECT public.atlas_ingestion_finish($1,$2::uuid,$3::jsonb,$4,$5::jsonb) AS v',[c,t,rows===null?null:db.json(rows),limited,rows===null?null:db.json(progress)]))[0].v;
+const progress=async(db,c,t)=>(await db.unsafe('SELECT public.atlas_ingestion_progress($1,$2::uuid) AS v',[c,t]))[0].v;
 const snapshot=async(db,c)=>(await db.unsafe('SELECT public.atlas_ingestion_snapshot($1) AS v',[c]))[0].v;
 const row={objectId:'https://mastodon.social/1',actorId:'https://mastodon.social/users/a',handle:'a@mastodon.social',statusId:'native1',observedAt:'2026-12-04T00:00:00Z'};
 const expire=()=>a.unsafe("UPDATE public.atlas_lookup_cache SET value=value||jsonb_build_object('lease_until',clock_timestamp()-interval '1 second','next_at',clock_timestamp()-interval '1 second') WHERE kind='ingestion'");
@@ -23,11 +26,17 @@ try {
   const t=tickets.find(Boolean);
   assert.equal(await claim(b,B),null);
   assert.equal(await snapshot(b,A),null);
+  assert.deepEqual(await progress(b,A,t),{candidates:[],limited:false,progress:initial});
+  assert.equal(await progress(b,B,t),null);
   assert.equal(await finish(b,A,t,[{...row,content:'forbidden'}]),false);
   assert.equal(await finish(b,A,t,[row,row]),false);
   assert.equal(await finish(b,B,t,[row]),false);
-  assert.equal(await finish(b,A,t,[row]),true);
-  assert.deepEqual(await snapshot(b,A),{candidates:[row],limited:false});
+  assert.equal(await finish(b,A,t,[row],{...pending,pages:60},true),false);
+  assert.equal(await finish(b,A,t,[row],{...pending,head:null},true),false);
+  const pool=Array.from({length:120},(_,i)=>({...row,objectId:'https://mastodon.social/'+i,statusId:'native'+i}));
+  assert.equal(await finish(b,A,t,pool,pending,true),true);
+  assert.deepEqual(await snapshot(b,A),{candidates:pool,limited:true});
+  assert.equal(await progress(b,A,t),null);
   assert.equal(await snapshot(b,B),null);
   assert.equal(await claim(b,A),null);
   assert.equal(await finish(b,A,t,[]),false);
@@ -35,9 +44,11 @@ try {
   const old=await claim(b,A); assert.ok(old);
   await expire();
   const fresh=await claim(a,A); assert.ok(fresh); assert.notEqual(old,fresh);
+  assert.equal(await progress(b,A,old),null);
+  assert.deepEqual(await progress(b,A,fresh),{candidates:pool,limited:true,progress:pending});
   assert.equal(await finish(b,A,old,[]),false);
   assert.equal(await finish(b,A,fresh,null),true);
-  assert.deepEqual(await snapshot(b,A),{candidates:[row],limited:false});
+  assert.deepEqual(await snapshot(b,A),{candidates:pool,limited:true});
   assert.equal(await claim(b,A),null);
   await expire();
   const changed=await claim(b,B); assert.ok(changed);
@@ -50,7 +61,7 @@ try {
   await b.unsafe('RESET ROLE');
   for(const role of ['anon','authenticated']) {
     await b.unsafe('SET ROLE '+role);
-    try { await assert.rejects(claim(b,A),e=>e.code==='42501'); await assert.rejects(snapshot(b,A),e=>e.code==='42501'); }
+    try { await assert.rejects(claim(b,A),e=>e.code==='42501'); await assert.rejects(snapshot(b,A),e=>e.code==='42501'); await assert.rejects(progress(b,A,t),e=>e.code==='42501'); }
     finally { await b.unsafe('RESET ROLE'); }
   }
   console.log('PASS: single durable lease, fenced finish, backoff, config isolation, TTL, restricted payload and browser ACL');
