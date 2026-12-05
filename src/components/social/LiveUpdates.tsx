@@ -143,7 +143,14 @@ export function LiveUpdates() {
         // The batch offset belongs to this discovery checkpoint only after
         // its authenticated journal reconciliation; it is not a replay cursor
         // for the rest of the hub. Existing session resume is unchanged.
-        for (const e of batch.items) if (e && typeof e.type === 'string') handleEvent(e.type, e,{hub:id,offset:batch.offset});
+        // An offset acknowledges the entire batch. Only its final discovery
+        // event can carry that offset; earlier hints cannot claim it.
+        let finalDiscovery=-1;
+        for(let i=0;i<batch.items.length;i++)if(batch.items[i]?.type==='discovery-revision')finalDiscovery=i;
+        for (let i=0;i<batch.items.length;i++){
+          const e=batch.items[i];
+          if(e&&typeof e.type==='string')handleEvent(e.type,e,i===finalDiscovery?{hub:id,offset:batch.offset}:undefined);
+        }
         save(user.id, { hub: id, offset: batch.offset });
       });
       await res.closed.finally(() => set({ hub: null }));

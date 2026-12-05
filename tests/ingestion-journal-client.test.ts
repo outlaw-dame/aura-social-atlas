@@ -2,7 +2,8 @@ import {describe,expect,test} from 'bun:test';
 import {QueryClient,QueryObserver} from '@tanstack/react-query';
 import {createIngestionReconciler} from '../src/components/social/ingestion-reconciliation';
 import {retireDiscoveryJournal} from '../src/components/social/discovery-journal-fence';
-import {advanceJournalCheckpoint,projectBrowserJournal} from '../src/lib/ingestion-journal-client';
+import {advanceJournalCheckpoint,projectBrowserJournal,validDiscoveryPosition,validJournalReceipt} from '../src/lib/ingestion-journal-client';
+import {applyDiscoveryDelta,validDiscoveryCheckpoint,validDiscoveryDelta} from '../src/lib/semantic/discovery-checkpoint';
 import type {IngestionSpotlightResult} from '../src/lib/ingestion-spotlight';
 import type {DiscoveryCheckpoint} from '../src/lib/semantic/discovery-checkpoint';
 const h=(c:string)=>c.repeat(64),now=100000;
@@ -27,6 +28,12 @@ describe('live authenticated journal reconciliation',()=>{
     expect(p.result.items.map(x=>x.item.id)).toEqual(['two']);
     expect(p.result.sync?.expiresAt).toBe(prior.sync?.expiresAt);
     expect(prior.items).toHaveLength(3);
+    expect(validDiscoveryCheckpoint(checkpoint,now)).toBe(true);
+    expect(validJournalReceipt(prior.sync,now)).toBe(true);
+    expect(validDiscoveryPosition(position)).toBe(true);
+    expect(validDiscoveryDelta(p.delta)).toBe(true);
+    expect(p.delta).toEqual({previous:h('b'),revision:h('f'),add:[],change:[],remove:[h('c')]});
+    expect(applyDiscoveryDelta(checkpoint,p.delta,hub,position.offset,now)?.identities).toEqual([]);
     const next=advanceJournalCheckpoint(checkpoint,prior.sync!,new Set([h('c'),h('d')]),p,position,now);
     expect(next).toEqual({...checkpoint,revision:h('f'),offset:'batch_2',identities:[],needsRead:true});
     expect(advanceJournalCheckpoint({...checkpoint,hub:owner},prior.sync!,new Set([h('c')]),p,position,now)).toBeNull();
@@ -39,15 +46,17 @@ describe('live authenticated journal reconciliation',()=>{
     expect(projectBrowserJournal(original(),{state:'current',revision:h('b')},now)).toEqual({state:'current'});
   });
   test('exact active query and prior checkpoint advance without refreshing authorization age',async()=>{
-    const f=fixture(),calls:string[]=[];
+    const f=fixture(),calls:string[]=[],writes:DiscoveryCheckpoint[]=[],withdrawals:string[]=[];
     const reconcile=createIngestionReconciler(f.qc,owner,()=>now,{current:()=>true,read:async token=>{calls.push(token);return delta;},storage:{
       read:async()=>({generation:null,checkpoint}),
-      commit:async(uid,expected,next,current)=>{expect(uid).toBe(owner);expect(expected.checkpoint).toEqual(checkpoint);expect(current()).toBe(true);expect(next.identities).toEqual([]);expect(next.offset).toBe('batch_2');return true;},
-      withdraw:async()=>{throw Error('unexpected reset');},clear:async()=>{},
+      commit:async(uid,expected,next,current)=>{if(uid===owner&&expected.checkpoint===checkpoint&&current())writes.push(next);return true;},
+      withdraw:async uid=>{withdrawals.push(uid);return true;},clear:async()=>{},
     }});
     try{
       await reconcile.receive(h('f'),position);
       expect(calls).toEqual([f.data.sync!.receipt]);
+      expect(writes).toEqual([{...checkpoint,revision:h('f'),offset:'batch_2',identities:[],needsRead:true}]);
+      expect(withdrawals).toEqual([]);
       expect(f.qc.getQueryData<IngestionSpotlightResult>(key)?.items.map(x=>x.item.id)).toEqual(['two']);
       expect(f.qc.getQueryState(key)?.dataUpdatedAt).toBe(now-1000);
       await reconcile.receive(h('f'),position);await reconcile.receive(h('9'),position);
@@ -68,6 +77,11 @@ describe('live authenticated journal reconciliation',()=>{
         expect(f.qc.getQueryData(key)).toEqual(before);
       }finally{reconcile.stop();f.close();}
     }
+  });
+  test('a response ahead of the stream hint cannot claim that offset',async()=>{
+    const f=fixture(),writes:DiscoveryCheckpoint[]=[],withdrawals:string[]=[];
+    const r=createIngestionReconciler(f.qc,owner,()=>now,{current:()=>true,read:async()=>delta,storage:{read:async()=>({generation:null,checkpoint}),commit:async(_uid,_expected,next)=>{writes.push(next);return true;},withdraw:async uid=>{withdrawals.push(uid);return true;},clear:async()=>{}}});
+    try{await r.receive(h('9'),position);expect(writes).toEqual([]);expect(withdrawals).toEqual([owner]);expect(f.qc.getQueryData<IngestionSpotlightResult>(key)?.items.map(x=>x.item.id)).toEqual(['two']);}finally{r.stop();f.close();}
   });
   test('reset clears the exact cache; no endpoint call for inactive query',async()=>{
     const qc=new QueryClient();let calls=0;

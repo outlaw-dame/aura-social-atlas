@@ -40,7 +40,7 @@ export function createIngestionReconciler(qc:QueryClient,owner:string,now=Date.n
     if(due)nextAt=time+INGESTION_REFRESH_MS;
     await qc.invalidateQueries({...exact,refetchType:due?'active':'none'},{cancelRefetch:false});
   }
-  async function applyJournal(position?:DiscoveryStreamPosition){
+  async function applyJournal(hint:string,position?:DiscoveryStreamPosition){
     const state=qc.getQueryState<IngestionSpotlightResult>(queryKey);
     const prior=state?.data,sync=prior?.sync;
     if(!options||pending||!active()||!prior||!validJournalReceipt(sync,now())||!journalIdentities(prior)||
@@ -66,7 +66,7 @@ export function createIngestionReconciler(qc:QueryClient,owner:string,now=Date.n
       // compare-and-delete, not unconditional deletion of another tab's work.
       if(storage&&expected?.checkpoint&&validDiscoveryPosition(position)){
         try{
-          const next=projection.state==='delta'?advanceJournalCheckpoint(expected.checkpoint,sync,journalIdentities(prior)!,projection,position,now()):null;
+          const next=projection.state==='delta'&&projection.delta.revision===hint?advanceJournalCheckpoint(expected.checkpoint,sync,journalIdentities(prior)!,projection,position,now()):null;
           if(next)await storage.commit(owner,expected,next,current);
           else await storage.withdraw(owner,expected,current);
         }catch{/* no restoration from disk; cache withdrawal still applies */}
@@ -82,7 +82,10 @@ export function createIngestionReconciler(qc:QueryClient,owner:string,now=Date.n
   return {
     async receive(value:unknown,position?:DiscoveryStreamPosition){
       const revision=ingestionRevision(value);
-      if(!active()||revision===undefined||revision===last)return;
+      if(!active()||revision===undefined)return;
+      // An already observed expiry must still withdraw a newly populated
+      // cache; positive replay remains deduplicated.
+      if(revision===last&&(revision!==null||!qc.getQueryData<IngestionSpotlightResult>(queryKey)?.moderation))return;
       last=revision;
       if(revision===null){
         retireDiscoveryJournal(qc,owner);
@@ -97,7 +100,7 @@ export function createIngestionReconciler(qc:QueryClient,owner:string,now=Date.n
         return;
       }
       const data=qc.getQueryData<IngestionSpotlightResult>(queryKey);
-      if(data?.sync&&data.sync.revision!==revision&&await applyJournal(position))return;
+      if(data?.sync&&data.sync.revision!==revision&&await applyJournal(revision,position))return;
       await invalidate();
     },
     stop(){stopped=true;retireDiscoveryJournal(qc,owner);},
