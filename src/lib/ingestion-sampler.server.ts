@@ -1,17 +1,17 @@
 import { ingestionCandidates, type IngestionCandidate } from './ingestion-candidates';
 import { FEDIBUZZ_HOST, tagRelay } from './fedibuzz';
 import { fullAcct } from './fedizen-feed';
-import { ingestionSnapshotEnabled, ingestionConfigDigest, claimIngestionSnapshot, finishIngestionSnapshot } from './ingestion-snapshot.server';
+import { ingestionSnapshotEnabled, ingestionConfigDigest, claimIngestionSnapshot, finishIngestionSnapshot, readIngestionProgress } from './ingestion-snapshot.server';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
-const CURSOR = /^[A-Za-z0-9_.~=-]{1,512}$/;
+import { INGESTION_MAX_SUBSCRIPTIONS, INGESTION_MAX_PAGES, INGESTION_MAX_SCAN, initialIngestionProgress, validIngestionCursor, retainIngestionHints, type IngestionProgress } from './ingestion-progress';
 const MIN_INTERVAL_MS = 60_000;
 const MAX_BACKOFF_MS = 15 * MIN_INTERVAL_MS;
 const PAGE = '/api/v1/timelines/home?limit=20';
-const MAX_SUBSCRIPTIONS = 16;
+
 type ReadPage = { status: number; data: unknown[]; next?: string };
 type Config = { owner: string; handle: string; subscriptions: ReadonlySet<string> };
-type Sample = { state: 'ready'; candidates: IngestionCandidate[]; limited: boolean } | { state: 'unavailable' | 'deferred' | 'disabled' };
+type Sample = { state: 'ready'; candidates: IngestionCandidate[]; limited: boolean; progress: IngestionProgress } | { state: 'unavailable' | 'deferred' | 'disabled' };
 
 /** Exact bounded operator configuration; no browser parameters or arbitrary
  * hosts. This is a separate explicitly consented read-only account grant. */
@@ -21,9 +21,9 @@ export function ingestionConfig(env: Record<string, string | undefined>): Config
   const raw = env.ATLAS_INGESTION_RELAY_ACTORS ?? '';
   if (env.ATLAS_INGESTION_CONSENT !== 'enabled' || env.ATLAS_INGESTION_SAMPLE !== 'verified' || !UUID.test(owner) ||
       handle !== fullAcct(handle) || !handle.endsWith('@fedizen.net') ||
-      raw.length > 8192) return null;
+      raw.length > 49_152) return null;
   const actors = raw.split(',').map(s => s.trim());
-  if (!actors.length || actors.length > MAX_SUBSCRIPTIONS || new Set(actors).size !== actors.length) return null;
+  if (!actors.length || actors.length > INGESTION_MAX_SUBSCRIPTIONS || new Set(actors).size !== actors.length) return null;
   for (const actor of actors) {
     const prefix = 'https://' + FEDIBUZZ_HOST + '/';
     if (!actor.startsWith(prefix)) return null;
@@ -45,22 +45,52 @@ export function ingestionGrantAllowed(config: Config, grant: { account_handle?: 
     scopes.includes('read') && scopes.every(s => s === 'read' || /^read:[a-z_]+$/.test(s));
 }
 
-/** One bounded rolling observation, not a complete backfill. A later-page
- * failure cannot certify a complete batch; don't advance any checkpoint. */
+/** Bounded incremental traversal. On a new scan, remember the newest
+ * wrapper ID, then walk toward the last completed head. If the page budget
+ * is consumed, persist the exact continuation and resume it next cycle.
+ * Initial bootstrap is bounded; no claim of historical completeness.
+ * A missing anchor at the end or exhausted scan marks a sticky coverage gap. */
 export async function sampleIngestionPages(
   read: (path: string) => Promise<ReadPage>, subscriptions: ReadonlySet<string>, observedAt: string,
+  prior: IngestionProgress = initialIngestionProgress(),
 ): Promise<Sample> {
-  const first = await read(PAGE);
-  if (first.status !== 200 || !Array.isArray(first.data) || first.data.length > 20) return { state: 'unavailable' };
-  let rows = first.data;
-  let limited = !!first.next || rows.length === 20;
-  if (first.next && CURSOR.test(first.next)) {
-    const second = await read(PAGE + '&max_id=' + encodeURIComponent(first.next));
-    if (second.status !== 200 || !Array.isArray(second.data) || second.data.length > 20) return { state: 'unavailable' };
-    rows = [...rows, ...second.data];
-    limited = !!second.next || second.data.length === 20;
+  const rows: unknown[]=[];
+  const seen=new Set<string>();
+  let {anchor,head,cursor,pages,gap}=prior;
+  const bootstrap=anchor===null;
+  let limited=false;
+  const idOf=(row:unknown):string|null=>{
+    if(!row || typeof row!=='object' || Array.isArray(row))return null;
+    const id=(row as Record<string,unknown>).id;
+    return typeof id==='string' && /^[A-Za-z0-9_-]{1,64}$/.test(id)?id:null;
+  };
+  const finish=():Sample=>({state:'ready',candidates:ingestionCandidates(rows,subscriptions,observedAt),limited:limited||gap||!!cursor,progress:{anchor,head,cursor,pages,gap}});
+  for(let i=0;i<INGESTION_MAX_PAGES;i++){
+    if(cursor)seen.add(cursor);
+    const page=await read(PAGE+(cursor?'&max_id='+encodeURIComponent(cursor):''));
+    if(page.status!==200 || !Array.isArray(page.data) || page.data.length>20)return {state:'unavailable'};
+    // Every wrapper must have an unambiguous local ID for watermark traversal.
+    const ids=page.data.map(idOf);
+    if(ids.some(id=>id===null)||new Set(ids).size!==ids.length)return {state:'unavailable'};
+    if(head===null && ids.length)head=ids[0]!;
+    const boundary=anchor===null?-1:ids.indexOf(anchor);
+    rows.push(...(boundary>=0?page.data.slice(0,boundary):page.data));
+    pages++;
+    if(boundary>=0 || !page.next){
+      if(boundary<0 && !bootstrap && head!==null)gap=true;
+      if(page.data.length===20 && !page.next)limited=true;
+      anchor=head??anchor;head=null;cursor=null;pages=0;
+      return finish();
+    }
+    if(!validIngestionCursor(page.next) || seen.has(page.next) || !page.data.length)return {state:'unavailable'};
+    cursor=page.next;
+    if(pages>=INGESTION_MAX_SCAN || (bootstrap && i===INGESTION_MAX_PAGES-1)){
+      limited=true;gap=gap||!bootstrap;
+      anchor=head??anchor;head=null;cursor=null;pages=0;
+      return finish();
+    }
   }
-  return { state: 'ready', candidates: ingestionCandidates(rows, subscriptions, observedAt), limited };
+  return finish();
 }
 
 /** Single-process admission; the eventual scheduler still requires one
@@ -97,13 +127,17 @@ async function sampleConfiguredIngestion(): Promise<Sample> {
   const digest = await ingestionConfigDigest(config);
   const ticket = await claimIngestionSnapshot(digest);
   if (!ticket) return { state: 'deferred' };
+  const prior = await readIngestionProgress(digest, ticket);
+  if (!prior) return { state: 'unavailable' };
   const { ownerPersonalRead } = await import('./owner-personal-read.server');
   const result = await ownerPersonalRead(config.owner, grant, () => sampleIngestionPages(
     path => fedizenGet(grant.access_token, path, { background: true, freshProvider: true }),
-    config.subscriptions, new Date().toISOString(),
+    config.subscriptions, new Date().toISOString(), prior.progress,
   ));
   const sample = result.ok ? result.value : { state: 'unavailable' as const };
-  const published = await finishIngestionSnapshot(digest, ticket, sample.state === 'ready' ? { candidates: sample.candidates, limited: sample.limited } : null);
+  const retained = sample.state === 'ready' ? retainIngestionHints(sample.candidates, prior.candidates, Date.now()) : null;
+  const snapshot = sample.state === 'ready' && retained ? { candidates: retained.candidates, limited: sample.limited || retained.limited, progress: sample.progress } : null;
+  const published = await finishIngestionSnapshot(digest, ticket, snapshot);
   return published ? sample : { state: 'unavailable' };
 }
 
