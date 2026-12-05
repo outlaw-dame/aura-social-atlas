@@ -34,6 +34,7 @@ export async function revokeDiscoveryModeration(qc: QueryClient, userId: string)
   const viewerKey = ['spotlight-viewer', userId] as const;
   const viewer = qc.cancelQueries({ queryKey: viewerKey }).then(() => {
     qc.setQueryData(viewerKey, { items: [], moderation: null });
+    qc.setQueriesData({ queryKey: [...viewerKey, 'ingestion'] }, { items: [], moderation: null });
     return qc.invalidateQueries({ queryKey: viewerKey });
   });
   await Promise.all([viewer, revokeHiddenAccounts(qc, userId)]);
