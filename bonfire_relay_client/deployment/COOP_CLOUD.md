@@ -189,6 +189,8 @@ dependency revisions; preserve fail-closed gates until full host checks pass.
 
 **Semantic blockers identified at these RC pins (not fixed by patch fit):**
 
+December 4 candidate update: the version-2 patch addresses both unsigned publisher fallback paths for marked relay jobs, and adds exact-pin patch and isolated signer acceptance CI. Full-host validation, queued-job withdrawal/recovery and the other blockers below remain required. The November evidence describes the previous patch revision.
+
 - `APPublisher.publish_one/1` can exhaust actor lookups and fall back to an
   unsigned POST. Supplying actor identifiers is not an unconditional signer
   guarantee; host integration must fail closed for relay jobs on lookup failure.
