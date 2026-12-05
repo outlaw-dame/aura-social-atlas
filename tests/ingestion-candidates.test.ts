@@ -19,7 +19,7 @@ describe('ingestion candidate boundary', () => {
       original,
     ]) expect(ingestionCandidates([row],subscriptions,at)).toEqual([]);
     expect(ingestionCandidates([delivery],new Set(),at)).toEqual([]);
-    expect(ingestionCandidates(Array(41).fill(delivery),subscriptions,at)).toEqual([]);
+    expect(ingestionCandidates(Array(121).fill(delivery),subscriptions,at)).toEqual([]);
   });
   test('conflicting native identities for one canonical object are withheld', () => {
     expect(ingestionCandidates([delivery,{...delivery,reblog:{...original,id:'different'}}],subscriptions,at)).toEqual([]);
