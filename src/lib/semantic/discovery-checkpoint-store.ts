@@ -64,3 +64,27 @@ export async function clearDiscoveryCheckpoint(owner:string):Promise<void>{
     tx.oncomplete=()=>resolve();tx.onabort=()=>reject(tx.error);tx.onerror=()=>reject(tx.error);
   });}finally{db.close();}
 }
+
+/** Retire only the exact checkpoint that the pending journal read captured.
+ * A late reset must never delete a different tab's newer checkpoint. */
+export async function withdrawDiscoveryCheckpointIfCurrent(owner:string,expected:DiscoveryCheckpointRead,isCurrent:()=>boolean):Promise<boolean>{
+  if(!expected?.checkpoint||expected.checkpoint.owner!==owner||!isCurrent())return false;
+  const db=await openSemanticDatabase();
+  try{return await new Promise<boolean>((resolve,reject)=>{
+    const tx=db.transaction(DISCOVERY_CHECKPOINT_STORE,'readwrite'),store=tx.objectStore(DISCOVERY_CHECKPOINT_STORE);
+    let withdrawn=false;
+    const fence=store.get(DISCOVERY_CHECKPOINT_FENCE);
+    fence.onsuccess=()=>{
+      const generation=generationOf(fence.result);
+      if(generation===undefined||generation!==expected.generation||!isCurrent())return;
+      const req=store.get(owner);
+      req.onsuccess=()=>{
+        if(!isCurrent())return;
+        const raw:unknown=req.result;
+        if(!validDiscoveryCheckpoint(raw)||!sameDiscoveryCheckpoint(raw,expected.checkpoint))return;
+        withdrawDiscoveryCheckpointInTransaction(store,owner);withdrawn=true;
+      };
+    };
+    tx.oncomplete=()=>resolve(withdrawn&&isCurrent());tx.onabort=()=>reject(tx.error);tx.onerror=()=>reject(tx.error);
+  });}finally{db.close();}
+}
