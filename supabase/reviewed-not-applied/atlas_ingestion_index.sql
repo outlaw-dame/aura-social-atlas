@@ -61,7 +61,10 @@ BEGIN
        length(c->>'observedAt') NOT BETWEEN 20 AND 32 THEN RETURN false; END IF;
     host:=lower(split_part(regexp_replace(c->>'handle','^@',''),'@',2));
     IF host !~ '^[a-z0-9.-]+$' OR length(host) NOT BETWEEN 1 AND 253 OR
-       NOT starts_with(c->>'objectId','https://'||host||'/') OR NOT starts_with(c->>'actorId','https://'||host||'/') THEN RETURN false; END IF;
+       lower(substring(c->>'objectId' from '^[Hh][Tt][Tt][Pp][Ss]://([^/?#]+)')) NOT IN (host,host||':443') OR
+       lower(substring(c->>'actorId' from '^[Hh][Tt][Tt][Pp][Ss]://([^/?#]+)')) NOT IN (host,host||':443') OR
+       substring(c->>'objectId' from '^[Hh][Tt][Tt][Pp][Ss]://([^/?#]+)') IS NULL OR
+       substring(c->>'actorId' from '^[Hh][Tt][Tt][Pp][Ss]://([^/?#]+)') IS NULL THEN RETURN false; END IF;
     BEGIN observed:=(c->>'observedAt')::timestamptz;
     EXCEPTION WHEN invalid_datetime_format OR datetime_field_overflow THEN RETURN false; END;
     IF NOT isfinite(observed) OR observed<stamp-interval '5 minutes' OR observed>stamp+interval '5 seconds' THEN RETURN false; END IF;
