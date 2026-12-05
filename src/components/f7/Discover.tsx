@@ -45,7 +45,15 @@ export function MobileSpotlight() {
             <ArticleCard article={asArticle(it)} />
           </div>)}
         </div>}
-        {rest.length > 0 && <List strong inset dividers mediaList className="atlas-spot-list">
+        {/* Explicit ordering keeps the ranked sequence and the same verified
+            creator controls as the featured rail. No nested external links. */}
+        {order !== 'default' && rest.length > 0 && <Block strong inset>
+          {rest.map(it => <article key={it.id} className="atlas-spot-ranked-story">
+            <Source it={it} />
+            <ArticleCard article={asArticle(it)} />
+          </article>)}
+        </Block>}
+        {order === 'default' && rest.length > 0 && <List strong inset dividers mediaList className="atlas-spot-list">
           {rest.map(it => <ListItem key={it.id} link={it.url} external target="_blank" title={it.title} text={it.description}>
             <span slot="subtitle"><Source it={it} /></span>
             {it.image && <img slot="media" className="atlas-spot-thumb" src={it.image} alt="" width={64} height={64} loading="lazy" referrerPolicy="no-referrer" />}

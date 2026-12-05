@@ -27,6 +27,14 @@ describe('local story ordering',()=>{
   test('unknown publication dates are last even when a known date predates Unix epoch',()=>{
     expect(orderClearedSpotlight([row('unknown','a.example'),row('old','b.example','1960-01-01')],'recent').map(x=>x.id)).toEqual(['old','unknown']);
   });
+  test('mobile explicit ordering retains the verified creator card without nesting it in an external link',()=>{
+    const source=readFileSync('src/components/f7/Discover.tsx','utf8');
+    const ranked=source.slice(source.indexOf("{order !== 'default' && rest.length"),source.indexOf("{order === 'default' && rest.length"));
+    expect(ranked).toContain('rest.map(it => <article key={it.id}');
+    expect(ranked).toContain('<ArticleCard article={asArticle(it)} />');
+    expect(ranked).not.toContain('<ListItem');
+    expect(source).toContain('authors: it.authorAccounts?.length ? it.authorAccounts : it.authorAccount ? [it.authorAccount] : []');
+  });
   test('mixed image stories preserve explicit ranking in the shared presentation',()=>{
     const rows=[row('new','a.example','2026-12-04'),{...row('old','b.example','2026-12-01'),image:'https://b.example/image.png'},row('mid','c.example','2026-12-03')];
     expect(spotlightPresentation(rows,'default')).toEqual({featured:[rows[1]],rest:[rows[0],rows[2]]});
