@@ -4,7 +4,7 @@ import { useServerFn } from '@tanstack/react-start';
 import { useAtlasAuth } from './AuthState';
 import { useStrictSpotlightFilters } from './useIntelligence';
 import { useHiddenAccounts } from './useVisibleItems';
-import { getSpotlight, getSpotlightTrends, getViewerSpotlight } from '@/lib/spotlight.functions';
+import { getSpotlight, getSpotlightTrends, getViewerSpotlight, getViewerIngestionSpotlight } from '@/lib/spotlight.functions';
 import type { SpotlightItem } from '@/lib/spotlight';
 import { selectModeratedSpotlight, spotlightFilterPost, spotlightInitialLoading } from '@/lib/spotlight-curation';
 
@@ -23,6 +23,7 @@ export function useCuratedSpotlight(): {
 } {
   const { user } = useAtlasAuth();
   const viewerFn = useServerFn(getViewerSpotlight);
+  const ingestionFn = useServerFn(getViewerIngestionSpotlight);
   const identity = user?.id;
   // Share the existing owner query with Articles, Voices and relay discovery.
   // Public candidates do not need to wait for personalized timeline enrichment.
@@ -57,11 +58,25 @@ export function useCuratedSpotlight(): {
   // Use only the current owner's successful policy read. Viewer sampling
   // may be slower or fail; its own authorization boundary stays intact.
   const policy = owner.status === 'ready' ? owner.policy : undefined;
+  const ingestionEnabled = import.meta.env.VITE_ATLAS_INGESTION_SPOTLIGHT === 'enabled' && !!identity && policy?.domainCoverage === 'complete';
+  const ingestion = useQuery({
+    queryKey: ['spotlight-viewer', identity, 'ingestion'],
+    queryFn: () => {
+      if (!identity) throw new Error('No active Atlas session');
+      return ingestionFn({data:{expectedAtlasUserId:identity}});
+    },
+    enabled: ingestionEnabled, staleTime: 120_000, retry:false,
+    refetchInterval:120_000, refetchIntervalInBackground:false, refetchOnWindowFocus:false,
+  });
+  const ingestionEntries=useMemo(()=>ingestionEnabled && !ingestion.isError && ingestion.data?.moderation ? ingestion.data.items : [],[ingestionEnabled,ingestion.isError,ingestion.data]);
+  const ingestionSubjects=useMemo(()=>ingestionEntries.map(e=>e.subject),[ingestionEntries]);
+  const ingestionScreen=useStrictSpotlightFilters(ingestionSubjects,ingestionEnabled);
+  const ingestionItems=useMemo(()=>ingestionEntries.filter(e=>ingestionScreen.cleared.has(e.subject.id)).map(e=>e.item),[ingestionEntries,ingestionScreen.cleared]);
   const candidates = useMemo(() => {
     if (!identity || !policy) return [];
     const base = [...(trends.data?.items ?? []), ...(shared.data?.items ?? [])];
-    return selectModeratedSpotlight(base, !viewer.isError && viewer.data?.moderation ? viewer.data.items : [], policy);
-  }, [identity, policy, trends.data, shared.data, viewer.data, viewer.isError]);
+    return selectModeratedSpotlight(base, [...(!viewer.isError && viewer.data?.moderation ? viewer.data.items : []), ...ingestionItems], policy);
+  }, [identity, policy, trends.data, shared.data, viewer.data, viewer.isError, ingestionItems]);
   const filterable = useMemo(() => candidates.map(spotlightFilterPost), [candidates]);
   const screening = useStrictSpotlightFilters(filterable);
   const items = useMemo(() => candidates.filter(item => screening.cleared.has(item.id)), [candidates, screening.cleared]);
@@ -78,7 +93,7 @@ export function useCuratedSpotlight(): {
     unavailable,
     sourcesUnavailable: !!(viewer.isError || (viewer.data && !viewer.data.moderation) || shared.isError || shared.data?.sourceUnavailable || trends.isError || viewer.data?.sourceUnavailable),
     coverageLimited: policy?.domainCoverage === 'unavailable',
-    refresh: () => { owner.retry(); void viewer.refetch(); void shared.refetch(); void trends.refetch(); },
+    refresh: () => { owner.retry(); void viewer.refetch(); void shared.refetch(); void trends.refetch(); if (ingestionEnabled) void ingestion.refetch(); },
     checking: screening.checking && !items.length,
     screeningUnavailable: screening.unavailable && !items.length,
   };
