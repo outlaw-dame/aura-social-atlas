@@ -1,10 +1,8 @@
 /**
- * Independent open-source Vite + TanStack Start + Nitro candidate.
- *
- * This file does NOT replace vite.config.ts or alter Railway builds yet.
- * CI exercises this config against the repo's existing, pinned Vite 7,
- * TanStack Start 1.168 and Nitro 3 packages before any toolchain cutover.
- * Do not duplicate plugins with the former Lovable Vite wrapper.
+ * Active open-source Vite + TanStack Start + Nitro configuration.
+ * vite.config.ts re-exports this exact Railway build configuration.
+ * Keep pinned Vite 7, TanStack Start 1.168 and Nitro 3; CI exercises
+ * the Node/SSR build and smoke test. No former Lovable Vite wrapper.
  */
 import { defineConfig } from 'vite';
 import { tanstackStart } from '@tanstack/react-start/plugin/vite';
