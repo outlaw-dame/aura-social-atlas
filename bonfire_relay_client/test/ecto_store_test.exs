@@ -16,7 +16,7 @@ defmodule Bonfire.RelayClient.EctoStoreTest do
   alias Bonfire.RelayClient.Test.Repo
 
   setup_all do
-    url = System.get_env("RELAY_CLIENT_PG_URL")
+    url = Bonfire.RelayClient.Test.DisposablePostgres.require!(System.get_env("RELAY_CLIENT_PG_URL"))
     Application.put_env(:bonfire_relay_client, Repo, url: url, pool_size: 20, log: false)
     {:ok, _} = Repo.start_link()
 
