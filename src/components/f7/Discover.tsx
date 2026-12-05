@@ -27,12 +27,13 @@ function Source({ it }: { it: SpotlightItem }) {
  * their site; verified creators open in Atlas.
  */
 export function MobileSpotlight() {
-  const { items, loading: isLoading, unavailable, checking, screeningUnavailable } = useCuratedSpotlight();
+  const { items, loading: isLoading, unavailable, checking, screeningUnavailable,order,setOrder } = useCuratedSpotlight();
   const featured = items.filter(it => it.image).slice(0, 5);
   const ids = new Set(featured.map(f => f.id));
   const rest = items.filter(it => !ids.has(it.id)).slice(0, 8);
   return <>
     <BlockTitle><span className="atlas-blocktitle-icon"><Icon ios="f7:flame" md="material:local_fire_department" /> Spotlight</span></BlockTitle>
+    <BlockFooter><label>Story order <select value={order} onChange={e=>setOrder(e.target.value as typeof order)}><option value="default">Default</option><option value="recent">Recent first</option><option value="diverse">More variety</option></select></label></BlockFooter>
     {isLoading ? <Block strong inset>Finding public stories and verifying your moderation settings…</Block>
       : unavailable ? <Block strong inset>Spotlight is paused until your account's moderation settings are available.</Block>
       : screeningUnavailable ? <Block strong inset>Spotlight cannot verify all of your keyword or semantic filters right now. Your preferences remain enforced; check Settings → Intelligence and Moderation.</Block>
