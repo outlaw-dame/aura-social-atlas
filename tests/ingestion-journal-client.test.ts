@@ -1,6 +1,6 @@
 import {describe,expect,test} from 'bun:test';
 import {QueryClient,QueryObserver} from '@tanstack/react-query';
-import {createIngestionReconciler} from '../src/components/social/ingestion-reconciliation';
+import {createIngestionReconciler,discoveryBatchRevision} from '../src/components/social/ingestion-reconciliation';
 import {retireDiscoveryJournal} from '../src/components/social/discovery-journal-fence';
 import {advanceJournalCheckpoint,projectBrowserJournal,validDiscoveryPosition,validJournalReceipt} from '../src/lib/ingestion-journal-client';
 import {applyDiscoveryDelta,validDiscoveryCheckpoint,validDiscoveryDelta} from '../src/lib/semantic/discovery-checkpoint';
@@ -22,6 +22,29 @@ function fixture(){
   return {qc,data,close:()=>{unsubscribe();qc.clear();}};
 }
 describe('live authenticated journal reconciliation',()=>{
+  test('coalesce replay batches to final valid revision, with expiry and retirement precedence',()=>{
+    const event=(revision:unknown)=>({type:'discovery-revision',revision});
+    expect(discoveryBatchRevision([event(h('b')),event(h('f')),event('malformed')])).toBe(h('f'));
+    expect(discoveryBatchRevision([event(h('b')),event(null),event(h('f'))])).toBeNull();
+    for(const type of ['moderation','resync','off','rotate']){
+      expect(discoveryBatchRevision([event(h('b')),{type},event(h('f'))])).toBeUndefined();
+      expect(discoveryBatchRevision([{type},event(null),event(h('f'))])).toBeNull();
+    }
+    expect(discoveryBatchRevision([null,{},event('bad')])).toBeUndefined();
+  });
+  test('one coalesced replay request can atomically advance the final batch offset',async()=>{
+    const f=fixture(),writes:DiscoveryCheckpoint[]=[],reads:string[]=[];
+    const r=createIngestionReconciler(f.qc,owner,()=>now,{current:()=>true,read:async token=>{reads.push(token);return delta;},storage:{
+      read:async()=>({generation:null,checkpoint}),commit:async(_uid,_expected,next,current)=>{if(current())writes.push(next);return true;},
+      withdraw:async()=>false,clear:async()=>{},
+    }});
+    try{
+      const final=discoveryBatchRevision([{type:'discovery-revision',revision:h('9')},{type:'discovery-revision',revision:h('f')}]);
+      await r.receive(final,position);
+      expect(reads).toEqual([f.data.sync!.receipt]);
+      expect(writes).toEqual([{...checkpoint,revision:h('f'),offset:position.offset,identities:[],needsRead:true}]);
+    }finally{r.stop();f.close();}
+  });
   test('stream positions use the same exact UUID/offset grammar as persisted checkpoints',()=>{
     expect(validDiscoveryPosition(position)).toBe(true);
     for(const bad of [{hub:'00000000-0000-4000-800000000000002',offset:'batch_2'},{hub,offset:'bad offset'},{hub,offset:''},{hub,offset:'x'.repeat(513)},{hub,offset:'batch_2',extra:true}])expect(validDiscoveryPosition(bad)).toBe(false);

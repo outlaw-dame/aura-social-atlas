@@ -7,3 +7,5 @@ This phase consumes the authenticated withdrawal-only endpoint through the exist
 - The general live stream's sessionStorage cursor is unchanged and is not treated as an authenticated discovery checkpoint.
 - The receipt remains in memory. No persistent post bodies, moderation decisions or new dependency.
 - Remaining: seed checkpoint from a full authorized read only after both device screening passes, exact stream position, pre-read generation and policy/session fence; handle scope renewal and explicit cross-browser/two-replica acceptance. No activation flags/SQL/secrets changed.
+
+Replay batches coalesce all discovery hints to the final valid positive revision; a null expiration takes precedence over every positive hint in the batch. Moderation, resync, off and rotation events suppress positive reconciliation for that batch. This deliberately prefers safe withdrawal/full refresh to guessing at intermediate durable offsets.

@@ -10,7 +10,7 @@ import type { FedizenPost } from '@/lib/fedizen-feed';
 import { readSse } from '@/lib/live-events';
 import { useAtlasAuth } from './AuthState';
 import { markDeleted } from './useOwnPosts';
-import { createIngestionReconciler } from './ingestion-reconciliation';
+import { createIngestionReconciler, discoveryBatchRevision } from './ingestion-reconciliation';
 import { revokeOriginReplies } from './originRepliesCache';
 
 /**
@@ -140,17 +140,12 @@ export function LiveUpdates() {
       wait = 2000;
       res.subscribeJson(batch => {
         if (stop || signal.aborted) return;
-        // The batch offset belongs to this discovery checkpoint only after
-        // its authenticated journal reconciliation; it is not a replay cursor
-        // for the rest of the hub. Existing session resume is unchanged.
-        // An offset acknowledges the entire batch. Only its final discovery
-        // event can carry that offset; earlier hints cannot claim it.
-        let finalDiscovery=-1;
-        for(let i=0;i<batch.items.length;i++)if(batch.items[i]?.type==='discovery-revision')finalDiscovery=i;
-        for (let i=0;i<batch.items.length;i++){
-          const e=batch.items[i];
-          if(e&&typeof e.type==='string')handleEvent(e.type,e,i===finalDiscovery?{hub:id,offset:batch.offset}:undefined);
-        }
+        // Dispatch ordinary events in their original order. Reconcile
+        // discovery once for the whole batch so earlier replayed revisions
+        // cannot consume the in-flight slot before the final offset arrives.
+        const revision=discoveryBatchRevision(batch.items);
+        for(const e of batch.items)if(e&&typeof e.type==='string'&&e.type!=='discovery-revision')handleEvent(e.type,e);
+        if(revision!==undefined)handleEvent('discovery-revision',{revision},revision===null?undefined:{hub:id,offset:batch.offset});
         save(user.id, { hub: id, offset: batch.offset });
       });
       await res.closed.finally(() => set({ hub: null }));

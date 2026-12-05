@@ -10,6 +10,23 @@ export const INGESTION_JOURNAL_MIN_MS=30_000;
 export function ingestionRevision(value:unknown):string|null|undefined{
   return value===null?null:typeof value==='string'&&REVISION.test(value)?value:undefined;
 }
+/** The Durable Streams cursor belongs to the complete batch. Coalesce
+ * replayed positive hints to its final valid revision; expiration wins even
+ * if a later positive hint appears. Owner retirement events supersede
+ * positive reconciliation, since their async cache withdrawal has begun. */
+export function discoveryBatchRevision(items:readonly unknown[]):string|null|undefined{
+  let last:string|undefined,barrier=false;
+  for(const raw of items){
+    if(!raw||typeof raw!=='object'||Array.isArray(raw))continue;
+    const event=raw as Record<string,unknown>;
+    if(event.type==='moderation'||event.type==='resync'||event.type==='off'||event.type==='rotate')barrier=true;
+    if(event.type!=='discovery-revision')continue;
+    const revision=ingestionRevision(event.revision);
+    if(revision===null)return null;
+    if(revision!==undefined)last=revision;
+  }
+  return barrier?undefined:last;
+}
 type CheckpointStorage={
   read:(owner:string,scope:string)=>Promise<DiscoveryCheckpointRead>;
   commit:(owner:string,expected:DiscoveryCheckpointRead,next:DiscoveryCheckpoint,current:()=>boolean)=>Promise<boolean>;
