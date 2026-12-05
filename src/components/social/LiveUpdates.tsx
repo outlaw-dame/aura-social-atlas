@@ -1,12 +1,16 @@
 import { useEffect, useSyncExternalStore } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
+import { useServerFn } from '@tanstack/react-start';
+import { getViewerIngestionJournal } from '@/lib/spotlight.functions';
+import { semanticSessionEpoch,semanticSessionCurrent } from '@/lib/semantic/session-fence';
+import type { DiscoveryStreamPosition } from '@/lib/ingestion-journal-client';
 import { stream as readStream } from '@durable-streams/client';
 import { supabase } from '@/integrations/supabase/client';
 import type { FedizenPost } from '@/lib/fedizen-feed';
 import { readSse } from '@/lib/live-events';
 import { useAtlasAuth } from './AuthState';
 import { markDeleted } from './useOwnPosts';
-import { createIngestionReconciler } from './ingestion-reconciliation';
+import { createIngestionReconciler, discoveryBatchRevision } from './ingestion-reconciliation';
 import { revokeOriginReplies } from './originRepliesCache';
 
 /**
@@ -72,10 +76,15 @@ export const livePosts = () => state.connected && state.posts;
 export function LiveUpdates() {
   const { user } = useAtlasAuth();
   const qc = useQueryClient();
+  const journalFn=useServerFn(getViewerIngestionJournal);
   useEffect(() => {
     if (!user || typeof window === 'undefined' || typeof ReadableStream === 'undefined') return;
     let stop = false, ctrl: AbortController | null = null, wait = 2000, timer: ReturnType<typeof setTimeout> | undefined, off = false;
-    const discovery=createIngestionReconciler(qc,user.id);
+    const epoch=semanticSessionEpoch(user.id);
+    const discovery=createIngestionReconciler(qc,user.id,Date.now,{
+      current:()=>epoch!==null&&semanticSessionCurrent(user.id,epoch),
+      read:receipt=>journalFn({data:{expectedAtlasUserId:user.id,receipt}}),
+    });
     let hubs: 'unknown' | 'yes' | 'no' = 'unknown';
     // The hub moved this tab to a fresh stream (`rotate`): read the new one from its start, nothing to catch up on.
     let rotated = false;
@@ -92,9 +101,9 @@ export function LiveUpdates() {
       try { d = JSON.parse(data) as Record<string, unknown>; } catch { return; }
       handleEvent(event, d);
     };
-    const handleEvent = (event: string, d: Record<string, unknown>) => {
+    const handleEvent = (event: string, d: Record<string, unknown>, position?:DiscoveryStreamPosition) => {
       if (stop) return;
-      if(event==='discovery-revision')void discovery.receive(d.revision).catch(()=>undefined);
+      if(event==='discovery-revision')void discovery.receive(d.revision,position).catch(()=>undefined);
       else if (event === 'moderation') void revokeOriginReplies(qc, user.id).catch(() => undefined);
       else if (event === 'resync') resync();
       else if (event === 'rotate') rotated = true;
@@ -131,7 +140,12 @@ export function LiveUpdates() {
       wait = 2000;
       res.subscribeJson(batch => {
         if (stop || signal.aborted) return;
-        for (const e of batch.items) if (e && typeof e.type === 'string') handleEvent(e.type, e);
+        // Dispatch ordinary events in their original order. Reconcile
+        // discovery once for the whole batch so earlier replayed revisions
+        // cannot consume the in-flight slot before the final offset arrives.
+        const revision=discoveryBatchRevision(batch.items);
+        for(const e of batch.items)if(e&&typeof e.type==='string'&&e.type!=='discovery-revision')handleEvent(e.type,e);
+        if(revision!==undefined)handleEvent('discovery-revision',{revision},revision===null?undefined:{hub:id,offset:batch.offset});
         save(user.id, { hub: id, offset: batch.offset });
       });
       await res.closed.finally(() => set({ hub: null }));
@@ -172,6 +186,6 @@ export function LiveUpdates() {
     document.addEventListener('visibilitychange', visible);
     window.addEventListener('online', visible);
     return () => { stop = true; discovery.stop(); ctrl?.abort(); clearTimeout(timer); document.removeEventListener('visibilitychange', visible); window.removeEventListener('online', visible); set({ connected: false, posts: false, unseen: null, hub: null }); };
-  }, [user, qc]);
+  }, [user, qc,journalFn]);
   return null;
 }
