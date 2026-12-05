@@ -1,5 +1,5 @@
 import { PostSearchResults } from './PostSearchResults';
-import { Link } from '@tanstack/react-router';
+import { Link, useNavigate } from '@tanstack/react-router';
 import { useState } from 'react';
 import { ArrowUpRight, Bell, CircleUserRound, Compass, Layers, Menu, MessagesSquare, Rss, Search, Settings, Sparkles, Users, X } from 'lucide-react';
 import { Button } from '@/components/ui/button';
@@ -29,6 +29,7 @@ export type DiscoveryView = 'feeds' | 'discover' | 'groups' | 'activity' | 'mess
 /** The desktop page. Its navigation matches the phone app's dock: Feeds, Discover, Groups, Activity, your
  *  profile (Saved is a tab there; follows open from its Following count), then Settings. */
 export function Discovery({ view = 'discover', profileSection, groupId }: { view?: DiscoveryView; profileSection?: ProfileSection; groupId?: string }) {
+  const navigate = useNavigate();
   const state = useSocial();
   // The assistant answers through /api/chat, so it needs a key kept on Atlas's server; on/off follows the account.
   const assistant = useAssistant();
