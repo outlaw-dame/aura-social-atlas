@@ -17,7 +17,7 @@ describe("Railway canonical Vite configuration uses only upstream open-source pl
       '@tanstack/react-start/plugin/vite', '@vitejs/plugin-react',
       '@tailwindcss/vite', 'vite-tsconfig-paths', 'nitro/vite',
     ]) expect(config).toContain(dependency);
-    expect(config).toContain("nitro({ preset: 'node-server' })");
+    expect(config).toContain("nitro({ preset: 'node-server', plugins: ['./src/lib/ingestion-runtime.server.ts'] })");
     expect(config).toContain("server: { entry: 'server' }");
     expect(config).not.toContain('@lovable.dev/');
   });
