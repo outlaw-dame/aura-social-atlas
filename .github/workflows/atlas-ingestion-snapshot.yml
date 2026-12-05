@@ -3,6 +3,7 @@ on:
   pull_request:
     paths:
       - 'supabase/reviewed-not-applied/atlas_ingestion_snapshot.sql'
+      - 'supabase/reviewed-not-applied/atlas_ingestion_index.sql'
       - 'supabase/migrations/20261125000000_lookup_cache.sql'
       - 'scripts/test-atlas-ingestion-snapshot-postgres.mjs'
       - 'scripts/disposable-postgres-url.mjs'
