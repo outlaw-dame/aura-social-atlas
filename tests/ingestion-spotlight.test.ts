@@ -29,6 +29,7 @@ describe('optional ingestion Spotlight source',()=>{
   test('independent owner source stays gated and cannot supply raw shared credentials',()=>{
     const source=readFileSync('src/lib/spotlight.functions.ts','utf8').split('export const getViewerIngestionSpotlight')[1]!;
     expect(source).toContain("ATLAS_INGESTION_SPOTLIGHT!=='verified'");
+    expect(source).toContain('if(!ownerWitnessEnabled() || !sharedFedizenBudgetEnabled())return empty;');
     expect(source).toContain('ownerPersonalRead<IngestionSpotlightResult>(context.userId, connected');
     expect(source).toContain('fedizenGet(connected.access_token,path,{background:true,freshProvider:true})');
     expect(source).toContain("evidence.policy.domainCoverage!=='complete'");
