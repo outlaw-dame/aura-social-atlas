@@ -6,7 +6,7 @@
  * not people: Atlas leaves them out of the following count and shows their boosts as where the post came from.
  */
 import { fedizenGet, fedizenSend, PAGE_CURSOR } from './fedizen.server';
-import { relayFromAcct, tagRelay, type Relayed, type TagRelay } from './fedibuzz';
+import { relayFromAcct, tagRelay, verifiedRelayAccountId, type Relayed, type TagRelay } from './fedibuzz';
 import { webfingerActor } from './fedi-profile.server';
 import type { OwnerWriteGuard } from './owner-write-guard.server';
 
@@ -92,8 +92,9 @@ export async function followRelay(token: string, relay: TagRelay, on: boolean, m
   if (!(await mayWrite())) return 'failed';
   if ((await webfingerActor(relay.acct).catch(() => null)) !== relay.actor) return 'failed';
   const found = await fedizenGet(token, `/api/v1/accounts/lookup?acct=${encodeURIComponent(relay.acct)}`).catch(() => null);
-  const id = found?.status === 200 ? (found.data[0] as { id?: string } | undefined)?.id : undefined;
-  if (!id || !/^[A-Za-z0-9_-]{1,64}$/.test(id)) return on ? 'failed' : 'none';
+  if (found?.status === 404) return on ? 'failed' : 'none';
+  const id = found?.status === 200 && found.data.length === 1 ? verifiedRelayAccountId(found.data[0], relay) : null;
+  if (!id) return 'failed';
   // A revoked/reconsented grant must never dispatch after a slow WebFinger
   // or account lookup. The provider mutation itself is sent at most once.
   if (!(await mayWrite())) return 'failed';

@@ -31,3 +31,16 @@ export function relayFromAcct(acct: string | null | undefined): Relayed | null {
   const m = /^(tag|instance|language)-([a-z0-9_.-]{1,253})@relay\.fedi\.buzz$/i.exec((acct ?? '').trim().replace(/^@/, ''));
   return m ? { kind: m[1].toLowerCase() as Relayed['kind'], value: m[2].toLowerCase() } : null;
 }
+
+/** A lookup must identify the exact relay verified by WebFinger before a
+ * provider-local account ID may become a follow/unfollow target. A provider
+ * without a URI may return the exact canonical actor URL as its profile URL;
+ * a conflicting explicit URI must never be overridden by a matching URL. */
+export function verifiedRelayAccountId(value: unknown, relay: TagRelay): string | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  const account = value as Record<string, unknown>;
+  if (typeof account.id !== 'string' || !/^[A-Za-z0-9_-]{1,64}$/.test(account.id)) return null;
+  if (typeof account.acct !== 'string' || account.acct.trim().replace(/^@/, '').toLowerCase() !== relay.acct.toLowerCase()) return null;
+  const canonical = account.uri == null ? account.url : account.uri;
+  return canonical === relay.actor ? account.id : null;
+}
