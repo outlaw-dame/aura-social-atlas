@@ -79,7 +79,7 @@ try {
     'SELECT public.atlas_ingestion_index_finish($1,$2::uuid,$3::jsonb,false,$4::jsonb,$5::jsonb) AS v',
     [c,t,db.json(rows),db.json(initial),db.json(observations)]))[0].v;
   const indexPage=async(db,c,relay=null,origin=null,limit=20,before=null)=>(await db.unsafe(
-    'SELECT public.atlas_ingestion_index_page($1,$2,$3,$4,$5::timestamptz,$6) AS v',
+    'SELECT public.atlas_ingestion_index_page($1,$2,$3,$4,$5::text,$6) AS v',
     [c,relay,origin,limit,before?.seenAt??null,before?.key??null]))[0].v;
   const topic='https://relay.fedi.buzz/tag/technology', niche='https://relay.fedi.buzz/tag/gardening';
   const instance='https://relay.fedi.buzz/instance/mastodon.social';
