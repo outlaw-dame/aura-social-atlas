@@ -1,5 +1,6 @@
 import {describe,expect,test} from 'bun:test';
-import {orderClearedSpotlight} from '../src/lib/semantic/spotlight-order';
+import {orderClearedSpotlight,spotlightPresentation} from '../src/lib/semantic/spotlight-order';
+import {readFileSync} from 'node:fs';
 import type {SpotlightItem} from '../src/lib/spotlight';
 const row=(id:string,host:string,day?:string):SpotlightItem=>({id,source:'Bonfire',title:'Public discussion '+id,description:'A verified and current public contribution from '+host,url:'https://'+host+'/'+id,provider:host,published:day});
 describe('local story ordering',()=>{
@@ -14,8 +15,31 @@ describe('local story ordering',()=>{
     expect(sorted.map(x=>x.id)).toEqual(['a','c','b']);
     expect(new Set(sorted)).toEqual(new Set(rows));
   });
-  test('over-budget lists retain their original order instead of truncating',()=>{
-    const rows=Array.from({length:41},(_,i)=>row(String(i),'a.example'));
-    expect(orderClearedSpotlight(rows,'diverse')).toEqual(rows);
+  test('larger lists still sort by date and diversify a bounded head without dropping the tail',()=>{
+    const rows=Array.from({length:205},(_,i)=>row(String(i),i%2?'a.example':'b.example',new Date(Date.UTC(2026,0,1+i)).toISOString()));
+    const recent=orderClearedSpotlight(rows,'recent');
+    expect(recent[0]?.id).toBe('204');expect(recent.at(-1)?.id).toBe('0');
+    const diverse=orderClearedSpotlight(rows,'diverse');
+    expect(diverse).toHaveLength(rows.length);expect(new Set(diverse)).toEqual(new Set(rows));
+    const chosen=new Set(diverse.slice(0,40));
+    expect(diverse.slice(40)).toEqual(rows.filter(x=>!chosen.has(x)));
+  });
+  test('unknown publication dates are last even when a known date predates Unix epoch',()=>{
+    expect(orderClearedSpotlight([row('unknown','a.example'),row('old','b.example','1960-01-01')],'recent').map(x=>x.id)).toEqual(['old','unknown']);
+  });
+  test('mixed image stories preserve explicit ranking in the shared presentation',()=>{
+    const rows=[row('new','a.example','2026-12-04'),{...row('old','b.example','2026-12-01'),image:'https://b.example/image.png'},row('mid','c.example','2026-12-03')];
+    expect(spotlightPresentation(rows,'default')).toEqual({featured:[rows[1]],rest:[rows[0],rows[2]]});
+    for(const mode of ['recent','diverse'] as const){
+      const ranked=orderClearedSpotlight(rows,mode);
+      expect(spotlightPresentation(ranked,mode)).toEqual({featured:[],rest:ranked});
+    }
+    const large=Array.from({length:20},(_,i)=>row(String(i),'a.example'));
+    expect(spotlightPresentation(large,'recent').rest).toEqual(large.slice(0,13));
+    for(const path of ['src/components/social/Spotlight.tsx','src/components/f7/Discover.tsx']){
+      const source=readFileSync(path,'utf8');
+      expect(source).toContain('spotlightPresentation(items, order)');
+      expect(source).not.toContain('items.filter(it => it.image)');
+    }
   });
 });

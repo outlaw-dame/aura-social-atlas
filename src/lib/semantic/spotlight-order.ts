@@ -1,20 +1,28 @@
 import type {SpotlightItem} from '../spotlight';
-import {reciprocalRank,shingleResemblance} from './discovery-ranking';
+import {DISCOVERY_RANK_MAX,reciprocalRank,shingleResemblance} from './discovery-ranking';
 export type SpotlightOrder='default'|'recent'|'diverse';
-const stamp=(item:SpotlightItem)=>{const t=Date.parse(item.published??'');return Number.isFinite(t)?t:0;};
+const publishedAt=(item:SpotlightItem)=>{const t=Date.parse(item.published??'');return Number.isFinite(t)?t:null;};
+const stamp=(item:SpotlightItem)=>publishedAt(item)??0;
+const recentFirst=(a:SpotlightItem,b:SpotlightItem)=>{
+  const x=publishedAt(a),y=publishedAt(b);
+  return (x===null?(y===null?0:1):y===null?-1:y-x)||(a.id<b.id?-1:a.id>b.id?1:0);
+};
 /** Retains the entire eligible list. No inference, new candidates or
  * moderation decisions. Unknown dates remain last in recent mode. */
 export function orderClearedSpotlight(items:readonly SpotlightItem[],mode:SpotlightOrder):SpotlightItem[]{
-  if(mode==='default'||items.length>40)return [...items];
+  if(mode==='default')return [...items];
   const count=new Map<string,number>();
   for(const item of items)count.set(item.id,(count.get(item.id)??0)+1);
   const unique=items.filter(item=>count.get(item.id)===1);
-  const recent=[...unique].sort((a,b)=>stamp(b)-stamp(a)||(a.id<b.id?-1:a.id>b.id?1:0));
-  if(mode==='recent')return recent;
-  const candidates=unique.map(item=>({id:item.id,createdAt:stamp(item)}));
-  const ranked=reciprocalRank(candidates,[{ids:unique.map(x=>x.id),weight:2},{ids:recent.filter(x=>stamp(x)>0).map(x=>x.id),weight:1}],40);
-  const lookup=new Map(unique.map(item=>[item.id,item]));
-  const text=new Map(unique.map(item=>[item.id,[item.title,item.description].join(' ').slice(0,1000)]));
+  if(mode==='recent')return [...unique].sort(recentFirst);
+  // Rank a bounded candidate window, then diversify at most 40. Keep every
+  // other independently cleared story in its original relative order.
+  const window=unique.slice(0,DISCOVERY_RANK_MAX);
+  const recent=[...window].sort(recentFirst);
+  const candidates=window.map(item=>({id:item.id,createdAt:stamp(item)}));
+  const ranked=reciprocalRank(candidates,[{ids:window.map(x=>x.id),weight:2},{ids:recent.filter(x=>publishedAt(x)!==null).map(x=>x.id),weight:1}],40);
+  const lookup=new Map(window.map(item=>[item.id,item]));
+  const text=new Map(ranked.map(x=>{const item=lookup.get(x.candidate.id)!;return [item.id,[item.title,item.description].join(' ').slice(0,1000)];}));
   const host=(item:SpotlightItem)=>{
     try{return new URL(item.url).hostname.toLowerCase();}catch{return '';}
   };
@@ -37,5 +45,15 @@ export function orderClearedSpotlight(items:readonly SpotlightItem[],mode:Spotli
       penalties.set(p.item.id,Math.max(penalties.get(p.item.id)??0,samePublisher,similarity));
     }
   }
-  return selected;
+  const selectedIds=new Set(selected.map(item=>item.id));
+  return [...selected,...unique.filter(item=>!selectedIds.has(item.id))];
+}
+
+/** Shared desktop/mobile layout. Only Default may group by image availability.
+ * Explicit ordering uses the same overall display budget without moving items. */
+export function spotlightPresentation(items:readonly SpotlightItem[],mode:SpotlightOrder):{featured:SpotlightItem[];rest:SpotlightItem[]}{
+  if(mode!=='default')return {featured:[],rest:items.slice(0,13)};
+  const featured=items.filter(it=>it.image).slice(0,5);
+  const ids=new Set(featured.map(it=>it.id));
+  return {featured,rest:items.filter(it=>!ids.has(it.id)).slice(0,8)};
 }

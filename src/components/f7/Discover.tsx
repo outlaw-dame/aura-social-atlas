@@ -1,6 +1,7 @@
 import { Block, BlockFooter, BlockTitle, Icon, Link, List, ListItem } from 'framework7-react';
 import type { SpotlightItem } from '@/lib/spotlight';
 import { useCuratedSpotlight } from '@/components/social/useCuratedSpotlight';
+import { spotlightPresentation } from '@/lib/semantic/spotlight-order';
 import type { PostArticle } from '@/lib/fedizen-feed';
 import { NetworkBadge } from '@/lib/networks';
 import { VOICE_CATEGORIES } from '@/lib/voices';
@@ -28,9 +29,7 @@ function Source({ it }: { it: SpotlightItem }) {
  */
 export function MobileSpotlight() {
   const { items, loading: isLoading, unavailable, checking, screeningUnavailable,order,setOrder } = useCuratedSpotlight();
-  const featured = items.filter(it => it.image).slice(0, 5);
-  const ids = new Set(featured.map(f => f.id));
-  const rest = items.filter(it => !ids.has(it.id)).slice(0, 8);
+  const { featured, rest } = spotlightPresentation(items, order);
   return <>
     <BlockTitle><span className="atlas-blocktitle-icon"><Icon ios="f7:flame" md="material:local_fire_department" /> Spotlight</span></BlockTitle>
     <BlockFooter><label>Story order <select value={order} onChange={e=>setOrder(e.target.value as typeof order)}><option value="default">Default</option><option value="recent">Recent first</option><option value="diverse">More variety</option></select></label></BlockFooter>
