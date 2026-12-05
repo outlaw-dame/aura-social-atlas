@@ -20,6 +20,9 @@ try {
   await a.unsafe('CREATE ROLE anon NOLOGIN; CREATE ROLE authenticated NOLOGIN; CREATE ROLE service_role NOLOGIN BYPASSRLS; GRANT USAGE ON SCHEMA public TO service_role,anon,authenticated');
   await a.unsafe(sql('supabase/migrations/20261125000000_lookup_cache.sql'));
   await a.unsafe(sql('supabase/reviewed-not-applied/atlas_ingestion_snapshot.sql'));
+  await a.unsafe(sql('supabase/reviewed-not-applied/atlas_ingestion_revision.sql'));
+  const revision=async(db,c)=>(await db.unsafe('SELECT public.atlas_ingestion_revision($1) AS v',[c]))[0].v;
+  assert.equal(await revision(a,A),null);
   await b.unsafe('SET ROLE service_role');
   const tickets=await Promise.all([claim(a,A),claim(b,A)]);
   assert.equal(tickets.filter(Boolean).length,1);
@@ -43,6 +46,8 @@ try {
   const bytes=(await a.unsafe('SELECT octet_length($1::jsonb::text) AS n',[a.json(pool)]))[0].n;
   assert.ok(bytes>50_000 && bytes<=53_000);
   assert.equal(await finish(b,A,t,pool,pending,true),true);
+  const rev=await revision(b,A);assert.match(rev,/^[a-f0-9]{64}$/);
+  assert.equal(await revision(b,B),null);
   assert.deepEqual(await snapshot(b,A),{candidates:pool,limited:true});
   assert.ok((await a.unsafe("SELECT pg_column_size(value) AS n FROM public.atlas_lookup_cache WHERE kind='ingestion'"))[0].n<=65536);
   assert.equal(await progress(b,A,t),null);
@@ -57,6 +62,7 @@ try {
   assert.deepEqual(await progress(b,A,fresh),{candidates:pool,limited:true,progress:pending});
   assert.equal(await finish(b,A,old,[]),false);
   assert.equal(await finish(b,A,fresh,null),true);
+  assert.equal(await revision(b,A),rev);
   assert.deepEqual(await snapshot(b,A),{candidates:pool,limited:true});
   assert.equal(await claim(b,A),null);
   await expire();
@@ -67,10 +73,11 @@ try {
   assert.deepEqual(await snapshot(b,B),{candidates:[],limited:false});
   await a.unsafe("UPDATE public.atlas_lookup_cache SET value=value||jsonb_build_object('snapshot_until',clock_timestamp()-interval '1 second') WHERE kind='ingestion'");
   assert.equal(await snapshot(b,B),null);
+  assert.equal(await revision(b,B),null);
   await b.unsafe('RESET ROLE');
   for(const role of ['anon','authenticated']) {
     await b.unsafe('SET ROLE '+role);
-    try { await assert.rejects(claim(b,A),e=>e.code==='42501'); await assert.rejects(snapshot(b,A),e=>e.code==='42501'); await assert.rejects(progress(b,A,t),e=>e.code==='42501'); }
+    try { await assert.rejects(claim(b,A),e=>e.code==='42501'); await assert.rejects(snapshot(b,A),e=>e.code==='42501'); await assert.rejects(revision(b,A),e=>e.code==='42501'); await assert.rejects(progress(b,A,t),e=>e.code==='42501'); }
     finally { await b.unsafe('RESET ROLE'); }
   }
   console.log('PASS: single durable lease, fenced finish, backoff, config isolation, TTL, restricted payload and browser ACL');
