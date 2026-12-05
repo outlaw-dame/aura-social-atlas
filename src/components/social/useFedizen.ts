@@ -5,6 +5,7 @@ import { clearKeptFeeds } from '@/lib/kept-feeds';
 import { clearHomeCache } from '@/lib/home-timeline';
 import { clearHomeSnapshot, readHomeSnapshot, VERIFY_PAGES, verifyView, type HomeSnapshot } from '@/lib/home-snapshot';
 import { useAtlasAuth } from './AuthState';
+import { withdrawDiscoveryGrant } from './originRepliesCache';
 import { disconnectFedizen, getFedizenHome, getFedizenMessages, startFedizenConnect, type FedizenHome } from '@/lib/fedizen.functions';
 import { getNativeBonfireSnapshot, getNativeBonfireHomeContinuation, getNativeHomeDetails, type NativeBonfireSnapshot } from '@/lib/bonfire-private.functions';
 import { mergeNativeBonfirePages, nativeCardsToRead, nextNativeHomeCursor, withNativeDetails, nativeDetailsQueryKey, reconcileNativeContinuationStatus, shouldRequestNativeBonfireHome } from '@/lib/bonfire-native-presentation';
@@ -229,6 +230,8 @@ export function useFedizen() {
         const expectedConsentGeneration = safeHome?.consentGeneration;
         if (!expectedConsentGeneration) throw new Error('Consent version unavailable');
         await drop({ data: { expectedAtlasUserId: id, expectedConsentGeneration } });
+        // Do not depend on the optional live stream or wait for other feeds.
+        await withdrawDiscoveryGrant(qc, id);
         // Cancel old user-bound reads before dropping their private responses;
         // an in-flight GET must not repopulate the cache after disconnect.
         // For You and pinned circles hold the same account's private posts; their views fall back to "Connect
