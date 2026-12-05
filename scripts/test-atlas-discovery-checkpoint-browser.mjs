@@ -18,7 +18,37 @@ const server=Bun.serve({hostname:'127.0.0.1',port:0,fetch(req){
   return new Response(null,{status:404});
 }});
 const origin='http://127.0.0.1:'+server.port;
-const proc=Bun.spawn([browser,'--headless=new','--no-sandbox','--disable-dev-shm-usage','--disable-background-networking','--disable-component-update','--disable-sync','--no-first-run','--no-default-browser-check','--remote-debugging-port=0','--user-data-dir='+profile,'about:blank'],{stdout:'ignore',stderr:'inherit'});
+let proc,group;
+async function startBrowser(){
+  await rm(join(profile,'DevToolsActivePort'),{force:true});
+  proc=Bun.spawn(['setsid',browser,'--headless=new','--no-sandbox','--disable-dev-shm-usage','--disable-background-networking','--disable-component-update','--disable-sync','--no-first-run','--no-default-browser-check','--remote-debugging-port=0','--user-data-dir='+profile,'about:blank'],{stdout:'ignore',stderr:'inherit'});
+  const pid=proc.pid;
+  // Only kill our own isolated process group. Never signal a shared runner
+  // group or guess a PID from unrelated browser processes.
+  group=await until(async()=>{
+    const p=Bun.spawnSync(['ps','-o','pgid=','-p',String(pid)],{stderr:'ignore'});
+    return Number(new TextDecoder().decode(p.stdout).trim())===pid?pid:null;
+  },'isolated browser process group',5000);
+  const port=await until(async()=>{try{return Number((await readFile(join(profile,'DevToolsActivePort'),'utf8')).split('\n')[0]);}catch{return null;}},'Chromium debug port');
+  const http='http://127.0.0.1:'+port;
+  const meta=await (await fetch(http+'/json/version',{signal:AbortSignal.timeout(5000)})).json();
+  return {http,connection:cdp(meta.webSocketDebuggerUrl)};
+}
+async function terminateBrowserAbruptly(){
+  if(!group||group!==proc?.pid)throw Error('Browser process group not isolated');
+  process.kill(-group,'SIGKILL');
+  const exit=await Promise.race([proc.exited,sleep(5000).then(()=>null)]);
+  assert.equal(exit,137,'must observe SIGKILL exit, not normal shutdown');
+  await until(()=>{
+    const p=Bun.spawnSync(['ps','-eo','pgid=,stat='],{stderr:'ignore'});
+    if(p.exitCode!==0)throw Error('Cannot verify process-group exit');
+    return !new TextDecoder().decode(p.stdout).split('\n').some(line=>{
+      const [gid,stat]=line.trim().split(/\s+/);
+      return Number(gid)===group&&stat&&!stat.startsWith('Z');
+    });
+  },'all browser group processes stopped',5000);
+  group=undefined;proc=undefined;
+}
 const sockets=new Set();
 const sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 async function until(fn,description,ms=15000){
@@ -50,15 +80,9 @@ async function evaluate(page,expression){
   if(r.exceptionDetails)throw Error('Browser exception: '+(r.exceptionDetails.exception?.description??r.exceptionDetails.text));
   return r.result.value;
 }
-let browserCdp;
+let browserCdp,http;
 try{
-  const port=await until(async()=>{try{return Number((await readFile(join(profile,'DevToolsActivePort'),'utf8')).split('\n')[0]);}catch{return null;}},'Chromium debug port');
-  const http='http://127.0.0.1:'+port;
-  const meta=await (await fetch(http+'/json/version',{signal:AbortSignal.timeout(5000)})).json();
-  browserCdp=cdp(meta.webSocketDebuggerUrl);
-  // The browser-level target event survives destruction of the page's CDP
-  // transport. Only accept the exact target we deliberately crash.
-  await browserCdp.call('Target.setDiscoverTargets',{discover:true});
+  const started=await startBrowser();browserCdp=started.connection;http=started.http;
   async function page(){
     const {targetId}=await browserCdp.call('Target.createTarget',{url:origin});
     const target=await until(async()=>{const list=await (await fetch(http+'/json/list',{signal:AbortSignal.timeout(3000)})).json();return list.find(t=>t.id===targetId&&t.webSocketDebuggerUrl);},'page target');
@@ -67,7 +91,7 @@ try{
     return {connection,targetId,run:(s)=>evaluate(connection,'(async f=>{'+s+'})(window.checkpointFixture)')};
   }
   const a=await page();const b=await page();
-  const owner=await a.run('return f.owner;'),other=await a.run('return f.other;');
+  const other=await a.run('return f.other;');
   await a.run('await f.seedV1();return true;');
   const emptyA=await a.run('return f.read(f.owner,f.scope);');
   const emptyB=await b.run('return f.read(f.owner,f.scope);');
@@ -104,17 +128,11 @@ try{
   assert.deepEqual(await a.run('return f.read(f.owner,f.scope);'),committed);
   console.log('PASS: stale empty state cannot resurrect withdrawal; owner isolation, atomic delta and actual rollback');
 
-  // Stage a deletion and generation rotation, then crash the renderer before commit.
+  // Stage a deletion and generation rotation, then terminate the entire
+  // isolated browser process group without allowing graceful shutdown.
   await a.run('await f.stageCrashWithdrawal(f.owner);return true;');
-  let removeListener;
-  const crashed=new Promise(resolve=>{removeListener=browserCdp.on('Target.targetCrashed',event=>{
-    if(event.targetId===a.targetId)resolve(true);
-  });});
-  const crashCall=a.connection.call('Page.crash',{},5000).catch(()=>null);
-  const observed=await Promise.race([crashed,sleep(6500).then(()=>false)]);
-  removeListener?.();
-  await crashCall;
-  assert.equal(observed,true,'must observe renderer crash, not merely a timeout');
+  await terminateBrowserAbruptly();
+  const restarted=await startBrowser();browserCdp=restarted.connection;http=restarted.http;
   const recovered=await page();
   assert.deepEqual(await recovered.run('return f.read(f.owner,f.scope);'),committed);
   assert.equal((await recovered.run('return (await f.read(f.other,f.scope)).checkpoint;')).owner,other);
@@ -122,12 +140,16 @@ try{
   assert.equal(await recovered.run('return (await f.read(f.owner,f.scope)).checkpoint;'),null);
   assert.equal(await recovered.run('return f.indexSize(f.owner,"fixture");'),0);
   assert.equal(await recovered.run('return f.indexSize(f.other,"fixture");'),1);
-  console.log('PASS: renderer crash rolls back staged withdrawal, recovers committed checkpoint; cleanup is owner-specific');
+  console.log('PASS: abrupt browser-process termination rolls back staged withdrawal, recovers committed checkpoint; cleanup is owner-specific');
   console.log('PASS: real browser discovery checkpoint acceptance');
 }finally{
   for(const s of sockets)try{s.close();}catch{}
-  server.stop(true);proc.kill('SIGTERM');
-  await Promise.race([proc.exited,sleep(3000)]);
-  if(proc.exitCode===null){proc.kill('SIGKILL');await proc.exited;}
+  server.stop(true);
+  if(proc){
+    // If group establishment failed, signal only the child we spawned.
+    if(group===proc.pid){try{process.kill(-group,'SIGKILL');}catch{}}
+    else {try{proc.kill('SIGKILL');}catch{}}
+    await Promise.race([proc.exited,sleep(3000)]);
+  }
   await rm(profile,{recursive:true,force:true,maxRetries:3});
 }

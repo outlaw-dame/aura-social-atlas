@@ -39,7 +39,7 @@ async function abortWithdrawal(uid:string){
   });}finally{db.close();}
 }
 /** Leave an actual write transaction open, with a verified staged deletion.
- * The CDP runner deliberately crashes this renderer, then opens a new page.
+ * The runner terminates its isolated browser group, then reopens the profile.
  * A bounded keepalive prevents a failed test from keeping a lock forever. */
 async function stageCrashWithdrawal(uid:string){
   const db=await openSemanticDatabase();
@@ -56,7 +56,7 @@ async function stageCrashWithdrawal(uid:string){
       };
       keep();resolve();
     };
-    tx.onabort=()=>{db.close();reject(Error('Crash fixture aborted before staging'));};
+    tx.onabort=()=>{db.close();reject(Error('Crash fixture aborted'));};
     tx.oncomplete=()=>{db.close();reject(Error('Crash fixture committed unexpectedly'));};
     tx.onerror=()=>{db.close();reject(tx.error);};
   });

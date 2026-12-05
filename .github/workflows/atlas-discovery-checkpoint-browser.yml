@@ -39,5 +39,5 @@ jobs:
           browser="$(command -v chromium || command -v chromium-browser || command -v google-chrome)"
           "$browser" --version
           echo "ATLAS_TEST_CHROMIUM=$browser" >> "$GITHUB_ENV"
-      - name: Actual multi-tab IndexedDB and renderer-crash acceptance
+      - name: Actual multi-tab IndexedDB and process-crash acceptance
         run: bun scripts/test-atlas-discovery-checkpoint-browser.mjs
