@@ -1,6 +1,6 @@
 // Real Chromium-family browser acceptance, isolated loopback fixture and temporary profile.
 // No Atlas credentials, Supabase, external providers or live storage.
-import {mkdtemp,readFile,rm,access} from 'node:fs/promises';
+import {mkdtemp,readFile,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {strict as assert} from 'node:assert';
@@ -56,6 +56,9 @@ try{
   const http='http://127.0.0.1:'+port;
   const meta=await (await fetch(http+'/json/version',{signal:AbortSignal.timeout(5000)})).json();
   browserCdp=cdp(meta.webSocketDebuggerUrl);
+  // The browser-level target event survives destruction of the page's CDP
+  // transport. Only accept the exact target we deliberately crash.
+  await browserCdp.call('Target.setDiscoverTargets',{discover:true});
   async function page(){
     const {targetId}=await browserCdp.call('Target.createTarget',{url:origin});
     const target=await until(async()=>{const list=await (await fetch(http+'/json/list',{signal:AbortSignal.timeout(3000)})).json();return list.find(t=>t.id===targetId&&t.webSocketDebuggerUrl);},'page target');
@@ -102,10 +105,11 @@ try{
   console.log('PASS: stale empty state cannot resurrect withdrawal; owner isolation, atomic delta and actual rollback');
 
   // Stage a deletion and generation rotation, then crash the renderer before commit.
-  await a.connection.call('Inspector.enable');
   await a.run('await f.stageCrashWithdrawal(f.owner);return true;');
   let removeListener;
-  const crashed=new Promise(resolve=>{removeListener=a.connection.on('Inspector.targetCrashed',()=>resolve(true));});
+  const crashed=new Promise(resolve=>{removeListener=browserCdp.on('Target.targetCrashed',event=>{
+    if(event.targetId===a.targetId)resolve(true);
+  });});
   const crashCall=a.connection.call('Page.crash',{},5000).catch(()=>null);
   const observed=await Promise.race([crashed,sleep(6500).then(()=>false)]);
   removeListener?.();
