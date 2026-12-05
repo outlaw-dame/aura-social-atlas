@@ -8,8 +8,8 @@ export const INGESTION_MAX_HINTS = 240;
 export const INGESTION_MAX_BYTES = 48_000;
 const ID = /^[A-Za-z0-9_-]{1,64}$/;
 export const validIngestionCursor = (v: unknown): v is string =>
-  typeof v === 'string' && v.length > 0 && v.length <= 512 &&
-  /^[A-Za-z0-9_.~=%-]{1,512}$/.test(encodeURIComponent(v));
+  typeof v === 'string' && /^[A-Za-z0-9_.~=%-]{1,512}$/.test(v) &&
+  encodeURIComponent(v).length <= 512;
 export type IngestionProgress = {
   anchor: string | null;
   head: string | null;
