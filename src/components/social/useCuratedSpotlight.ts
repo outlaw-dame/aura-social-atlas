@@ -3,6 +3,8 @@ import { useQuery } from '@tanstack/react-query';
 import { useServerFn } from '@tanstack/react-start';
 import { useAtlasAuth } from './AuthState';
 import { useStrictSpotlightFilters } from './useIntelligence';
+import { useSpotlightOrder } from './useSpotlightOrder';
+import { orderClearedSpotlight, type SpotlightOrder } from '@/lib/semantic/spotlight-order';
 import { useHiddenAccounts } from './useVisibleItems';
 import { getSpotlight, getSpotlightTrends, getViewerSpotlight, getViewerIngestionSpotlight } from '@/lib/spotlight.functions';
 import type { SpotlightItem } from '@/lib/spotlight';
@@ -20,11 +22,14 @@ export function useCuratedSpotlight(): {
   sourcesUnavailable: boolean;
   coverageLimited: boolean;
   refresh: () => void;
+  order: SpotlightOrder;
+  setOrder: (value:SpotlightOrder)=>void;
 } {
   const { user } = useAtlasAuth();
   const viewerFn = useServerFn(getViewerSpotlight);
   const ingestionFn = useServerFn(getViewerIngestionSpotlight);
   const identity = user?.id;
+  const {order,setOrder}=useSpotlightOrder(identity);
   // Share the existing owner query with Articles, Voices and relay discovery.
   // Public candidates do not need to wait for personalized timeline enrichment.
   const owner = useHiddenAccounts();
@@ -79,10 +84,14 @@ export function useCuratedSpotlight(): {
   }, [identity, policy, trends.data, shared.data, viewer.data, viewer.isError, ingestionItems]);
   const filterable = useMemo(() => candidates.map(spotlightFilterPost), [candidates]);
   const screening = useStrictSpotlightFilters(filterable);
-  const items = useMemo(() => candidates.filter(item => screening.cleared.has(item.id)), [candidates, screening.cleared]);
+  const items = useMemo(() => {
+    const counts=new Map<string,number>();for(const item of candidates)counts.set(item.id,(counts.get(item.id)??0)+1);
+    const cleared=candidates.filter(item=>counts.get(item.id)===1&&screening.cleared.has(item.id));
+    return orderClearedSpotlight(cleared,order);
+  }, [candidates, screening.cleared,order]);
   const unavailable = !identity || owner.status === 'unavailable' || (owner.status === 'ready' && !policy);
   return {
-    items,
+    items,order,setOrder,
     // Initial owner policy and public Articles may be essential, but trending
     // is strictly optional and can be absent/slow without prolonging loading.
     loading: spotlightInitialLoading({
@@ -91,8 +100,8 @@ export function useCuratedSpotlight(): {
       articlesPending: !shared.data && shared.isPending,
     }),
     unavailable,
-    sourcesUnavailable: !!(viewer.isError || (viewer.data && !viewer.data.moderation) || shared.isError || shared.data?.sourceUnavailable || trends.isError || viewer.data?.sourceUnavailable),
-    coverageLimited: policy?.domainCoverage === 'unavailable',
+    sourcesUnavailable: !!(viewer.isError || (viewer.data && !viewer.data.moderation) || shared.isError || shared.data?.sourceUnavailable || trends.isError || viewer.data?.sourceUnavailable || (ingestionEnabled&&(ingestion.isError||ingestion.data?.sourceUnavailable))),
+    coverageLimited: policy?.domainCoverage === 'unavailable'||(ingestionEnabled&&ingestion.data?.coverageLimited===true),
     refresh: () => { owner.retry(); void viewer.refetch(); void shared.refetch(); void trends.refetch(); if (ingestionEnabled) void ingestion.refetch(); },
     checking: screening.checking && !items.length,
     screeningUnavailable: screening.unavailable && !items.length,
