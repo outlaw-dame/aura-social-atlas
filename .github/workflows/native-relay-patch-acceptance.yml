@@ -1,0 +1,58 @@
+name: Native Bonfire relay patch acceptance
+on:
+  pull_request:
+    paths:
+      - 'bonfire_relay_client/**'
+      - '.github/workflows/native-relay-patch-acceptance.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  pinned-patches:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: bonfire-networks/activity_pub
+          ref: 2931ec3757bce29b8043d84290403007b5b81def
+          path: upstream/activity_pub
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: bonfire-networks/bonfire_federate_activitypub
+          ref: e5489e30c8e7869ea695736f7867eb3c3167f137
+          path: upstream/bonfire_federate_activitypub
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: bonfire-networks/bonfire_ui_me
+          ref: 803be49d039d5cdc8d89ce4f985de1519120f67c
+          path: upstream/bonfire_ui_me
+          persist-credentials: false
+      - uses: erlef/setup-beam@v1
+        with:
+          otp-version: '27'
+          elixir-version: '1.18.5'
+      - name: Apply exact patches, without fuzz
+        shell: bash
+        run: |
+          set -euo pipefail
+          root="$GITHUB_WORKSPACE/bonfire_relay_client/upstream_patches"
+          git -C upstream/activity_pub apply --check "$root/activity_pub-relay-hooks.patch"
+          git -C upstream/activity_pub apply "$root/activity_pub-relay-hooks.patch"
+          git -C upstream/bonfire_federate_activitypub apply --check "$root/bonfire_federate_activitypub-receive-relayed.patch"
+          git -C upstream/bonfire_federate_activitypub apply "$root/bonfire_federate_activitypub-receive-relayed.patch"
+          git -C upstream/bonfire_ui_me apply --check "$root/bonfire_ui_me-relays-tab.patch"
+          git -C upstream/bonfire_ui_me apply "$root/bonfire_ui_me-relays-tab.patch"
+      - name: Parse patched Elixir and exercise signer boundary
+        shell: bash
+        run: |
+          set -euo pipefail
+          for path in upstream/activity_pub/lib/relay_hooks.ex upstream/activity_pub/lib/federator/ap_publisher.ex upstream/activity_pub/lib/federator/workers/helpers/receiver_helpers.ex upstream/bonfire_federate_activitypub/lib/adapter/incoming.ex; do
+            elixir -e 'Code.string_to_quoted!(File.read!(hd(System.argv())))' "$path"
+          done
+          RELAY_PATCHED_PUBLISHER="$GITHUB_WORKSPACE/upstream/activity_pub/lib/federator/ap_publisher.ex" elixir bonfire_relay_client/test/native_relay_patch_contract.exs

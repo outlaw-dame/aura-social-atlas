@@ -22,7 +22,7 @@ if Code.ensure_loaded?(ActivityPub) and Code.ensure_loaded?(ActivityPub.Actor) d
     defp hooks_ok?(name) do
       cond do
         not (Code.ensure_loaded?(@hooks) and function_exported?(@hooks, :version, 0) and
-                 apply(@hooks, :version, []) == 1) ->
+                 apply(@hooks, :version, []) == 2) ->
           {:error, {:upstream_hook_required, name}}
 
         not (Code.ensure_loaded?(@incoming) and function_exported?(@incoming, :receive_relayed, 2)) ->
@@ -42,7 +42,8 @@ if Code.ensure_loaded?(ActivityPub) and Code.ensure_loaded?(ActivityPub.Actor) d
 
     @impl true
     def resolve_actor(id) do
-      with {:ok, actor} <- ActivityPub.Actor.get_cached_or_fetch(ap_id: id) do
+      with :ok <- hooks_ok?(:resolve_actor),
+           {:ok, actor} <- ActivityPub.Actor.get_cached_or_fetch(ap_id: id) do
         {:ok, %{id: actor.ap_id, inbox: actor.data["inbox"]}}
       end
     end

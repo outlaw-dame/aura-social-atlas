@@ -43,7 +43,7 @@ diff --git a/lib/relay_hooks.ex b/lib/relay_hooks.ex
 new file mode 100644
 --- /dev/null
 +++ b/lib/relay_hooks.ex
-@@ -0,0 +1,150 @@
+@@ -0,0 +1,158 @@
 +defmodule ActivityPub.RelayHooks do
 +  @moduledoc """
 +  Narrow, opt-in hooks for instance-level relay subscriptions
@@ -59,7 +59,7 @@ new file mode 100644
 +  @public "https://www.w3.org/ns/activitystreams#Public"
 +
 +  @doc "Bumped whenever a hook's contract changes; the client checks it."
-+  def version, do: 1
++  def version, do: 2
 +
 +  @doc "Pre-mint an activity id on this instance (persist-before-send)."
 +  def mint_activity_id, do: {:ok, Utils.generate_object_id()}
@@ -154,23 +154,31 @@ new file mode 100644
 +  def deliver(%Actor{} = actor, data, inboxes) when is_list(inboxes) do
 +    {:ok, json} = Jason.encode(data)
 +
-+    jobs =
-+      for inbox <- Enum.uniq(inboxes), is_binary(inbox) do
-+        # Same identifying params as ActivityPub.Federator.Forwarder, so the
-+        # worker's signer lookup succeeds by id, ap_id or username. If every
-+        # lookup failed, APPublisher.publish_one/1 would fall back to an
-+        # UNSIGNED post, which receiving relays reject (fails safe, not open).
-+        Publisher.enqueue_one(APPublisher, actor, %{
-+          inbox: inbox,
-+          json: json,
-+          id: data["id"],
-+          actor_id: actor.id,
-+          actor_ap_id: actor.data["id"],
-+          actor_username: Map.get(actor, :username)
-+        })
++    # Do not use the unsigned fallback or native pending-follow resend.
++    # The canonical signer is persisted in each job and checked again by
++    # APPublisher after the worker loads it. Queue errors are not success.
++    Enum.reduce_while(Enum.uniq(inboxes), {:ok, []}, fn inbox, {:ok, jobs} ->
++      if is_binary(inbox) and inbox != "" do
++        case Publisher.enqueue_one(APPublisher, actor, %{
++               inbox: inbox,
++               json: json,
++               id: data["id"],
++               actor_ap_id: actor.ap_id,
++               relay_required_signer: actor.ap_id,
++               resend_pending_follow: false
++             }) do
++          {:ok, job} -> {:cont, {:ok, [job | jobs]}}
++          {:error, _} = error -> {:halt, error}
++          _ -> {:halt, {:error, :relay_enqueue_failed}}
++        end
++      else
++        {:halt, {:error, :invalid_relay_inbox}}
 +      end
-+
-+    {:ok, jobs}
++    end)
++    |> case do
++      {:ok, []} -> {:error, :no_relay_inboxes}
++      result -> result
++    end
 +  end
 +
 +  @doc "Deliver an existing local activity, signed by its own actor, to extra inboxes."
@@ -194,3 +202,61 @@ new file mode 100644
 +    end
 +  end
 +end
+diff --git a/lib/federator/ap_publisher.ex b/lib/federator/ap_publisher.ex
+--- a/lib/federator/ap_publisher.ex
++++ b/lib/federator/ap_publisher.ex
+@@ -163,9 +163,23 @@
+   * `actor`: the actor which is signing the message
+   * `id`: the ActivityStreams URI of the message
+   """
+-  def publish_one(%{actor: %Actor{} = actor, inbox: _inbox} = params) do
+-    sign_and_publish_one(actor, params |> Map.delete(:actor))
+-  end
++  # Relay jobs must never enter the ordinary publisher's unsigned fallback.
++  # Resolve the canonical signer only; a missing or changed signer cancels
++  # without attempting another account or sending a request.
++  def publish_one(%{relay_required_signer: signer} = params) do
++    with true <- is_binary(signer) and signer != "",
++         {:ok, %Actor{ap_id: ^signer} = actor} <- Actor.get_cached(ap_id: signer),
++         json when is_binary(json) <- params[:json],
++         {:ok, %{"actor" => ^signer}} <- Jason.decode(json) do
++      sign_and_publish_one(actor, params)
++    else
++      _ -> {:cancel, :relay_signer_unavailable}
++    end
++  end
++
++  def publish_one(%{actor: %Actor{} = actor, inbox: _inbox} = params) do
++    sign_and_publish_one(actor, params |> Map.delete(:actor))
++  end
+ 
+   def publish_one(%{actor_id: id, inbox: _inbox} = params) when is_binary(id) do
+     with {:ok, actor} <- Actor.get_cached(id: id) do
+@@ -286,7 +300,9 @@
+     end
+   end
+ 
+-  def publish_one_unsigned(%{json: json} = params) do
++  def publish_one_unsigned(%{relay_required_signer: _}), do: {:cancel, :relay_signature_required}
++
++  def publish_one_unsigned(%{json: json} = params) do
+     digest = "SHA-256=" <> (:crypto.hash(:sha256, json) |> Base.encode64())
+     date = Utils.format_date()
+ 
+@@ -344,9 +360,13 @@
+            }) do
+       do_publish_one(params, date, digest, [{"signature", signature}])
+     else
+-      e ->
+-        error(e, "problem adding a signature, skip")
+-        do_publish_one(params, date, digest)
++      e ->
++        if Map.has_key?(params, :relay_required_signer) do
++          {:cancel, :relay_signature_required}
++        else
++          error(e, "problem adding a signature, skip")
++          do_publish_one(params, date, digest)
++        end
+     end
+   end
+ 
