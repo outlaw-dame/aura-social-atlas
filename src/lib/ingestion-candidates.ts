@@ -1,10 +1,11 @@
 import { relayFromAcct, verifiedRelayAccountId, tagRelay, FEDIBUZZ_HOST } from './fedibuzz';
+import { INGESTION_MAX_ROWS } from './ingestion-progress';
 import { validRelayActionCandidate, type RelayActionCandidate } from './relay-action-target';
 
 export type IngestionCandidate = RelayActionCandidate & { statusId: string; observedAt: string };
 const record = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
 const localId = (v: unknown): v is string => typeof v === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(v);
-export const MAX_INGESTION_PAGE = 40;
+export const MAX_INGESTION_PAGE = INGESTION_MAX_ROWS;
 
 /** No content, personal engagement state, or grant is copied from the ingestion
  * account. These are lookup hints only, never authorization to publish.
@@ -29,7 +30,7 @@ export function ingestionCandidates(rows: unknown, subscriptions: ReadonlySet<st
     if (!localId(author.id) || typeof author.acct !== 'string' || typeof author.uri !== 'string' || typeof post.uri !== 'string') continue;
     if (relayFromAcct(author.acct)) continue;
     const candidate = { objectId: post.uri, actorId: author.uri, handle: author.acct, statusId: post.id, observedAt };
-    if (!validRelayActionCandidate(candidate)) continue;
+    if (candidate.objectId.length > 2048 || candidate.actorId.length > 2048 || candidate.handle.length > 320 || !validRelayActionCandidate(candidate)) continue;
     const previous = candidates.get(candidate.objectId);
     if (previous && (previous.statusId !== candidate.statusId || previous.actorId !== candidate.actorId || previous.handle.toLowerCase() !== candidate.handle.toLowerCase())) {
       ambiguous.add(candidate.objectId);
