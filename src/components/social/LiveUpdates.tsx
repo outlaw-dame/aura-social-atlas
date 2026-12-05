@@ -6,6 +6,7 @@ import type { FedizenPost } from '@/lib/fedizen-feed';
 import { readSse } from '@/lib/live-events';
 import { useAtlasAuth } from './AuthState';
 import { markDeleted } from './useOwnPosts';
+import { createIngestionReconciler } from './ingestion-reconciliation';
 import { revokeOriginReplies } from './originRepliesCache';
 
 /**
@@ -74,6 +75,7 @@ export function LiveUpdates() {
   useEffect(() => {
     if (!user || typeof window === 'undefined' || typeof ReadableStream === 'undefined') return;
     let stop = false, ctrl: AbortController | null = null, wait = 2000, timer: ReturnType<typeof setTimeout> | undefined, off = false;
+    const discovery=createIngestionReconciler(qc,user.id);
     let hubs: 'unknown' | 'yes' | 'no' = 'unknown';
     // The hub moved this tab to a fresh stream (`rotate`): read the new one from its start, nothing to catch up on.
     let rotated = false;
@@ -92,7 +94,8 @@ export function LiveUpdates() {
     };
     const handleEvent = (event: string, d: Record<string, unknown>) => {
       if (stop) return;
-      if (event === 'moderation') void revokeOriginReplies(qc, user.id).catch(() => undefined);
+      if(event==='discovery-revision')void discovery.receive(d.revision).catch(()=>undefined);
+      else if (event === 'moderation') void revokeOriginReplies(qc, user.id).catch(() => undefined);
       else if (event === 'resync') resync();
       else if (event === 'rotate') rotated = true;
       else if (event === 'ready') { set({ connected: true, posts: d.posts === true }); wait = 2000; }
@@ -168,7 +171,7 @@ export function LiveUpdates() {
     void connect();
     document.addEventListener('visibilitychange', visible);
     window.addEventListener('online', visible);
-    return () => { stop = true; ctrl?.abort(); clearTimeout(timer); document.removeEventListener('visibilitychange', visible); window.removeEventListener('online', visible); set({ connected: false, posts: false, unseen: null, hub: null }); };
+    return () => { stop = true; discovery.stop(); ctrl?.abort(); clearTimeout(timer); document.removeEventListener('visibilitychange', visible); window.removeEventListener('online', visible); set({ connected: false, posts: false, unseen: null, hub: null }); };
   }, [user, qc]);
   return null;
 }
