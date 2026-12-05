@@ -112,6 +112,12 @@ try {
   assert.equal(await indexFinish(b,B,conflict,[],[{candidate:changedIdentity,relayActors:[topic]}]),true);
   assert.equal((await indexPage(b,B,niche)).candidates.length,0);
   assert.equal((await indexPage(b,B,topic)).candidates.length,3);
+  // Valid multibyte canonical URLs exceed the old 6KB JSONB constraint.
+  const long={...row,objectId:'https://mastodon.social/'+'日'.repeat(2000),actorId:'https://mastodon.social/'+'語'.repeat(2000),statusId:'multibyte',observedAt:new Date().toISOString()};
+  await expire();
+  const longTicket=await claim(a,B);assert.ok(longTicket);
+  assert.equal(await indexFinish(b,B,longTicket,[],[{candidate:long,relayActors:[instance]}]),true);
+  assert.deepEqual((await indexPage(b,B,instance)).candidates,[long]);
   // A high-volume origin must not evict an older, still-live niche member.
   const quiet={...row,objectId:'https://mastodon.social/niche',statusId:'quiet',observedAt:new Date().toISOString()};
   await a.unsafe("INSERT INTO public.atlas_ingestion_objects(config,object_key,candidate,origin_host,seen_at) VALUES($1,sha256(convert_to($2,'UTF8')),$3::jsonb,'mastodon.social',clock_timestamp()-interval '2 hours')",[B,quiet.objectId,a.json(quiet)]);
