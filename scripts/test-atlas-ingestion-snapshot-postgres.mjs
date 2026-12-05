@@ -112,6 +112,18 @@ try {
   assert.equal(await indexFinish(b,B,conflict,[],[{candidate:changedIdentity,relayActors:[topic]}]),true);
   assert.equal((await indexPage(b,B,niche)).candidates.length,0);
   assert.equal((await indexPage(b,B,topic)).candidates.length,3);
+  // A high-volume origin must not evict an older, still-live niche member.
+  const quiet={...row,objectId:'https://mastodon.social/niche',statusId:'quiet',observedAt:new Date().toISOString()};
+  await a.unsafe("INSERT INTO public.atlas_ingestion_objects(config,object_key,candidate,origin_host,seen_at) VALUES($1,sha256(convert_to($2,'UTF8')),$3::jsonb,'mastodon.social',clock_timestamp()-interval '2 hours')",[B,quiet.objectId,a.json(quiet)]);
+  await a.unsafe("INSERT INTO public.atlas_ingestion_sources(config,object_key,relay_actor,seen_at) VALUES($1,sha256(convert_to($2,'UTF8')),$3,clock_timestamp()-interval '2 hours')",[B,quiet.objectId,niche]);
+  await a.unsafe("INSERT INTO public.atlas_ingestion_objects(config,object_key,candidate,origin_host,seen_at) SELECT $1,sha256(convert_to('https://mastodon.social/bulk/'||i,'UTF8')),$2::jsonb||jsonb_build_object('objectId','https://mastodon.social/bulk/'||i,'statusId','bulk'||i),'mastodon.social',clock_timestamp()-interval '1 hour' FROM generate_series(1,10005) i",[B,a.json(quiet)]);
+  await a.unsafe("INSERT INTO public.atlas_ingestion_sources(config,object_key,relay_actor,seen_at) SELECT config,object_key,'https://relay.fedi.buzz/tag/bulk'||j,seen_at FROM public.atlas_ingestion_objects CROSS JOIN generate_series(1,4) j WHERE config=$1 AND candidate->>'statusId' LIKE 'bulk%'",[B]);
+  await expire();
+  const capTicket=await claim(a,B);assert.ok(capTicket);
+  assert.equal(await indexFinish(b,B,capTicket,[],[]),true);
+  assert.equal((await a.unsafe('SELECT count(*)::int AS n FROM public.atlas_ingestion_objects'))[0].n,10000);
+  assert.equal((await a.unsafe('SELECT count(*)::int AS n FROM public.atlas_ingestion_sources'))[0].n,30000);
+  assert.deepEqual((await indexPage(b,B,niche)).candidates,[quiet]);
   // Force expiration of a previously observed source and the live snapshot.
   await a.unsafe("UPDATE public.atlas_ingestion_sources SET seen_at=clock_timestamp()-interval '25 hours'");
   assert.equal((await indexPage(b,B,topic)).candidates.length,0);
