@@ -524,10 +524,23 @@ export const tagFeed: Impl<typeof TagFeed> = {
   })),
 };
 
+// Synthetic Lab-only evidence, never an assertion about a live provider.
+const labSpotlightPolicy = () => ({
+  blockedHandles: [...blocked].map(p=>p.handle), mutedHandles:[...muted].map(p=>p.handle),
+  blockedIds:[...blocked].map(p=>p.id), mutedIds:[...muted].map(p=>p.id),
+  blockedDomains:blockedServers, domainCoverage:'complete' as const,
+});
 export const spotlight: Impl<typeof Spotlight> = {
   getSpotlight: () => ({ items: SPOTLIGHT, bonfireCount: 1, sourceUnavailable: false }),
   getSpotlightTrends: () => ({ items: [] }),
-  getHiddenAccounts: () => ({ state: 'ready' as const, accounts: [...blocked, ...muted].map(p => p.handle.replace(/^@/, '').toLowerCase()) }),
+  getHiddenAccounts: () => ({ state: 'ready' as const, accounts: [...blocked, ...muted].map(p => p.handle.replace(/^@/, '').toLowerCase()), policy:labSpotlightPolicy() }),
+  getViewerSpotlight: () => ({items:[],moderation:labSpotlightPolicy()}),
+  getViewerIngestionSpotlight: () => ({
+    moderation:true as const, items:[{
+      item:{id:'lab-ingestion-story',source:'Bonfire' as const,title:'Community gardens share practical lessons',description:'A sample discussion of growing food in shared public spaces.',url:'https://example.org/gardens',provider:'Sample community',reason:'recent' as const,kind:'link' as const,sourceComplete:true,sourceAccounts:[{id:'lab-ingestion-author',handle:'sample@fedizen.net',actorUrl:'https://fedizen.net/pub/actors/lab-sample'}]},
+      subject:{id:'ingestion-source:lab-ingestion-post:link',statusId:'lab-ingestion-post',authorId:'lab-ingestion-author',visibility:'public',paragraphs:['Sample source discussing community gardens.'],tags:['gardening']},
+    }],
+  }),
 };
 export const translation: Impl<typeof Translation> = {
   getTranslationKeys: () => ({ serverKeys: true, deepl: null }),
