@@ -3,6 +3,7 @@ import { ingestionConfig, ingestionGrantAllowed, sampleIngestionPages, Ingestion
 
 const env = {
   ATLAS_INGESTION_SAMPLE: 'verified',
+  ATLAS_INGESTION_CONSENT: 'enabled',
   ATLAS_INGESTION_OWNER_ID: '12345678-1234-4234-8234-123456789abc',
   ATLAS_INGESTION_HANDLE: 'ingestion@fedizen.net',
   ATLAS_INGESTION_RELAY_ACTORS: 'https://relay.fedi.buzz/tag/technology,https://relay.fedi.buzz/instance/mastodon.social',
