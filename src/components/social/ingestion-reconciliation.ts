@@ -9,15 +9,17 @@ export function ingestionRevision(value:unknown):string|null|undefined{
  * refetch at their existing bounded cadence. Expiration withdraws immediately. */
 export function createIngestionReconciler(qc:QueryClient,owner:string,now=Date.now){
   const queryKey=['spotlight-viewer',owner,'ingestion'] as const;
-  let last:string|null|undefined, nextAt=0, generation=0, stopped=false;
+  let last:string|null|undefined, nextAt=0, stopped=false;
   return {
     async receive(value:unknown){
       const revision=ingestionRevision(value);
       if(stopped||revision===undefined||revision===last)return;
-      last=revision;const g=++generation;
+      last=revision;
       if(revision===null){
         await qc.cancelQueries({queryKey});
-        if(stopped||g!==generation)return;
+        // A newer positive hint is not proof that the cached content was
+        // reauthorized. Always finish withdrawal unless this owner retired.
+        if(stopped)return;
         qc.setQueriesData({queryKey},{items:[],moderation:null});
         await qc.invalidateQueries({queryKey,refetchType:'none'});
         return;
@@ -29,6 +31,6 @@ export function createIngestionReconciler(qc:QueryClient,owner:string,now=Date.n
       if(due)nextAt=time+INGESTION_REFRESH_MS;
       await qc.invalidateQueries({queryKey,refetchType:due?'active':'none'},{cancelRefetch:false});
     },
-    stop(){stopped=true;generation++;},
+    stop(){stopped=true;},
   };
 }
