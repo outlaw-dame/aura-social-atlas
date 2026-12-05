@@ -1,3 +1,4 @@
+import {IngestionJournalReader} from './ingestion-journal.server';
 const REVISION=/^[a-f0-9]{64}$/;
 export const ingestionLiveEnabled=()=>process.env.ATLAS_INGESTION_LIVE==='verified'&&
   process.env.ATLAS_INGESTION_SNAPSHOT==='verified'&&
@@ -16,15 +17,18 @@ export class IngestionRevisionReader {
     this.pending=p;return p;
   }
 }
-const reader=new IngestionRevisionReader(async()=>{
-  if(!ingestionLiveEnabled())return null;
+export const ingestionJournalEnabled=()=>ingestionLiveEnabled()&&process.env.ATLAS_INGESTION_JOURNAL==='verified';
+async function readConfiguredRevisionRpc(name:'atlas_ingestion_revision'|'atlas_ingestion_change_after',after?:string|null):Promise<unknown>{
+  if(!ingestionLiveEnabled()||(name==='atlas_ingestion_change_after'&&!ingestionJournalEnabled()))return null;
   const [{ingestionConfig},{ingestionConfigDigest},{supabaseAdmin}]=await Promise.all([
     import('./ingestion-sampler.server'),import('./ingestion-snapshot.server'),import('@/integrations/supabase/client.server'),
   ]);
   const config=ingestionConfig(process.env);
   if(!config)return null;
   const db=supabaseAdmin as unknown as {rpc(n:string,a:Record<string,unknown>):{abortSignal(signal:AbortSignal):PromiseLike<{data:unknown;error:unknown}>}};
-  const {data,error}=await db.rpc('atlas_ingestion_revision',{p_config:await ingestionConfigDigest(config)}).abortSignal(AbortSignal.timeout(2500));
+  const {data,error}=await db.rpc(name,{p_config:await ingestionConfigDigest(config),...(name==='atlas_ingestion_change_after'?{p_after:after??null}:{})}).abortSignal(AbortSignal.timeout(2500));
   return error?null:data;
-});
-export const readIngestionLiveRevision=()=>reader.run();
+}
+const reader=new IngestionRevisionReader(()=>readConfiguredRevisionRpc('atlas_ingestion_revision'));
+const journal=new IngestionJournalReader(after=>readConfiguredRevisionRpc('atlas_ingestion_change_after',after));
+export const readIngestionLiveRevision=()=>ingestionJournalEnabled()?journal.run():reader.run();
