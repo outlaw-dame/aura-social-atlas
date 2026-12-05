@@ -5,6 +5,9 @@ import { Button } from '@/components/ui/button';
 import { hashtagLabel, TagText } from '@/lib/hashtags';
 import { discoveryGatewayOrigin, fetchDiscoveryPage, safeExternalUrl, type DiscoveryItem } from '@/lib/discovery-gateway';
 import { useVerifiedDiscoveryItems, type VerifiedDiscoverySubject } from './useVisibleItems';
+import { useAtlasAuth } from './AuthState';
+import { RelayInteraction, relayInteractionsEnabled } from './RelayInteraction';
+import { validRelayActionCandidate, type RelayActionCandidate } from '@/lib/relay-action-target';
 
 /** A relay post as your filters read it: its words, content warning and hashtags, by its author. */
 const relaySubject = (i: DiscoveryItem): VerifiedDiscoverySubject => {
@@ -27,8 +30,10 @@ const modes: { value: Mode; label: string }[] = [
 ];
 
 /** Federated discovery is separate from Fedizen's Home/federated timelines. */
-export function GatewayDiscovery() {
+export function GatewayDiscovery({ onOpen }: { onOpen?: (id: string) => void } = {}) {
   const configured = discoveryGatewayOrigin();
+  const { user } = useAtlasAuth();
+  const [selected, setSelected] = useState<{ ownerId: string; key: string } | null>(null);
   const [mode, setMode] = useState<Mode>('all');
   const [draft, setDraft] = useState('');
   const [query, setQuery] = useState('');
@@ -41,12 +46,15 @@ export function GatewayDiscovery() {
   // Your filters, blocked servers, and the people you block or mute on Fedizen apply to relay posts too.
   const visible = useVerifiedDiscoveryItems(items, relaySubject);
   const shown = visible.shown;
+  useEffect(() => {
+    if (selected && (selected.ownerId !== user?.id || !shown.some(item => JSON.stringify([item.id, item.author?.id ?? '', item.author?.handle ?? '']) === selected.key))) setSelected(null);
+  }, [selected, user?.id, shown]);
 
   useEffect(() => {
     if (!configured) return;
     const controller = new AbortController();
     const currentGeneration = ++generation.current;
-    setItems([]); setCursor(null); setError(null); setLoading(true);
+    setItems([]); setCursor(null); setError(null); setLoading(true); setSelected(null);
     void fetchDiscoveryPage({ [mode === 'hashtags' ? 'tag' : mode === 'instances' ? 'domain' : 'q']: query || undefined }, controller.signal)
       .then(page => { if (!controller.signal.aborted && generation.current === currentGeneration) { setItems(page.items); setCursor(page.nextCursor); } })
       .catch(err => { if (!controller.signal.aborted && generation.current === currentGeneration) setError(err instanceof Error ? err.message : 'Discovery unavailable'); })
@@ -102,6 +110,10 @@ export function GatewayDiscovery() {
       {visible.hidden > 0 && <p className="text-xs text-muted-foreground">{visible.hidden} hidden by your filters and blocks.</p>}
       {shown.map(item => {
         const link = safeExternalUrl(item.url);
+        const candidate: RelayActionCandidate = { objectId: item.id, actorId: item.author?.id ?? '', handle: item.author?.handle ?? '' };
+        const actionKey = JSON.stringify([candidate.objectId, candidate.actorId, candidate.handle]);
+        const active = !!user && selected?.ownerId === user.id && selected.key === actionKey;
+        const canResolve = !!user && relayInteractionsEnabled() && validRelayActionCandidate(candidate);
         return <article key={item.id} className="rounded-xl border border-border bg-background/60 p-4">
           <div className="flex flex-wrap items-center gap-x-2 text-xs text-muted-foreground">
             <span className="font-medium text-foreground">{item.author?.name || item.author?.handle || 'Remote author'}</span>
@@ -113,8 +125,10 @@ export function GatewayDiscovery() {
           <div className="mt-3 flex flex-wrap gap-2">{(item.hashtags ?? []).slice(0, 8).map(tag => <Link key={tag} to="/tags/$tag" params={{ tag: tag.toLowerCase() }} className="atlas-hashtag text-xs" aria-label={hashtagLabel(tag)}><TagText tag={tag} /></Link>)}</div>
           <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
             <span title={item.via}>Discovered via external relay</span>
+            {canResolve && !active && <Button type="button" size="sm" variant="outline" onClick={() => setSelected({ ownerId: user!.id, key: actionKey })}>Interact in Atlas</Button>}
             {link && <a href={link} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 underline">Open original <ArrowUpRight className="size-3" /></a>}
           </div>
+          {canResolve && active && user && <RelayInteraction key={`${user.id}:${actionKey}`} ownerId={user.id} candidate={candidate} onOpen={onOpen} onClose={() => setSelected(null)} />}
         </article>;
       })}
     </div>}

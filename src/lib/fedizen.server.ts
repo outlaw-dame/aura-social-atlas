@@ -948,6 +948,8 @@ const READS: { match: RegExp; schema: z.ZodType<unknown> ; single?: true }[] = [
   // Posts matching a search (Mastodon v2 search, statuses only; Bonfire: MastoSearchController). The query arrives
   // percent-encoded.
   { match: /^\/api\/v2\/search\?q=[A-Za-z0-9_.~%*'()!-]{1,2400}&type=statuses&limit=20$/, schema: z.object({ statuses: z.array(timelineStatus).max(40) }), single: true },
+  // Explicit non-importing relay lookup; never allow resolve=true or extra query parameters.
+  { match: /^\/api\/v2\/search\?q=[A-Za-z0-9_.~%*'()!-]{1,2400}&type=statuses&limit=20&resolve=false$/, schema: z.object({ statuses: z.array(timelineStatus).max(20) }), single: true },
   // Hashtags starting with what's typed after "#" in the composer (Mastodon v2 search, hashtags).
   { match: /^\/api\/v2\/search\?q=[A-Za-z0-9_%]{1,1200}&type=hashtags&limit=8$/, schema: z.object({ hashtags: z.array(z.object({ name: z.string().min(1).max(100) })).max(40) }), single: true },
   // People you mute (Bonfire: MastoAccountController.mutes).
