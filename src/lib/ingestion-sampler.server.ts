@@ -1,7 +1,6 @@
 import { ingestionObservations, type IngestionCandidate, type IngestionObservation } from './ingestion-candidates';
-import { FEDIBUZZ_HOST, tagRelay } from './fedibuzz';
 import { fullAcct } from './fedizen-feed';
-import { ingestionSnapshotEnabled, ingestionConfigDigest, claimIngestionSnapshot, finishIngestionSnapshot, readIngestionProgress } from './ingestion-snapshot.server';
+import { ingestionSnapshotEnabled, ingestionConfigDigest, claimIngestionSnapshot, finishIngestionSnapshot, readIngestionProgress, validIngestionRelay } from './ingestion-snapshot.server';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 import { INGESTION_MAX_SUBSCRIPTIONS, INGESTION_MAX_PAGES, INGESTION_MAX_SCAN, initialIngestionProgress, validIngestionCursor, retainIngestionHints, type IngestionProgress } from './ingestion-progress';
@@ -24,16 +23,7 @@ export function ingestionConfig(env: Record<string, string | undefined>): Config
       raw.length > 49_152) return null;
   const actors = raw.split(',').map(s => s.trim());
   if (!actors.length || actors.length > INGESTION_MAX_SUBSCRIPTIONS || new Set(actors).size !== actors.length) return null;
-  for (const actor of actors) {
-    const prefix = 'https://' + FEDIBUZZ_HOST + '/';
-    if (!actor.startsWith(prefix)) return null;
-    const [kind, topic, ...rest] = actor.slice(prefix.length).split('/');
-    if (rest.length || !topic) return null;
-    if (kind === 'tag' && tagRelay(topic)?.actor === actor) continue;
-    if (kind === 'instance' && topic.length <= 253 &&
-        topic.split('.').length >= 2 && topic.split('.').every(s => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(s))) continue;
-    return null;
-  }
+  if (!actors.every(validIngestionRelay)) return null;
   return { owner, handle, subscriptions: new Set(actors) };
 }
 
