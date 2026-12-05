@@ -1,0 +1,57 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import postgres from 'postgres';
+import { safeDisposablePostgresUrl } from './disposable-postgres-url.mjs';
+const url=process.env.ATLAS_MIGRATION_TEST_DATABASE_URL;
+if (!safeDisposablePostgresUrl(url)) throw Error('DISPOSABLE_POSTGRES_REQUIRED');
+const a=postgres(url,{max:1,prepare:false,connect_timeout:3});
+const b=postgres(url,{max:1,prepare:false,connect_timeout:3});
+const A='a'.repeat(64), B='b'.repeat(64);
+const sql=p=>readFileSync(new URL('../'+p,import.meta.url),'utf8');
+const claim=async(db,c)=>(await db.unsafe('SELECT public.atlas_ingestion_claim($1) AS v',[c]))[0].v;
+const finish=async(db,c,t,rows)=>(await db.unsafe('SELECT public.atlas_ingestion_finish($1,$2::uuid,$3::jsonb,false) AS v',[c,t,rows===null?null:db.json(rows)]))[0].v;
+const snapshot=async(db,c)=>(await db.unsafe('SELECT public.atlas_ingestion_snapshot($1) AS v',[c]))[0].v;
+const row={objectId:'https://mastodon.social/1',actorId:'https://mastodon.social/users/a',handle:'a@mastodon.social',statusId:'native1',observedAt:'2026-12-04T00:00:00Z'};
+const expire=()=>a.unsafe("UPDATE public.atlas_lookup_cache SET value=value||jsonb_build_object('lease_until',clock_timestamp()-interval '1 second','next_at',clock_timestamp()-interval '1 second') WHERE kind='ingestion'");
+try {
+  await a.unsafe('CREATE ROLE anon NOLOGIN; CREATE ROLE authenticated NOLOGIN; CREATE ROLE service_role NOLOGIN BYPASSRLS; GRANT USAGE ON SCHEMA public TO service_role,anon,authenticated');
+  await a.unsafe(sql('supabase/migrations/20261125000000_lookup_cache.sql'));
+  await a.unsafe(sql('supabase/reviewed-not-applied/atlas_ingestion_snapshot.sql'));
+  await b.unsafe('SET ROLE service_role');
+  const tickets=await Promise.all([claim(a,A),claim(b,A)]);
+  assert.equal(tickets.filter(Boolean).length,1);
+  const t=tickets.find(Boolean);
+  assert.equal(await claim(b,B),null);
+  assert.equal(await snapshot(b,A),null);
+  assert.equal(await finish(b,A,t,[{...row,content:'forbidden'}]),false);
+  assert.equal(await finish(b,A,t,[row,row]),false);
+  assert.equal(await finish(b,B,t,[row]),false);
+  assert.equal(await finish(b,A,t,[row]),true);
+  assert.deepEqual(await snapshot(b,A),{candidates:[row],limited:false});
+  assert.equal(await snapshot(b,B),null);
+  assert.equal(await claim(b,A),null);
+  assert.equal(await finish(b,A,t,[]),false);
+  await expire();
+  const old=await claim(b,A); assert.ok(old);
+  await expire();
+  const fresh=await claim(a,A); assert.ok(fresh); assert.notEqual(old,fresh);
+  assert.equal(await finish(b,A,old,[]),false);
+  assert.equal(await finish(b,A,fresh,null),true);
+  assert.deepEqual(await snapshot(b,A),{candidates:[row],limited:false});
+  assert.equal(await claim(b,A),null);
+  await expire();
+  const changed=await claim(b,B); assert.ok(changed);
+  assert.equal(await snapshot(b,A),null);
+  assert.equal(await snapshot(b,B),null);
+  assert.equal(await finish(b,B,changed,[]),true);
+  assert.deepEqual(await snapshot(b,B),{candidates:[],limited:false});
+  await a.unsafe("UPDATE public.atlas_lookup_cache SET value=value||jsonb_build_object('snapshot_until',clock_timestamp()-interval '1 second') WHERE kind='ingestion'");
+  assert.equal(await snapshot(b,B),null);
+  await b.unsafe('RESET ROLE');
+  for(const role of ['anon','authenticated']) {
+    await b.unsafe('SET ROLE '+role);
+    try { await assert.rejects(claim(b,A),e=>e.code==='42501'); await assert.rejects(snapshot(b,A),e=>e.code==='42501'); }
+    finally { await b.unsafe('RESET ROLE'); }
+  }
+  console.log('PASS: single durable lease, fenced finish, backoff, config isolation, TTL, restricted payload and browser ACL');
+} finally { await Promise.allSettled([a.end({timeout:3}),b.end({timeout:3})]); }
