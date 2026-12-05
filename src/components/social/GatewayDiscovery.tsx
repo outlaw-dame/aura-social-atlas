@@ -30,7 +30,7 @@ const modes: { value: Mode; label: string }[] = [
 ];
 
 /** Federated discovery is separate from Fedizen's Home/federated timelines. */
-export function GatewayDiscovery() {
+export function GatewayDiscovery({ onOpen }: { onOpen?: (id: string) => void } = {}) {
   const configured = discoveryGatewayOrigin();
   const { user } = useAtlasAuth();
   const [selected, setSelected] = useState<{ ownerId: string; key: string } | null>(null);
@@ -128,7 +128,7 @@ export function GatewayDiscovery() {
             {canResolve && !active && <Button type="button" size="sm" variant="outline" onClick={() => setSelected({ ownerId: user!.id, key: actionKey })}>Interact in Atlas</Button>}
             {link && <a href={link} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 underline">Open original <ArrowUpRight className="size-3" /></a>}
           </div>
-          {canResolve && active && user && <RelayInteraction key={`${user.id}:${actionKey}`} ownerId={user.id} candidate={candidate} onClose={() => setSelected(null)} />}
+          {canResolve && active && user && <RelayInteraction key={`${user.id}:${actionKey}`} ownerId={user.id} candidate={candidate} onOpen={onOpen} onClose={() => setSelected(null)} />}
         </article>;
       })}
     </div>}
