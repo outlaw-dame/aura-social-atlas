@@ -34,6 +34,10 @@ Object-based Incoming handling and instance-settings template context.
 See the deployment guide for source links and precise limitations. No full
 RC Community build, host deployment, or live federation is verified.
 
+## December 4, 2026 candidate update
+
+The version-2 signed-delivery patch targets the same exact RC dependency revisions. CI applies all three patches and exercises the changed publisher clauses in an isolated harness. Historical checks below concern version 1; no full-host signing or delivery test is claimed.
+
 ## Historical HEAD checks (not the release target)
 
 | Patch | Repository | Checked against | What it adds |
@@ -56,9 +60,7 @@ RC Community build, host deployment, or live federation is verified.
    created.
 3. **Signed extra-inbox publishing.** `RelayHooks.deliver/3` and
    `deliver_local/2` go through `Publisher.enqueue_one(APPublisher, actor, …)`
-   and pass signing-actor identifiers. RC `APPublisher` can still exhaust
-   lookups and fall back to unsigned publishing; an always-signed guarantee
-   requires a fail-closed relay-job guard and host tests, not these arguments alone.
+   and persist `relay_required_signer` with the exact canonical actor. The version-2 patch adds a dedicated signer-only publisher clause, disables ordinary unsigned fallback for these jobs and cancels a failed final Cavage signature. Native pending-Follow resend is disabled. Queue insertion errors are returned, not reported as successful delivery. Full host tests still required.
 4. **Fetch without ingestion, then safe ingest.**
    `RelayHooks.fetch_without_ingest/1` uses
    `Fetcher.fetch_remote_object_from_id/2`, which returns data and does not
