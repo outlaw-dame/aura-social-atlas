@@ -33,9 +33,16 @@ try {
   assert.equal(await finish(b,B,t,[row]),false);
   assert.equal(await finish(b,A,t,[row],{...pending,pages:60},true),false);
   assert.equal(await finish(b,A,t,[row],{...pending,head:null},true),false);
-  const pool=Array.from({length:120},(_,i)=>({...row,objectId:'https://mastodon.social/'+i,statusId:'native'+i}));
+  const pool=Array.from({length:240},(_,i)=>({...row,objectId:'https://mastodon.social/'+i+'x'.repeat(38),statusId:'native'+i}));
+  // Pad within the compact 48KB budget until JSONB whitespace crosses the
+  // previous 50KB SQL ceiling; prove that the actual row still fits.
+  for(let i=0;Buffer.byteLength(JSON.stringify(pool))<47_800;i=(i+1)%pool.length)pool[i].objectId+='x';
+  assert.ok(Buffer.byteLength(JSON.stringify(pool))<=48_000);
+  const bytes=(await a.unsafe('SELECT octet_length($1::jsonb::text) AS n',[a.json(pool)]))[0].n;
+  assert.ok(bytes>50_000 && bytes<=53_000);
   assert.equal(await finish(b,A,t,pool,pending,true),true);
   assert.deepEqual(await snapshot(b,A),{candidates:pool,limited:true});
+  assert.ok((await a.unsafe("SELECT pg_column_size(value) AS n FROM public.atlas_lookup_cache WHERE kind='ingestion'"))[0].n<=65536);
   assert.equal(await progress(b,A,t),null);
   assert.equal(await snapshot(b,B),null);
   assert.equal(await claim(b,A),null);
