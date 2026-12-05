@@ -208,6 +208,10 @@ export const getViewerIngestionSpotlight = createServerFn({method:'POST'})
     assertFedizenSessionIntent(data.expectedAtlasUserId,context.userId);
     const empty:IngestionSpotlightResult={items:[],moderation:null};
     if(process.env.ATLAS_INGESTION_SPOTLIGHT!=='verified')return empty;
+    const [{ownerWitnessEnabled},{sharedFedizenBudgetEnabled}]=await Promise.all([
+      import('./fedizen-owner-batch-witness.server'),import('./fedizen-shared-budget.server'),
+    ]);
+    if(!ownerWitnessEnabled() || !sharedFedizenBudgetEnabled())return empty;
     const {ingestionConfig}=await import('./ingestion-sampler.server');
     const config=ingestionConfig(process.env);
     if(!config || config.owner===context.userId)return {...empty,items:[]};
