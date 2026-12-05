@@ -1,5 +1,6 @@
 import { validRelayActionCandidate } from './relay-action-target';
-import type { IngestionCandidate } from './ingestion-candidates';
+import type { IngestionCandidate, IngestionObservation } from './ingestion-candidates';
+import { FEDIBUZZ_HOST, tagRelay } from './fedibuzz';
 import { INGESTION_MAX_HINTS, INGESTION_MAX_BYTES, validateIngestionProgress, type IngestionProgress } from './ingestion-progress';
 
 type Snapshot = { candidates: IngestionCandidate[]; limited: boolean };
@@ -33,7 +34,7 @@ export async function ingestionConfigDigest(config: { owner: string; handle: str
 // Explicit gate; RPC names are constrained until the reviewed SQL is applied
 // and generated DB types include the exact signatures.
 export const ingestionSnapshotEnabled = () => process.env.ATLAS_INGESTION_SNAPSHOT === 'verified';
-async function rpc(name: 'atlas_ingestion_claim' | 'atlas_ingestion_finish' | 'atlas_ingestion_snapshot' | 'atlas_ingestion_progress', args: Record<string, unknown>): Promise<unknown> {
+async function rpc(name: 'atlas_ingestion_claim' | 'atlas_ingestion_finish' | 'atlas_ingestion_snapshot' | 'atlas_ingestion_progress' | 'atlas_ingestion_index_finish' | 'atlas_ingestion_index_page', args: Record<string, unknown>): Promise<unknown> {
   const { supabaseAdmin } = await import('@/integrations/supabase/client.server');
   const db = supabaseAdmin as unknown as { rpc(n: string,a: Record<string,unknown>): {abortSignal(signal:AbortSignal):PromiseLike<{data:unknown;error:unknown}>} };
   const {data,error}=await db.rpc(name,args).abortSignal(AbortSignal.timeout(2500));
@@ -45,13 +46,19 @@ export async function claimIngestionSnapshot(config: string): Promise<string | n
   const ticket = await rpc('atlas_ingestion_claim',{p_config:config});
   return typeof ticket==='string' && UUID.test(ticket) ? ticket : null;
 }
-export async function finishIngestionSnapshot(config: string, ticket: string, snapshot: (Snapshot & { progress: IngestionProgress }) | null): Promise<boolean> {
+export async function finishIngestionSnapshot(config: string, ticket: string, snapshot: (Snapshot & { progress: IngestionProgress }) | null, observations: readonly IngestionObservation[] = []): Promise<boolean> {
   if (!ingestionSnapshotEnabled() || !SHA.test(config) || !UUID.test(ticket)) return false;
   const verified = snapshot && validateIngestionSnapshot(snapshot);
   // Bound the exact serialized body, not just its record count.
   const progress = snapshot && validateIngestionProgress(snapshot.progress);
   const safe = verified && progress && new TextEncoder().encode(JSON.stringify(verified.candidates)).length <= INGESTION_MAX_BYTES ? verified : null;
-  return await rpc('atlas_ingestion_finish',{p_config:config,p_ticket:ticket,p_candidates:safe?.candidates??null,p_limited:safe?.limited??false,p_progress:safe?progress:null})===true && (!snapshot || !!safe);
+  const args={p_config:config,p_ticket:ticket,p_candidates:safe?.candidates??null,p_limited:safe?.limited??false,p_progress:safe?progress:null};
+  if (ingestionIndexEnabled()) {
+    const batch=safe?validateIngestionObservations(observations):[];
+    if (!batch) return false;
+    return await rpc('atlas_ingestion_index_finish',{...args,p_observations:batch})===true && (!snapshot || !!safe);
+  }
+  return await rpc('atlas_ingestion_finish',args)===true && (!snapshot || !!safe);
 }
 export async function readIngestionSnapshot(config: string): Promise<Snapshot | null> {
   if (!ingestionSnapshotEnabled() || !SHA.test(config)) return null;
@@ -69,5 +76,60 @@ export async function readIngestionProgress(config:string,ticket:string):Promise
     const snapshot=validateIngestionSnapshot(raw);
     const progress=validateIngestionProgress(raw.progress);
     return snapshot&&progress?{...snapshot,progress}:null;
+  }catch{return null;}
+}
+
+export const ingestionIndexEnabled = () => process.env.ATLAS_INGESTION_INDEX === 'verified';
+export function validIngestionRelay(actor:unknown):actor is string {
+  if(typeof actor!=='string'||actor.length>300)return false;
+  const prefix='https://'+FEDIBUZZ_HOST+'/';
+  if(!actor.startsWith(prefix))return false;
+  const [kind,topic,...extra]=actor.slice(prefix.length).split('/');
+  if(extra.length||!topic)return false;
+  if(kind==='tag')return tagRelay(topic)?.actor===actor;
+  return kind==='instance'&&topic.length<=253&&topic.split('.').length>=2&&
+    topic.split('.').every(s=>/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(s));
+}
+export function validateIngestionObservations(value:unknown):IngestionObservation[]|null{
+  if(!Array.isArray(value)||value.length>120)return null;
+  const out:IngestionObservation[]=[];
+  const seen=new Set<string>();
+  let memberships=0;
+  for(const entry of value){
+    if(!record(entry)||Object.keys(entry).length!==2||!Array.isArray(entry.relayActors)||
+      !entry.relayActors.length||entry.relayActors.length>120||!entry.relayActors.every(validIngestionRelay)||
+      new Set(entry.relayActors).size!==entry.relayActors.length)return null;
+    const candidate=validateIngestionSnapshot({candidates:[entry.candidate],limited:false})?.candidates[0];
+    if(!candidate||seen.has(candidate.objectId))return null;
+    memberships+=entry.relayActors.length;
+    if(memberships>120)return null;
+    seen.add(candidate.objectId);out.push({candidate,relayActors:[...entry.relayActors]});
+  }
+  return new TextEncoder().encode(JSON.stringify(out)).length<=768*1024?out:null;
+}
+
+type IndexCursor={seenAt:string;key:string};
+export type IngestionIndexPage=Snapshot&{next:IndexCursor|null};
+type IndexSelection={relay?:string;origin?:string;limit?:number;before?:IndexCursor};
+function validIndexCursor(cursor:unknown):cursor is IndexCursor{
+  return record(cursor)&&Object.keys(cursor).length===2&&typeof cursor.seenAt==='string'&&cursor.seenAt.length<=40&&
+    Number.isFinite(Date.parse(cursor.seenAt))&&typeof cursor.key==='string'&&SHA.test(cursor.key);
+}
+/** Internal only: authenticated viewer routes must establish current owner
+ * policy and hydrate every returned hint under that viewer's grant. A cursor
+ * is a traversal hint, never permission. */
+export async function readIngestionIndex(config:string,selection:IndexSelection={}):Promise<IngestionIndexPage|null>{
+  if(!ingestionSnapshotEnabled()||!ingestionIndexEnabled()||!SHA.test(config))return null;
+  const {relay,origin,before,limit=20}=selection;
+  if(!Number.isInteger(limit)||limit<1||limit>40||
+    (relay!==undefined&&(!validIngestionRelay(relay)||origin!==undefined))||
+    (origin!==undefined&&(origin.length>253||origin.split('.').length<2||!origin.split('.').every(s=>/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(s))))||
+    (before!==undefined&&!validIndexCursor(before)))return null;
+  try{
+    const raw=await rpc('atlas_ingestion_index_page',{p_config:config,p_relay:relay??null,p_origin:origin??null,p_limit:limit,p_before:before?.seenAt??null,p_before_key:before?.key??null});
+    if(!record(raw)||!(raw.next===null||validIndexCursor(raw.next)))return null;
+    const page=validateIngestionSnapshot(raw);
+    if(!page||page.candidates.length>limit||page.limited!==(raw.next!==null))return null;
+    return {...page,next:raw.next};
   }catch{return null;}
 }
