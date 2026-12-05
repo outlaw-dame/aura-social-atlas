@@ -22,6 +22,10 @@ function fixture(){
   return {qc,data,close:()=>{unsubscribe();qc.clear();}};
 }
 describe('live authenticated journal reconciliation',()=>{
+  test('stream positions use the same exact UUID/offset grammar as persisted checkpoints',()=>{
+    expect(validDiscoveryPosition(position)).toBe(true);
+    for(const bad of [{hub:'00000000-0000-4000-800000000000002',offset:'batch_2'},{hub,offset:'bad offset'},{hub,offset:''},{hub,offset:'x'.repeat(513)},{hub,offset:'batch_2',extra:true}])expect(validDiscoveryPosition(bad)).toBe(false);
+  });
   test('projection is strictly subtractive and never extends expiry',()=>{
     const prior=original(),p=projectBrowserJournal(prior,delta,now);
     expect(p.state).toBe('delta');if(p.state!=='delta')throw Error('expected delta');

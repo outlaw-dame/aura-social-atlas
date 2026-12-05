@@ -3,17 +3,13 @@
  * The projection is subtractive and never extends the prior read's age. */
 import type {IngestionSpotlightResult,IngestionJournalReceipt} from './ingestion-spotlight';
 import type {DiscoveryCheckpoint,DiscoveryDelta} from './semantic/discovery-checkpoint';
-import {applyDiscoveryDelta,validDiscoveryCheckpoint} from './semantic/discovery-checkpoint';
+import {applyDiscoveryDelta,validDiscoveryCheckpoint,validDiscoveryPosition,type DiscoveryStreamPosition} from './semantic/discovery-checkpoint';
+export {validDiscoveryPosition,type DiscoveryStreamPosition} from './semantic/discovery-checkpoint';
 
 const HASH=/^[a-f0-9]{64}$/;
-const UUID=/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{12}$/i;
 const hash=(v:unknown):v is string=>typeof v==='string'&&HASH.test(v);
 const record=(v:unknown):v is Record<string,unknown>=>v!==null&&typeof v==='object'&&!Array.isArray(v);
 const receipt=(v:unknown):v is string=>typeof v==='string'&&v.length<=1024&&/^[A-Za-z0-9_-]+\.[a-f0-9]{64}$/.test(v);
-export type DiscoveryStreamPosition={hub:string;offset:string};
-export function validDiscoveryPosition(v:unknown):v is DiscoveryStreamPosition{
-  return record(v)&&Object.keys(v).length===2&&typeof v.hub==='string'&&UUID.test(v.hub)&&typeof v.offset==='string'&&v.offset.length>0&&v.offset.length<=512&&!/[\s\u0000-\u001f\u007f]/u.test(v.offset);
-}
 export function validJournalReceipt(v:unknown,now=Date.now()):v is IngestionJournalReceipt{
   return record(v)&&Object.keys(v).length===4&&hash(v.scope)&&hash(v.revision)&&receipt(v.receipt)&&
     typeof v.expiresAt==='number'&&Number.isSafeInteger(v.expiresAt)&&v.expiresAt>now&&v.expiresAt<=now+120_000;

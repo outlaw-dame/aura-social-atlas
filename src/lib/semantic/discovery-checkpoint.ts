@@ -9,6 +9,10 @@ export type DiscoveryDelta={previous:string;revision:string;add:string[];change:
 const record=(v:unknown):v is Record<string,unknown>=>!!v&&typeof v==='object'&&!Array.isArray(v);
 const hashes=(v:unknown,limit:number):v is string[]=>Array.isArray(v)&&v.length<=limit&&v.every(x=>typeof x==='string'&&HASH.test(x))&&new Set(v).size===v.length;
 const offsetValid=(v:unknown):v is string=>typeof v==='string'&&v.length>0&&v.length<=MAX_OFFSET&&!/[\s\u0000-\u001f\u007f]/u.test(v);
+export type DiscoveryStreamPosition={hub:string;offset:string};
+export function validDiscoveryPosition(v:unknown):v is DiscoveryStreamPosition{
+  return record(v)&&Object.keys(v).length===2&&typeof v.hub==='string'&&UUID.test(v.hub)&&offsetValid(v.offset);
+}
 /** Scope is an opaque exact grant+policy revision digest supplied by the
  * authorized caller. This metadata contains NO post bodies or verdicts. */
 export function validDiscoveryCheckpoint(v:unknown,now=Date.now()):v is DiscoveryCheckpoint{
