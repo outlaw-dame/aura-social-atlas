@@ -7,6 +7,7 @@ import {
   bonfireAuthor, combineSpotlight, fromMastodonLinks, type SpotlightItem,
 } from './spotlight';
 import { collectPublicSpotlightCandidates } from './spotlight-personal.server';
+import type { IngestionSpotlightResult } from './ingestion-spotlight';
 
 /** Bonfire's public, verified RECENT Article projection. It does not await
  * trends, which can be slow or empty. No individual OAuth grant is used. */
@@ -203,10 +204,10 @@ export const getViewerSpotlight = createServerFn({ method: 'POST' })
 export const getViewerIngestionSpotlight = createServerFn({method:'POST'})
   .middleware([requireSupabaseAuth])
   .inputValidator(data=>z.object({expectedAtlasUserId:z.string().uuid()}).strict().parse(data))
-  .handler(async({data,context}):Promise<import('./ingestion-spotlight').IngestionSpotlightResult>=>{
+  .handler(async({data,context}):Promise<IngestionSpotlightResult>=>{
     assertFedizenSessionIntent(data.expectedAtlasUserId,context.userId);
-    const empty={items:[],moderation:null} as const;
-    if(process.env.ATLAS_INGESTION_SPOTLIGHT!=='verified')return {...empty,items:[]};
+    const empty:IngestionSpotlightResult={items:[],moderation:null};
+    if(process.env.ATLAS_INGESTION_SPOTLIGHT!=='verified')return empty;
     const {ingestionConfig}=await import('./ingestion-sampler.server');
     const config=ingestionConfig(process.env);
     if(!config || config.owner===context.userId)return {...empty,items:[]};
@@ -217,17 +218,17 @@ export const getViewerIngestionSpotlight = createServerFn({method:'POST'})
     const connected=await tokenFor(context.userId);
     if(!connected)return {items:[],moderation:null};
     const {ownerPersonalRead}=await import('./owner-personal-read.server');
-    const authorized=await ownerPersonalRead(context.userId, connected, async ()=>{
+    const authorized=await ownerPersonalRead<IngestionSpotlightResult>(context.userId, connected, async ()=>{
       const {readDiscoveryOwnerPolicy}=await import('./discovery-owner-policy.server');
       const evidence=await readDiscoveryOwnerPolicy(context.userId,connected);
       if(!evidence || evidence.policy.domainCoverage!=='complete' || !evidence.isCurrent())
-        return {items:[],moderation:null,coverageLimited:true} as const;
+        return {items:[],moderation:null,coverageLimited:true};
       const {hydrateIngestionCandidates}=await import('./ingestion-hydration.server');
       const {ingestionSpotlightEntries,rotateIngestionHints}=await import('./ingestion-spotlight');
       const hydrated=await hydrateIngestionCandidates(rotateIngestionHints(snapshot.candidates,context.userId,Date.now()),[],evidence,
         path=>fedizenGet(connected.access_token,path,{background:true,freshProvider:true}));
       const items=ingestionSpotlightEntries(hydrated.rows);
-      if(!evidence.isCurrent())return {items:[],moderation:null} as const;
+      if(!evidence.isCurrent())return {items:[],moderation:null};
       return {items,moderation:true as const,sourceUnavailable:hydrated.unavailable,coverageLimited:snapshot.limited||hydrated.limited};
     });
     return authorized.ok ? authorized.value : {items:[],moderation:null};
