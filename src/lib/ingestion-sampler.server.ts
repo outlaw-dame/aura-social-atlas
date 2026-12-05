@@ -1,4 +1,4 @@
-import { ingestionCandidates, type IngestionCandidate } from './ingestion-candidates';
+import { ingestionObservations, type IngestionCandidate, type IngestionObservation } from './ingestion-candidates';
 import { FEDIBUZZ_HOST, tagRelay } from './fedibuzz';
 import { fullAcct } from './fedizen-feed';
 import { ingestionSnapshotEnabled, ingestionConfigDigest, claimIngestionSnapshot, finishIngestionSnapshot, readIngestionProgress } from './ingestion-snapshot.server';
@@ -11,7 +11,7 @@ const PAGE = '/api/v1/timelines/home?limit=20';
 
 type ReadPage = { status: number; data: unknown[]; next?: string };
 type Config = { owner: string; handle: string; subscriptions: ReadonlySet<string> };
-type Sample = { state: 'ready'; candidates: IngestionCandidate[]; limited: boolean; progress: IngestionProgress } | { state: 'unavailable' | 'deferred' | 'disabled' };
+type Sample = { state: 'ready'; candidates: IngestionCandidate[]; observations: IngestionObservation[]; limited: boolean; progress: IngestionProgress } | { state: 'unavailable' | 'deferred' | 'disabled' };
 
 /** Exact bounded operator configuration; no browser parameters or arbitrary
  * hosts. This is a separate explicitly consented read-only account grant. */
@@ -65,7 +65,10 @@ export async function sampleIngestionPages(
     const id=(row as Record<string,unknown>).id;
     return typeof id==='string' && /^[A-Za-z0-9_-]{1,64}$/.test(id)?id:null;
   };
-  const finish=():Sample=>({state:'ready',candidates:ingestionCandidates(rows,subscriptions,observedAt),limited:limited||gap||!!cursor,progress:{anchor,head,cursor,pages,gap}});
+  const finish=():Sample=>{
+    const observations=ingestionObservations(rows,subscriptions,observedAt);
+    return {state:'ready',candidates:observations.map(o=>o.candidate),observations,limited:limited||gap||!!cursor,progress:{anchor,head,cursor,pages,gap}};
+  };
   for(let i=0;i<INGESTION_MAX_PAGES;i++){
     if(cursor)seen.add(cursor);
     const page=await read(PAGE+(cursor?'&max_id='+encodeURIComponent(cursor):''));
@@ -149,7 +152,7 @@ async function sampleConfiguredIngestion(): Promise<Sample> {
   const sample = result.ok ? result.value : { state: 'unavailable' as const };
   const retained = sample.state === 'ready' ? retainIngestionHints(sample.candidates, prior.candidates, Date.now()) : null;
   const snapshot = sample.state === 'ready' && retained ? { candidates: retained.candidates, limited: sample.limited || retained.limited, progress: sample.progress } : null;
-  const published = await finishIngestionSnapshot(digest, ticket, snapshot);
+  const published = await finishIngestionSnapshot(digest, ticket, snapshot, sample.state==='ready'?sample.observations:[]);
   return published ? sample : { state: 'unavailable' };
 }
 
