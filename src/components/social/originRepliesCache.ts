@@ -37,7 +37,7 @@ export async function revokeDiscoveryModeration(qc: QueryClient, userId: string)
     qc.setQueriesData({ queryKey: [...viewerKey, 'ingestion'] }, { items: [], moderation: null });
     return qc.invalidateQueries({ queryKey: viewerKey });
   });
-  await Promise.all([viewer, revokeHiddenAccounts(qc, userId)]);
+  await Promise.all([viewer, revokeHiddenAccounts(qc, userId), withdrawDiscoveryCheckpoint(userId)]);
 }
 
 /** A completed disconnect must not depend on a live stream notification.
@@ -51,4 +51,11 @@ export async function withdrawDiscoveryGrant(qc: QueryClient, userId: string): P
   qc.setQueriesData({ queryKey: viewerKey }, { items: [], moderation: null });
   qc.setQueriesData({ queryKey: targetKey }, { post: null, error: 'not-connected' });
   qc.setQueryData(hiddenKey, { state: 'not-connected' });
+  await withdrawDiscoveryCheckpoint(userId);
+}
+
+async function withdrawDiscoveryCheckpoint(userId:string){
+  if(typeof indexedDB==='undefined')return;
+  try{const {clearDiscoveryCheckpoint}=await import('@/lib/semantic/discovery-checkpoint-store');await clearDiscoveryCheckpoint(userId);}
+  catch{/* Persistent storage is optional; never restore unchecked metadata. */}
 }

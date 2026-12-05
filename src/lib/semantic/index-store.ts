@@ -10,19 +10,39 @@
 import { nearest } from './vectors';
 import { postText, type FilterablePost } from '../content-filter';
 
-const DB = 'atlas-semantic', VERSION = 1, STORE = 'posts';
+const DB = 'atlas-semantic', VERSION = 2, STORE = 'posts';
+export const DISCOVERY_CHECKPOINT_STORE='discovery-checkpoints';
+export const DISCOVERY_CHECKPOINT_FENCE='__withdrawal_fence__';
+/** Rotate a database-local nonce and delete the owner's checkpoint atomically.
+ * No owner-specific tombstone is retained after account cleanup. The nonce
+ * fences the absent -> withdrawn -> absent (ABA) cross-tab race. */
+export function withdrawDiscoveryCheckpointInTransaction(store:IDBObjectStore,owner:string):void{
+  if(owner===DISCOVERY_CHECKPOINT_FENCE)throw Error('Invalid discovery owner');
+  const generation=Array.from(crypto.getRandomValues(new Uint8Array(16)),n=>n.toString(16).padStart(2,'0')).join('');
+  store.put({owner:DISCOVERY_CHECKPOINT_FENCE,generation});
+  store.delete(owner);
+}
 export const MAX_PER_INDEX = 4000;
 
 export type IndexedPost<P> = { key: string; uid: string; model: string; id: string; at: number; vec: Float32Array; post: P };
 
-function open(): Promise<IDBDatabase> {
+export function openSemanticDatabase(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
     const req = indexedDB.open(DB, VERSION);
     req.onupgradeneeded = () => {
-      const s = req.result.createObjectStore(STORE, { keyPath: 'key' });
-      s.createIndex('index', ['uid', 'model', 'at']);
+      const db=req.result;
+      if(!db.objectStoreNames.contains(STORE)){
+        const s=db.createObjectStore(STORE,{keyPath:'key'});
+        s.createIndex('index',['uid','model','at']);
+      }
+      if(!db.objectStoreNames.contains(DISCOVERY_CHECKPOINT_STORE))db.createObjectStore(DISCOVERY_CHECKPOINT_STORE,{keyPath:'owner'});
     };
-    req.onsuccess = () => resolve(req.result);
+    let blocked=false;
+    req.onblocked=()=>{blocked=true;reject(Error('Semantic database upgrade blocked'));};
+    req.onsuccess = () => {
+      const db=req.result;db.onversionchange=()=>db.close();
+      if(blocked)db.close();else resolve(db);
+    };
     req.onerror = () => reject(req.error);
   });
 }
@@ -31,7 +51,7 @@ const keyOf = (uid: string, model: string, id: string) => `${uid}|${model}|${id}
 const range = (uid: string, model: string) => IDBKeyRange.bound([uid, model, -Infinity], [uid, model, Infinity]);
 
 async function run<T>(mode: IDBTransactionMode, fn: (s: IDBObjectStore) => T): Promise<T> {
-  const db = await open();
+  const db = await openSemanticDatabase();
   try {
     return await new Promise<T>((resolve, reject) => {
       const t = db.transaction(STORE, mode);
@@ -117,8 +137,14 @@ export async function indexSize(uid: string, model: string): Promise<number> {
 
 /** Empties this person's index, every model. */
 export async function clearIndex(uid: string) {
-  await run('readwrite', s => {
-    const cur = s.index('index').openCursor(IDBKeyRange.bound([uid, '', -Infinity], [uid, '￿', Infinity]));
-    cur.onsuccess = () => { const c = cur.result; if (c) { c.delete(); c.continue(); } };
-  });
+  const db=await openSemanticDatabase();
+  try{
+    await new Promise<void>((resolve,reject)=>{
+      const tx=db.transaction([STORE,DISCOVERY_CHECKPOINT_STORE],'readwrite');
+      withdrawDiscoveryCheckpointInTransaction(tx.objectStore(DISCOVERY_CHECKPOINT_STORE),uid);
+      const cur=tx.objectStore(STORE).index('index').openCursor(IDBKeyRange.bound([uid,'',-Infinity],[uid,'￿',Infinity]));
+      cur.onsuccess=()=>{const c=cur.result;if(c){c.delete();c.continue();}};
+      tx.oncomplete=()=>resolve();tx.onabort=()=>reject(tx.error);tx.onerror=()=>reject(tx.error);
+    });
+  }finally{db.close();}
 }
