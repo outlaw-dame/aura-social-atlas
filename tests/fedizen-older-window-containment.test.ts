@@ -46,7 +46,7 @@ describe('P0 #344: provider-unverified personalized feed windows cannot be repla
     const api = source('src/lib/fedizen.functions.ts');
     const first = api.slice(api.indexOf('export const getForYou ='), api.indexOf('const forYouCursors'));
     expect(first).toContain("fedizenGet(c.token, '/api/v1/timelines/home?limit=20', { freshProvider: true })");
-    expect(first).toContain("fedizenGet(c.token, '/api/v1/followed_tags?limit=20', { freshProvider: true })");
+    expect(first).toContain("fedizenGet(c.token, '/api/v1/followed_tags?limit=200', { freshProvider: true })");
     expect(first).toContain('for (const status of [home.status, followed.status])');
     expect(first).toContain("if (status === 401 || status === 403)");
     expect(first).toContain("const tagDenial = tagFeeds.find(t => t.status === 401 || t.status === 403)");

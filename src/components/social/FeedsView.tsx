@@ -1,3 +1,4 @@
+import {forYouTagCoverageText} from '@/lib/for-you-tag-window';
 import { useEffect, useState } from 'react';
 import { CircleDashed, Pin, PinOff, Plus, RotateCw } from 'lucide-react';
 import { Button } from '@/components/ui/button';
@@ -81,6 +82,7 @@ function ForYouFeed() {
   const actions = useFeedPostActions();
   const d = q.data;
   const older = useForYouOlder(d);
+  const tagCoverage=forYouTagCoverageText(d?.tagCoverage);
   const sub = d ? [d.tags.length ? `#${d.tags.join(' #')}` : null, d.groups.length ? `${d.groups.length} group${d.groups.length === 1 ? '' : 's'}` : null].filter(Boolean).join(' · ') || 'People you follow' : '';
   return <section className="mb-12"><Head title="For You" sub={sub} />
     {!user ? <p className="text-sm text-muted-foreground">Sign in to Atlas and connect Fedizen for your For You feed.</p>
@@ -89,6 +91,7 @@ function ForYouFeed() {
       : d?.error ? <p className="text-sm text-muted-foreground">{FEED_PROBLEM[d.error]}</p>
       : <>
         {actions.error && <p role="alert" className="mb-4 text-sm text-destructive">{actions.error}</p>}
+        {tagCoverage&&<p className="mb-4 text-xs text-muted-foreground">{tagCoverage}</p>}
         {d && d.missing.length > 0 && <p role="status" className="mb-4 text-xs text-muted-foreground">Some of For You couldn’t load ({d.missing.map(m => (m === 'following' ? 'people you follow' : m === 'tags' ? 'followed hashtags' : 'your groups')).join(', ')}).</p>}
         <div className="space-y-6">{d?.posts.length ? <>{d.posts.map(p => <FeedPostCard key={p.url} post={p} actions={actions} reasons={p.reasons} />)}<OlderPosts older={older} actions={actions} /></>
           : <p className="text-sm text-muted-foreground">Nothing here yet. Follow people and hashtags, or join groups, and their posts will gather here.</p>}</div>
