@@ -116,15 +116,26 @@ try{
   await assert.rejects(a.begin(async tx=>{assert.equal(await catalogFinish(tx,ct,[pair(topic,'relay3')]),true);assert.deepEqual(await catalog(b),firstCatalog);throw Error('rollback-catalog');}),/rollback-catalog/);
   assert.deepEqual(await catalog(b),firstCatalog);
   assert.equal(await catalogFinish(b,ct,[pair(topic,'relay3')]),true);assert.deepEqual((await catalog(b)).relays,[pair(instance,'relay2')]);
+  const fourth='https://relay.fedi.buzz/tag/fourth';
+  await publish([pair(fourth,'relay3')]);assert.deepEqual((await catalog(b)).relays,[pair(instance,'relay2')]);
   await publish([pair(niche,'relay2')]);assert.deepEqual((await catalog(b)).relays,[]);
   await publish([pair(topic,'relay1'),pair(instance,'relay2')]);assert.deepEqual((await catalog(b)).relays,[]);
   await sample([],[],cfg,true);assert.equal(await catalog(b),null);
+  await publish([pair(topic,'relay1')]);assert.deepEqual((await catalog(b)).relays,[]);
+  await a.unsafe("UPDATE public.atlas_ingestion_relay_identities SET seen_at=clock_timestamp()-interval '25 hours' WHERE native_id<>'relay1'");
   await publish([pair(topic,'relay1')]);assert.deepEqual((await catalog(b)).relays,[pair(topic,'relay1')]);
   await a.unsafe("UPDATE public.atlas_ingestion_relay_identities SET seen_at=clock_timestamp()-interval '23 hours 59 minutes 30 seconds'");
   assert.ok((await catalog(b)).expiresAt<=Date.now()+31000);
   await a.unsafe("UPDATE public.atlas_ingestion_relay_identities SET seen_at=clock_timestamp()-interval '25 hours'");assert.deepEqual((await catalog(b)).relays,[]);
+  const bulkRelays=Array.from({length:128},(_,i)=>pair('https://relay.fedi.buzz/tag/cat'+i,'catalog'+i));
+  await publish(bulkRelays.slice(0,120));await publish(bulkRelays.slice(120));
+  assert.equal((await catalog(b)).relays.length,128);
+  await publish([pair(topic,'relay1')]);assert.equal(await catalog(b),null);
+  assert.ok(await read(b,[kx]));
+  await publish([pair(topic,'relay1')]);assert.equal(await catalog(b),null);
+  assert.equal((await a.unsafe('SELECT count(*)::int AS n FROM public.atlas_ingestion_relay_identities'))[0].n,0);
   await publish([pair(instance,'relay2')],other);assert.equal(await catalog(b),null);assert.equal((await catalog(b,other)).relays.length,1);
-  console.log('PASS: atomic relay catalog lease, rollback, identity conflicts, old-writer gap, TTL and configuration isolation');
+  console.log('PASS: atomic relay catalog lease, rollback, transitive identity ambiguity, old-writer gap, TTL, overflow quarantine and configuration isolation');
   await b.unsafe('RESET ROLE');
   for(const role of ['anon','authenticated']){
     await b.unsafe('SET ROLE '+role);
