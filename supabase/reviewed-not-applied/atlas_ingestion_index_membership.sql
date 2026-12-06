@@ -67,24 +67,27 @@ BEGIN
     SELECT v AS identity,decode(v,'hex') AS object_key FROM jsonb_array_elements_text(p_keys) AS k(v)
   ), matched AS (
     SELECT k.identity,o.candidate,encode(sha256(convert_to(jsonb_build_array(head_epoch,o.membership_generation,
-      s.membership_generation,p_relay,p_origin)::text,'UTF8')),'hex') AS continuity
+      s.membership_generation,p_relay,p_origin)::text,'UTF8')),'hex') AS continuity,
+      least(deadline,o.seen_at+interval '24 hours',coalesce(s.seen_at+interval '24 hours',deadline)) AS member_until
     FROM requested k
     CROSS JOIN LATERAL (
-      SELECT x.candidate,x.membership_generation FROM public.atlas_ingestion_objects x
+      SELECT x.candidate,x.membership_generation,x.seen_at FROM public.atlas_ingestion_objects x
       WHERE x.config=p_config AND x.object_key=k.object_key AND NOT x.conflicted
         AND x.seen_at>statement_timestamp()-interval '24 hours'
         AND (p_origin IS NULL OR x.origin_host=p_origin)
       LIMIT 1
     ) o
     LEFT JOIN LATERAL (
-      SELECT m.membership_generation FROM public.atlas_ingestion_sources m
+      SELECT m.membership_generation,m.seen_at FROM public.atlas_ingestion_sources m
       WHERE p_relay IS NOT NULL AND m.config=p_config AND m.object_key=k.object_key AND m.relay_actor=p_relay
         AND m.seen_at>statement_timestamp()-interval '24 hours'
       LIMIT 1
     ) s ON true
     WHERE p_relay IS NULL OR s.membership_generation IS NOT NULL
   )
-  SELECT jsonb_build_object('revision',rev,'expiresAt',floor(extract(epoch from deadline)*1000)::bigint,
+  -- A signed receipt must not outlive a returned member's natural TTL.
+  -- Missing members still project withdrawals, not remote deletion proof.
+  SELECT jsonb_build_object('revision',rev,'expiresAt',floor(extract(epoch from least(deadline,coalesce(min(member_until),deadline)))*1000)::bigint,
     'members',coalesce(jsonb_agg(jsonb_build_object('identity',identity,'continuity',continuity,'candidate',candidate) ORDER BY identity),'[]'::jsonb))
     INTO result FROM matched;
   RETURN result;

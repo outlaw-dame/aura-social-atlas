@@ -216,7 +216,7 @@ export const getViewerIngestionSpotlight = createServerFn({method:'POST'})
     const {ingestionConfig}=await import('./ingestion-sampler.server');
     const config=ingestionConfig(process.env);
     if(!config || config.owner===context.userId)return {...empty,items:[]};
-    const {ingestionConfigDigest}=await import('./ingestion-snapshot.server');
+    const {ingestionConfigDigest,ingestionIndexJournalEnabled}=await import('./ingestion-snapshot.server');
     const {selectIngestionCandidates}=await import('./ingestion-selection.server');
     const configDigest=await ingestionConfigDigest(config);
     const snapshot=await selectIngestionCandidates(configDigest,config.subscriptions,{kind:'recent'});
@@ -230,26 +230,34 @@ export const getViewerIngestionSpotlight = createServerFn({method:'POST'})
       const evidence=await readDiscoveryOwnerPolicy(context.userId,connected);
       if(!evidence || evidence.policy.domainCoverage!=='complete' || !evidence.isCurrent())
         return {items:[],moderation:null,coverageLimited:true};
-      const {hydrateIngestionCandidates}=await import('./ingestion-hydration.server');
+      const {hydrateIngestionCandidates,eligibleIngestionHints,MAX_NEW_HYDRATIONS}=await import('./ingestion-hydration.server');
       const {ingestionSpotlightEntries,rotateIngestionHints}=await import('./ingestion-spotlight');
-      const {captureRollingOwnerJournal,completeRollingOwnerJournal}=await import('./ingestion-owner-journal-runtime.server');
-      const journalCapture=snapshot.candidates.length?await captureRollingOwnerJournal(configDigest,context.userId,context.claims.session_id,connected,evidence.policy,evidence.isCurrent):null;
+      const {captureRollingOwnerJournal,completeRollingOwnerJournal,captureIndexedOwnerJournal,completeIndexedOwnerJournal}=await import('./ingestion-owner-journal-runtime.server');
+      const indexed=ingestionIndexJournalEnabled();
+      const hints=rotateIngestionHints(snapshot.candidates,context.userId,Date.now());
+      // Both capture and hydration use the same rotated, moderated plan.
+      // No viewerRows are supplied here, so only the first three admitted
+      // hints can be hydrated. Never query all index/page identities.
+      const planned=indexed?eligibleIngestionHints(hints,evidence).slice(0,MAX_NEW_HYDRATIONS):[];
+      const indexCapture=indexed?await captureIndexedOwnerJournal(configDigest,context.userId,context.claims.session_id,connected,evidence.policy,planned,evidence.isCurrent):null;
+      const journalCapture=!indexed&&hints.length?await captureRollingOwnerJournal(configDigest,context.userId,context.claims.session_id,connected,evidence.policy,evidence.isCurrent):null;
       if(!evidence.isCurrent())return {items:[],moderation:null};
-      const hydrated=await hydrateIngestionCandidates(rotateIngestionHints(snapshot.candidates,context.userId,Date.now()),[],evidence,
+      const hydrated=await hydrateIngestionCandidates(hints,[],evidence,
         path=>fedizenGet(connected.access_token,path,{background:true,freshProvider:true}));
       const items=ingestionSpotlightEntries(hydrated.rows);
       if(!evidence.isCurrent())return {items:[],moderation:null};
       const ordinary:IngestionSpotlightResult={items,moderation:true,sourceUnavailable:hydrated.unavailable,coverageLimited:snapshot.limited||hydrated.limited};
       // Metadata must be bound to the pre-hydration snapshot and a direct
       // post-hydration check of the same committed revision.
-      const result=await completeRollingOwnerJournal(journalCapture,ordinary,hydrated.rows,evidence.policy,evidence.isCurrent);
-      return evidence.isCurrent()?result:{items:[],moderation:null};
+      const result=indexed?await completeIndexedOwnerJournal(indexCapture,ordinary,hydrated.rows,evidence.policy,evidence.isCurrent):
+        await completeRollingOwnerJournal(journalCapture,ordinary,hydrated.rows,evidence.policy,evidence.isCurrent);
+      return evidence.isCurrent()?(ingestionIndexJournalEnabled()===indexed?result:ordinary):{items:[],moderation:null};
     });
     return authorized.ok ? authorized.value : {items:[],moderation:null};
   });
 
 /** A short-lived receipt proves only that these identities were previously
- * emitted by the authorized rolling-snapshot read. It is never an access
+ * emitted by the authorized rolling or indexed read. It is never an access
  * grant. The browser cannot nominate hashes, revision or owner scope. */
 export const getViewerIngestionJournal = createServerFn({method:'POST'})
   .middleware([requireSupabaseAuth])
@@ -258,10 +266,14 @@ export const getViewerIngestionJournal = createServerFn({method:'POST'})
     assertFedizenSessionIntent(data.expectedAtlasUserId,context.userId);
     const reset:OwnerJournalResponse={state:'reset'};
     const {ownerJournalKey,scopeForOwnerJournal,ownerJournalKeyMatches}=await import('./ingestion-owner-journal-runtime.server');
-    const {verifyOwnerJournalReceipt,projectOwnerJournal}=await import('./ingestion-owner-journal.server');
+    const {verifyOwnerJournalReceipt,projectOwnerJournal,projectIndexedOwnerJournal}=await import('./ingestion-owner-journal.server');
+    const {ingestionIndexJournalEnabled}=await import('./ingestion-snapshot.server');
     const key=ownerJournalKey();
     // Reject malformed, expired or forged receipts before any provider work.
-    if(!key||!verifyOwnerJournalReceipt(key,data.receipt))return reset;
+    if(!key)return reset;
+    const proof=verifyOwnerJournalReceipt(key,data.receipt);
+    const indexed=ingestionIndexJournalEnabled();
+    if(!proof||(proof.v===2)!==indexed||!proof.identities.length)return reset;
     const {ingestionConfig}=await import('./ingestion-sampler.server');
     const config=ingestionConfig(process.env);
     if(!config||config.owner===context.userId)return reset;
@@ -275,10 +287,15 @@ export const getViewerIngestionJournal = createServerFn({method:'POST'})
       const {readDiscoveryOwnerPolicy}=await import('./discovery-owner-policy.server');
       const evidence=await readDiscoveryOwnerPolicy(context.userId,connected);
       if(!evidence||evidence.policy.domainCoverage!=='complete'||!evidence.isCurrent())return reset;
-      const scope=await scopeForOwnerJournal(key,context.userId,context.claims.session_id,connected,configDigest,evidence.policy);
+      const scope=await scopeForOwnerJournal(key,context.userId,context.claims.session_id,connected,configDigest,evidence.policy,indexed?'index-recent':'rolling');
       if(!scope||!evidence.isCurrent())return reset;
+      const current=()=>evidence.isCurrent()&&ownerJournalKeyMatches(key)&&ingestionIndexJournalEnabled()===indexed;
+      if(indexed){
+        const {readIndexedMembership}=await import('./ingestion-index-membership.server');
+        return projectIndexedOwnerJournal(key,data.receipt,scope,current,keys=>readIndexedMembership(configDigest,keys,{}));
+      }
       const {readIngestionJournalAfter}=await import('./ingestion-live-revision.server');
-      return projectOwnerJournal(key,data.receipt,scope,()=>evidence.isCurrent()&&ownerJournalKeyMatches(key),after=>readIngestionJournalAfter(configDigest,after));
+      return projectOwnerJournal(key,data.receipt,scope,current,after=>readIngestionJournalAfter(configDigest,after));
     });
     return authorized.ok?authorized.value:reset;
   });
