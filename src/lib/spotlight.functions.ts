@@ -232,24 +232,17 @@ export const getViewerIngestionSpotlight = createServerFn({method:'POST'})
         return {items:[],moderation:null,coverageLimited:true};
       const {hydrateIngestionCandidates}=await import('./ingestion-hydration.server');
       const {ingestionSpotlightEntries,rotateIngestionHints}=await import('./ingestion-spotlight');
+      const {captureRollingOwnerJournal,completeRollingOwnerJournal}=await import('./ingestion-owner-journal-runtime.server');
+      const journalCapture=snapshot.candidates.length?await captureRollingOwnerJournal(configDigest,context.userId,context.claims.session_id,connected,evidence.policy,evidence.isCurrent):null;
+      if(!evidence.isCurrent())return {items:[],moderation:null};
       const hydrated=await hydrateIngestionCandidates(rotateIngestionHints(snapshot.candidates,context.userId,Date.now()),[],evidence,
         path=>fedizenGet(connected.access_token,path,{background:true,freshProvider:true}));
       const items=ingestionSpotlightEntries(hydrated.rows);
       if(!evidence.isCurrent())return {items:[],moderation:null};
       const ordinary:IngestionSpotlightResult={items,moderation:true,sourceUnavailable:hydrated.unavailable,coverageLimited:snapshot.limited||hydrated.limited};
-      // Optional, default-off receipt for exactly journaled, viewer-hydrated
-      // identities. An unavailable journal cannot disrupt other discovery.
-      let result=ordinary;
-      try{
-        const {ownerJournalKey,scopeForOwnerJournal,bindOwnerJournalReceipt}=await import('./ingestion-owner-journal-runtime.server');
-        const key=ownerJournalKey();
-        if(key&&!hydrated.unavailable&&items.length){
-          const {readVersionedIngestionSnapshot}=await import('./ingestion-snapshot.server');
-          const versioned=await readVersionedIngestionSnapshot(configDigest);
-          const scope=versioned&&await scopeForOwnerJournal(key,context.userId,context.claims.session_id,connected,configDigest,evidence.policy);
-          if(versioned&&scope&&evidence.isCurrent())result=bindOwnerJournalReceipt(key,scope,ordinary,hydrated.rows,versioned,evidence.policy);
-        }
-      }catch{/* Optional metadata: no secrets, no logs, no fallback authorization. */}
+      // Metadata must be bound to the pre-hydration snapshot and a direct
+      // post-hydration check of the same committed revision.
+      const result=await completeRollingOwnerJournal(journalCapture,ordinary,hydrated.rows,evidence.policy,evidence.isCurrent);
       return evidence.isCurrent()?result:{items:[],moderation:null};
     });
     return authorized.ok ? authorized.value : {items:[],moderation:null};
@@ -264,7 +257,7 @@ export const getViewerIngestionJournal = createServerFn({method:'POST'})
   .handler(async({data,context}):Promise<OwnerJournalResponse>=>{
     assertFedizenSessionIntent(data.expectedAtlasUserId,context.userId);
     const reset:OwnerJournalResponse={state:'reset'};
-    const {ownerJournalKey,scopeForOwnerJournal}=await import('./ingestion-owner-journal-runtime.server');
+    const {ownerJournalKey,scopeForOwnerJournal,ownerJournalKeyMatches}=await import('./ingestion-owner-journal-runtime.server');
     const {verifyOwnerJournalReceipt,projectOwnerJournal}=await import('./ingestion-owner-journal.server');
     const key=ownerJournalKey();
     // Reject malformed, expired or forged receipts before any provider work.
@@ -285,7 +278,7 @@ export const getViewerIngestionJournal = createServerFn({method:'POST'})
       const scope=await scopeForOwnerJournal(key,context.userId,context.claims.session_id,connected,configDigest,evidence.policy);
       if(!scope||!evidence.isCurrent())return reset;
       const {readIngestionJournalAfter}=await import('./ingestion-live-revision.server');
-      return projectOwnerJournal(key,data.receipt,scope,()=>evidence.isCurrent()&&!!ownerJournalKey(),after=>readIngestionJournalAfter(configDigest,after));
+      return projectOwnerJournal(key,data.receipt,scope,()=>evidence.isCurrent()&&ownerJournalKeyMatches(key),after=>readIngestionJournalAfter(configDigest,after));
     });
     return authorized.ok?authorized.value:reset;
   });
