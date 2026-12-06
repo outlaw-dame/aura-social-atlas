@@ -1,5 +1,6 @@
-import { useMemo } from 'react';
-import { useQuery } from '@tanstack/react-query';
+import { useEffect,useMemo } from 'react';
+import { useQuery,useQueryClient } from '@tanstack/react-query';
+import {captureFullDiscoveryRead,attachFullDiscoveryRead,seedScreenedDiscoveryRead} from './discovery-checkpoint-seed';
 import { useServerFn } from '@tanstack/react-start';
 import { useAtlasAuth } from './AuthState';
 import { useStrictSpotlightFilters } from './useIntelligence';
@@ -26,6 +27,7 @@ export function useCuratedSpotlight(): {
   setOrder: (value:SpotlightOrder)=>void;
 } {
   const { user } = useAtlasAuth();
+  const qc=useQueryClient();
   const viewerFn = useServerFn(getViewerSpotlight);
   const ingestionFn = useServerFn(getViewerIngestionSpotlight);
   const identity = user?.id;
@@ -66,10 +68,16 @@ export function useCuratedSpotlight(): {
   const ingestionEnabled = import.meta.env.VITE_ATLAS_INGESTION_SPOTLIGHT === 'enabled' && !!identity && policy?.domainCoverage === 'complete';
   const ingestion = useQuery({
     queryKey: ['spotlight-viewer', identity, 'ingestion'],
-    queryFn: () => {
+    queryFn: async ({signal}) => {
       if (!identity) throw new Error('No active Atlas session');
-      return ingestionFn({data:{expectedAtlasUserId:identity}});
+      const capture=await captureFullDiscoveryRead(qc,identity,signal);
+      const result=await ingestionFn({data:{expectedAtlasUserId:identity}});
+      attachFullDiscoveryRead(result,capture);
+      return result;
     },
+    // The ephemeral proof belongs to this exact full response, not an equal
+    // object reconstructed by structural sharing or a journal projection.
+    structuralSharing:false,
     enabled: ingestionEnabled, staleTime: 120_000, retry:false,
     refetchInterval:120_000, refetchIntervalInBackground:false, refetchOnWindowFocus:false,
   });
@@ -89,6 +97,12 @@ export function useCuratedSpotlight(): {
     const cleared=candidates.filter(item=>counts.get(item.id)===1&&screening.cleared.has(item.id));
     return orderClearedSpotlight(cleared,order);
   }, [candidates, screening.cleared,order]);
+  useEffect(()=>{
+    if(!identity||!ingestionEnabled||ingestion.isError||ingestion.isFetching||!ingestion.data||
+      !ingestionScreen.policyReady||!screening.policyReady||ingestionScreen.checking||screening.checking||
+      ingestionScreen.unavailable||screening.unavailable)return;
+    void seedScreenedDiscoveryRead(qc,identity,ingestion.data,items,ingestionScreen,screening).catch(()=>undefined);
+  },[qc,identity,ingestionEnabled,ingestion.isError,ingestion.isFetching,ingestion.data,items,ingestionScreen,screening]);
   const unavailable = !identity || owner.status === 'unavailable' || (owner.status === 'ready' && !policy);
   return {
     items,order,setOrder,

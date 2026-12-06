@@ -11,6 +11,7 @@ import { readSse } from '@/lib/live-events';
 import { useAtlasAuth } from './AuthState';
 import { markDeleted } from './useOwnPosts';
 import { createIngestionReconciler, discoveryBatchRevision } from './ingestion-reconciliation';
+import {observeDiscoveryPosition,clearDiscoveryPosition} from './discovery-journal-fence';
 import { revokeOriginReplies } from './originRepliesCache';
 
 /**
@@ -103,10 +104,13 @@ export function LiveUpdates() {
     };
     const handleEvent = (event: string, d: Record<string, unknown>, position?:DiscoveryStreamPosition) => {
       if (stop) return;
-      if(event==='discovery-revision')void discovery.receive(d.revision,position).catch(()=>undefined);
+      if(event==='discovery-revision'){
+        if(epoch!==null&&semanticSessionCurrent(user.id,epoch))observeDiscoveryPosition(qc,user.id,d.revision,position);
+        void discovery.receive(d.revision,position).catch(()=>undefined);
+      }
       else if (event === 'moderation') void revokeOriginReplies(qc, user.id).catch(() => undefined);
       else if (event === 'resync') resync();
-      else if (event === 'rotate') rotated = true;
+      else if (event === 'rotate') { rotated = true; clearDiscoveryPosition(qc,user.id); }
       else if (event === 'ready') { set({ connected: true, posts: d.posts === true }); wait = 2000; }
       else if (event === 'post' && d.post && typeof d.post === 'object') window.dispatchEvent(new CustomEvent<{ post: FedizenPost; edited: boolean }>(LIVE_POST_EVENT, { detail: { post: d.post as FedizenPost, edited: d.edited === true } }));
       else if (event === 'delete' && typeof d.id === 'string') markDeleted(d.id);
@@ -122,6 +126,7 @@ export function LiveUpdates() {
     const bearer = async () => `Bearer ${(await supabase.auth.getSession()).data.session?.access_token ?? ''}`;
     /** Reads the person's live hub from where this tab left off. 'no' when the server keeps no streams. */
     const fromHub = async (signal: AbortSignal): Promise<'no' | 'not-now' | 'read'> => {
+      clearDiscoveryPosition(qc,user.id);
       const s = await fetch('/api/live-stream/session', { headers: { Authorization: await bearer() }, signal, cache: 'no-store' });
       if (s.status === 404) return 'no';
       if (s.status === 503) return 'not-now';
@@ -148,7 +153,7 @@ export function LiveUpdates() {
         if(revision!==undefined)handleEvent('discovery-revision',{revision},revision===null?undefined:{hub:id,offset:batch.offset});
         save(user.id, { hub: id, offset: batch.offset });
       });
-      await res.closed.finally(() => set({ hub: null }));
+      await res.closed.finally(() => {clearDiscoveryPosition(qc,user.id);set({ hub: null });});
       return 'read';
     };
     const connect = async () => {
@@ -179,7 +184,7 @@ export function LiveUpdates() {
       if (!stop && !document.hidden && !off) { timer = setTimeout(() => void connect(), wait); wait = Math.min(60_000, wait * 2); }
     };
     const visible = () => {
-      if (document.hidden) { ctrl?.abort(); clearTimeout(timer); set({ connected: false, hub: null }); }
+      if (document.hidden) { clearDiscoveryPosition(qc,user.id);ctrl?.abort(); clearTimeout(timer); set({ connected: false, hub: null }); }
       else if (!ctrl || ctrl.signal.aborted) { wait = 2000; void connect(); }
     };
     void connect();
