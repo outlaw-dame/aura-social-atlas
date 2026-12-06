@@ -75,9 +75,9 @@ describe('indexed owner receipt integration',()=>{
    expect(route).toContain('eligibleIngestionHints(hints,evidence).slice(0,MAX_NEW_HYDRATIONS)');
    expect(route.indexOf('await captureIndexedOwnerJournal(')).toBeLessThan(route.indexOf('await hydrateIngestionCandidates('));
    expect(route.indexOf('await completeIndexedOwnerJournal(')).toBeGreaterThan(route.indexOf('await hydrateIngestionCandidates('));
-   expect(route).toContain('projectIndexedOwnerJournal(key,data.receipt,scope,current,keys=>readIndexedMembership(configDigest,keys,{})');
+   expect(route).toContain('projectIndexedOwnerJournal(key,data.receipt,scope,current,keys=>readIndexedMembership(configDigest,keys,relay?{relay}:{})');
    expect(route).toContain('ownerPersonalRead<OwnerJournalResponse>(context.userId,connected');
-   expect(route).toContain('ingestionIndexJournalEnabled()===indexed?result:ordinary');
+   expect(route).toContain("if(ingestionIndexJournalEnabled()!==indexed)return selection.kind==='recent'?ordinary:empty");
    expect(route).not.toContain('data.keys');expect(route).not.toContain('data.selector');
  });
 });

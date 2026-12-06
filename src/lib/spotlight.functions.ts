@@ -9,6 +9,7 @@ import {
 import { collectPublicSpotlightCandidates } from './spotlight-personal.server';
 import type { IngestionSpotlightResult } from './ingestion-spotlight';
 import type { OwnerJournalResponse } from './ingestion-owner-journal.server';
+import {discoverySelectionSchema,discoverySelectionRelay} from './ingestion-discovery-selection';
 
 /** Bonfire's public, verified RECENT Article projection. It does not await
  * trends, which can be slow or empty. No individual OAuth grant is used. */
@@ -204,7 +205,7 @@ export const getViewerSpotlight = createServerFn({ method: 'POST' })
  * Only the actual reader's grant reads native original objects. */
 export const getViewerIngestionSpotlight = createServerFn({method:'POST'})
   .middleware([requireSupabaseAuth])
-  .inputValidator(data=>z.object({expectedAtlasUserId:z.string().uuid()}).strict().parse(data))
+  .inputValidator(data=>z.object({expectedAtlasUserId:z.string().uuid(),selection:discoverySelectionSchema.optional()}).strict().parse(data))
   .handler(async({data,context}):Promise<IngestionSpotlightResult>=>{
     assertFedizenSessionIntent(data.expectedAtlasUserId,context.userId);
     const empty:IngestionSpotlightResult={items:[],moderation:null};
@@ -217,10 +218,11 @@ export const getViewerIngestionSpotlight = createServerFn({method:'POST'})
     const config=ingestionConfig(process.env);
     if(!config || config.owner===context.userId)return {...empty,items:[]};
     const {ingestionConfigDigest,ingestionIndexJournalEnabled}=await import('./ingestion-snapshot.server');
-    const {selectIngestionCandidates}=await import('./ingestion-selection.server');
+    const {selectIngestionCandidates,approvedDiscoverySelection,matchesCurrentDiscoverySelection}=await import('./ingestion-selection.server');
+    const selection=data.selection??{kind:'recent'} as const;
+    const indexed=ingestionIndexJournalEnabled();
+    if(selection.kind!=='recent'&&(!indexed||!approvedDiscoverySelection(selection,config.subscriptions)))return {...empty,coverageLimited:true};
     const configDigest=await ingestionConfigDigest(config);
-    const snapshot=await selectIngestionCandidates(configDigest,config.subscriptions,{kind:'recent'});
-    if(!snapshot)return {items:[],moderation:null,sourceUnavailable:true};
     const {tokenFor,fedizenGet}=await import('./fedizen.server');
     const connected=await tokenFor(context.userId);
     if(!connected)return {items:[],moderation:null};
@@ -230,28 +232,33 @@ export const getViewerIngestionSpotlight = createServerFn({method:'POST'})
       const evidence=await readDiscoveryOwnerPolicy(context.userId,connected);
       if(!evidence || evidence.policy.domainCoverage!=='complete' || !evidence.isCurrent())
         return {items:[],moderation:null,coverageLimited:true};
+      const snapshot=await selectIngestionCandidates(configDigest,config.subscriptions,selection);
+      if(!snapshot)return {items:[],moderation:null,sourceUnavailable:true};
+      if(!evidence.isCurrent()||ingestionIndexJournalEnabled()!==indexed)return empty;
       const {hydrateIngestionCandidates,eligibleIngestionHints,MAX_NEW_HYDRATIONS}=await import('./ingestion-hydration.server');
       const {ingestionSpotlightEntries,rotateIngestionHints}=await import('./ingestion-spotlight');
       const {captureRollingOwnerJournal,completeRollingOwnerJournal,captureIndexedOwnerJournal,completeIndexedOwnerJournal}=await import('./ingestion-owner-journal-runtime.server');
-      const indexed=ingestionIndexJournalEnabled();
       const hints=rotateIngestionHints(snapshot.candidates,context.userId,Date.now());
       // Both capture and hydration use the same rotated, moderated plan.
       // No viewerRows are supplied here, so only the first three admitted
       // hints can be hydrated. Never query all index/page identities.
       const planned=indexed?eligibleIngestionHints(hints,evidence).slice(0,MAX_NEW_HYDRATIONS):[];
-      const indexCapture=indexed?await captureIndexedOwnerJournal(configDigest,context.userId,context.claims.session_id,connected,evidence.policy,planned,evidence.isCurrent):null;
+      const indexCapture=indexed?await captureIndexedOwnerJournal(configDigest,context.userId,context.claims.session_id,connected,evidence.policy,planned,evidence.isCurrent,undefined,selection):null;
       const journalCapture=!indexed&&hints.length?await captureRollingOwnerJournal(configDigest,context.userId,context.claims.session_id,connected,evidence.policy,evidence.isCurrent):null;
       if(!evidence.isCurrent())return {items:[],moderation:null};
       const hydrated=await hydrateIngestionCandidates(hints,[],evidence,
         path=>fedizenGet(connected.access_token,path,{background:true,freshProvider:true}));
-      const items=ingestionSpotlightEntries(hydrated.rows);
+      const selectedRows=hydrated.rows.filter(row=>matchesCurrentDiscoverySelection(row,selection));
+      const items=ingestionSpotlightEntries(selectedRows);
       if(!evidence.isCurrent())return {items:[],moderation:null};
       const ordinary:IngestionSpotlightResult={items,moderation:true,sourceUnavailable:hydrated.unavailable,coverageLimited:snapshot.limited||hydrated.limited};
       // Metadata must be bound to the pre-hydration snapshot and a direct
       // post-hydration check of the same committed revision.
       const result=indexed?await completeIndexedOwnerJournal(indexCapture,ordinary,hydrated.rows,evidence.policy,evidence.isCurrent):
         await completeRollingOwnerJournal(journalCapture,ordinary,hydrated.rows,evidence.policy,evidence.isCurrent);
-      return evidence.isCurrent()?(ingestionIndexJournalEnabled()===indexed?result:ordinary):{items:[],moderation:null};
+      if(!evidence.isCurrent())return empty;
+      if(ingestionIndexJournalEnabled()!==indexed)return selection.kind==='recent'?ordinary:empty;
+      return result;
     });
     return authorized.ok ? authorized.value : {items:[],moderation:null};
   });
@@ -261,7 +268,7 @@ export const getViewerIngestionSpotlight = createServerFn({method:'POST'})
  * grant. The browser cannot nominate hashes, revision or owner scope. */
 export const getViewerIngestionJournal = createServerFn({method:'POST'})
   .middleware([requireSupabaseAuth])
-  .inputValidator(data=>z.object({expectedAtlasUserId:z.string().uuid(),receipt:z.string().min(1).max(1024)}).strict().parse(data))
+  .inputValidator(data=>z.object({expectedAtlasUserId:z.string().uuid(),receipt:z.string().min(1).max(1024),selection:discoverySelectionSchema.optional()}).strict().parse(data))
   .handler(async({data,context}):Promise<OwnerJournalResponse>=>{
     assertFedizenSessionIntent(data.expectedAtlasUserId,context.userId);
     const reset:OwnerJournalResponse={state:'reset'};
@@ -277,6 +284,10 @@ export const getViewerIngestionJournal = createServerFn({method:'POST'})
     const {ingestionConfig}=await import('./ingestion-sampler.server');
     const config=ingestionConfig(process.env);
     if(!config||config.owner===context.userId)return reset;
+    const selection=data.selection??{kind:'recent'} as const;
+    const {approvedDiscoverySelection}=await import('./ingestion-selection.server');
+    if(selection.kind!=='recent'&&(!indexed||!approvedDiscoverySelection(selection,config.subscriptions)))return reset;
+    const relay=discoverySelectionRelay(selection);
     const {ingestionConfigDigest}=await import('./ingestion-snapshot.server');
     const configDigest=await ingestionConfigDigest(config);
     const {tokenFor}=await import('./fedizen.server');
@@ -287,12 +298,12 @@ export const getViewerIngestionJournal = createServerFn({method:'POST'})
       const {readDiscoveryOwnerPolicy}=await import('./discovery-owner-policy.server');
       const evidence=await readDiscoveryOwnerPolicy(context.userId,connected);
       if(!evidence||evidence.policy.domainCoverage!=='complete'||!evidence.isCurrent())return reset;
-      const scope=await scopeForOwnerJournal(key,context.userId,context.claims.session_id,connected,configDigest,evidence.policy,indexed?'index-recent':'rolling');
+      const scope=await scopeForOwnerJournal(key,context.userId,context.claims.session_id,connected,configDigest,evidence.policy,relay?'index-selection':indexed?'index-recent':'rolling',relay?selection:undefined);
       if(!scope||!evidence.isCurrent())return reset;
       const current=()=>evidence.isCurrent()&&ownerJournalKeyMatches(key)&&ingestionIndexJournalEnabled()===indexed;
       if(indexed){
         const {readIndexedMembership}=await import('./ingestion-index-membership.server');
-        return projectIndexedOwnerJournal(key,data.receipt,scope,current,keys=>readIndexedMembership(configDigest,keys,{}));
+        return projectIndexedOwnerJournal(key,data.receipt,scope,current,keys=>readIndexedMembership(configDigest,keys,relay?{relay}:{}));
       }
       const {readIngestionJournalAfter}=await import('./ingestion-live-revision.server');
       return projectOwnerJournal(key,data.receipt,scope,current,after=>readIngestionJournalAfter(configDigest,after));

@@ -1,7 +1,8 @@
 import {ingestionIndexEnabled,readIngestionIndex,readIngestionSnapshot,validIngestionRelay} from './ingestion-snapshot.server';
 import {tagRelay,FEDIBUZZ_HOST} from './fedibuzz';
 import type {IngestionCandidate} from './ingestion-candidates';
-export type DiscoverySelection={kind:'recent'}|{kind:'tag';tag:string}|{kind:'instance';host:string};
+import type {DiscoverySelection} from './ingestion-discovery-selection';
+export type {DiscoverySelection} from './ingestion-discovery-selection';
 type IndexPage=Awaited<ReturnType<typeof readIngestionIndex>>;
 type SelectionResult={candidates:IngestionCandidate[];limited:boolean};
 const PAGE=40;
@@ -44,4 +45,10 @@ export function matchesCurrentDiscoverySelection(row:Record<string,unknown>,sele
     return Array.isArray(row.tags)&&row.tags.some(t=>t&&typeof t==='object'&&typeof t.name==='string'&&t.name.normalize('NFC').toLowerCase()===wanted);
   }
   try{return typeof row.uri==='string'&&new URL(row.uri).hostname===selection.host;}catch{return false;}
+}
+
+/** Explicit public browsing of an approved source is not a viewer follow. */
+export function approvedDiscoverySelection(selection:DiscoverySelection,subscriptions:ReadonlySet<string>):boolean{
+  if(selection.kind==='recent')return true;
+  const relay=selectionRelay(selection);return !!relay&&subscriptions.has(relay);
 }
