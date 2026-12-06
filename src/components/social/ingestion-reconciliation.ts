@@ -1,36 +1,125 @@
 import type {QueryClient} from '@tanstack/react-query';
+import type {IngestionSpotlightResult} from '@/lib/ingestion-spotlight';
+import {advanceJournalCheckpoint,journalIdentities,projectBrowserJournal,validDiscoveryPosition,validJournalReceipt,type DiscoveryStreamPosition} from '@/lib/ingestion-journal-client';
+import type {DiscoveryCheckpointRead} from '@/lib/semantic/discovery-checkpoint-store';
+import type {DiscoveryCheckpoint} from '@/lib/semantic/discovery-checkpoint';
+import {beginDiscoveryJournal,retireDiscoveryJournal} from './discovery-journal-fence';
 const REVISION=/^[a-f0-9]{64}$/;
 export const INGESTION_REFRESH_MS=120_000;
+export const INGESTION_JOURNAL_MIN_MS=30_000;
 export function ingestionRevision(value:unknown):string|null|undefined{
   return value===null?null:typeof value==='string'&&REVISION.test(value)?value:undefined;
 }
-/** Owner-specific cache only. A replayed hint cannot grant access or create a
- * query. Positive hints mark existing data stale, and active queries may
- * refetch at their existing bounded cadence. Expiration withdraws immediately. */
-export function createIngestionReconciler(qc:QueryClient,owner:string,now=Date.now){
+/** The Durable Streams cursor belongs to the complete batch. Coalesce
+ * replayed positive hints to its final valid revision; expiration wins even
+ * if a later positive hint appears. Owner retirement events supersede
+ * positive reconciliation, since their async cache withdrawal has begun. */
+export function discoveryBatchRevision(items:readonly unknown[]):string|null|undefined{
+  let last:string|undefined,barrier=false;
+  for(const raw of items){
+    if(!raw||typeof raw!=='object'||Array.isArray(raw))continue;
+    const event=raw as Record<string,unknown>;
+    if(event.type==='moderation'||event.type==='resync'||event.type==='off'||event.type==='rotate')barrier=true;
+    if(event.type!=='discovery-revision')continue;
+    const revision=ingestionRevision(event.revision);
+    if(revision===null)return null;
+    if(revision!==undefined)last=revision;
+  }
+  return barrier?undefined:last;
+}
+type CheckpointStorage={
+  read:(owner:string,scope:string)=>Promise<DiscoveryCheckpointRead>;
+  commit:(owner:string,expected:DiscoveryCheckpointRead,next:DiscoveryCheckpoint,current:()=>boolean)=>Promise<boolean>;
+  withdraw:(owner:string,expected:DiscoveryCheckpointRead,current:()=>boolean)=>Promise<boolean>;
+  clear:(owner:string)=>Promise<void>;
+};
+type JournalOptions={read:(receipt:string)=>Promise<unknown>;current:()=>boolean;storage?:CheckpointStorage};
+const browserStorage:CheckpointStorage={
+  read:async(owner,scope)=>(await import('@/lib/semantic/discovery-checkpoint-store')).readDiscoveryCheckpointState(owner,scope),
+  commit:async(owner,expected,next,current)=>(await import('@/lib/semantic/discovery-checkpoint-store')).commitDiscoveryCheckpoint(owner,expected,next,current),
+  withdraw:async(owner,expected,current)=>(await import('@/lib/semantic/discovery-checkpoint-store')).withdrawDiscoveryCheckpointIfCurrent(owner,expected,current),
+  clear:async(owner)=>(await import('@/lib/semantic/discovery-checkpoint-store')).clearDiscoveryCheckpoint(owner),
+};
+/** Owner-specific cache only. Live hints are not authorization. A journal
+ * request may only subtract from the exact previously authorized cache.
+ * Its receipt stays in memory, not in IndexedDB or stream resume storage. */
+export function createIngestionReconciler(qc:QueryClient,owner:string,now=Date.now,options?:JournalOptions){
   const queryKey=['spotlight-viewer',owner,'ingestion'] as const;
-  let last:string|null|undefined, nextAt=0, stopped=false;
+  const exact={queryKey,exact:true};
+  let last:string|null|undefined,nextAt=0,nextJournalAt=0,stopped=false,pending=false;
+  const storage=options?.storage??(typeof indexedDB!=='undefined'?browserStorage:undefined);
+  const active=()=>!stopped&&(!options||options.current());
+  async function invalidate(){
+    const state=qc.getQueryState(queryKey);
+    if(!state||!active())return;
+    const time=now();
+    const due=state.fetchStatus==='idle'&&time>=nextAt&&time-state.dataUpdatedAt>=INGESTION_REFRESH_MS;
+    if(due)nextAt=time+INGESTION_REFRESH_MS;
+    await qc.invalidateQueries({...exact,refetchType:due?'active':'none'},{cancelRefetch:false});
+  }
+  async function applyJournal(hint:string,position?:DiscoveryStreamPosition){
+    const state=qc.getQueryState<IngestionSpotlightResult>(queryKey);
+    const prior=state?.data,sync=prior?.sync;
+    if(!options||pending||!active()||!prior||!validJournalReceipt(sync,now())||!journalIdentities(prior)||
+       state?.fetchStatus!=='idle'||!qc.getQueryCache().find(exact)?.isActive()||now()<nextJournalAt)return false;
+    const read=beginDiscoveryJournal(qc,owner);
+    const current=()=>active()&&read.current()&&qc.getQueryData(queryKey)===prior&&
+      qc.getQueryState(queryKey)?.dataUpdatedAt===state.dataUpdatedAt&&qc.getQueryState(queryKey)?.fetchStatus==='idle';
+    pending=true;nextJournalAt=now()+INGESTION_JOURNAL_MIN_MS;
+    try{
+      // Capture the withdrawal generation BEFORE network work. If storage
+      // is unavailable, the live cache still reconciles but no disk write.
+      let expected:DiscoveryCheckpointRead|undefined;
+      if(storage&&validDiscoveryPosition(position)){
+        try{expected=await storage.read(owner,sync.scope);}catch{/* optional */}
+      }
+      if(!current())return true;
+      let answer:unknown;
+      try{answer=await options.read(sync.receipt);}catch{answer=null;}
+      if(!current())return true;
+      const projection=projectBrowserJournal(prior,answer,now());
+      if(projection.state==='current')return false;
+      // A reset or mismatched hub must not leave a stale checkpoint. Use
+      // compare-and-delete, not unconditional deletion of another tab's work.
+      if(storage&&expected?.checkpoint&&validDiscoveryPosition(position)){
+        try{
+          const next=projection.state==='delta'&&projection.delta.revision===hint?advanceJournalCheckpoint(expected.checkpoint,sync,journalIdentities(prior)!,projection,position,now()):null;
+          if(next)await storage.commit(owner,expected,next,current);
+          else await storage.withdraw(owner,expected,current);
+        }catch{/* no restoration from disk; cache withdrawal still applies */}
+      }
+      if(!current())return true;
+      // Preserve the original fetch timestamp: journal replies do not renew
+      // authorization or postpone the ordinary refresh cadence.
+      qc.setQueryData<IngestionSpotlightResult>(queryKey,projection.state==='delta'?projection.result:{items:[],moderation:null},{updatedAt:state.dataUpdatedAt});
+      await invalidate();
+      return true;
+    }finally{pending=false;read.finish();}
+  }
   return {
-    async receive(value:unknown){
+    async receive(value:unknown,position?:DiscoveryStreamPosition){
       const revision=ingestionRevision(value);
-      if(stopped||revision===undefined||revision===last)return;
+      if(!active()||revision===undefined)return;
+      // An already observed expiry must still withdraw a newly populated
+      // cache; positive replay remains deduplicated.
+      if(revision===last&&(revision!==null||!qc.getQueryData<IngestionSpotlightResult>(queryKey)?.moderation))return;
       last=revision;
       if(revision===null){
-        await qc.cancelQueries({queryKey});
+        retireDiscoveryJournal(qc,owner);
+        const had=!!qc.getQueryState(queryKey);
+        await qc.cancelQueries(exact);
         // A newer positive hint is not proof that the cached content was
         // reauthorized. Always finish withdrawal unless this owner retired.
-        if(stopped)return;
-        qc.setQueriesData({queryKey},{items:[],moderation:null});
-        await qc.invalidateQueries({queryKey,refetchType:'none'});
+        if(!active())return;
+        qc.setQueriesData(exact,{items:[],moderation:null});
+        if(storage&&had){try{await storage.clear(owner);}catch{/* optional */}}
+        await qc.invalidateQueries({...exact,refetchType:'none'});
         return;
       }
-      const state=qc.getQueryState(queryKey);
-      if(!state)return;
-      const time=now();
-      const due=state.fetchStatus==='idle'&&time>=nextAt&&time-state.dataUpdatedAt>=INGESTION_REFRESH_MS;
-      if(due)nextAt=time+INGESTION_REFRESH_MS;
-      await qc.invalidateQueries({queryKey,refetchType:due?'active':'none'},{cancelRefetch:false});
+      const data=qc.getQueryData<IngestionSpotlightResult>(queryKey);
+      if(data?.sync&&data.sync.revision!==revision&&await applyJournal(revision,position))return;
+      await invalidate();
     },
-    stop(){stopped=true;},
+    stop(){stopped=true;retireDiscoveryJournal(qc,owner);},
   };
 }

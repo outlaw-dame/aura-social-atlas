@@ -126,6 +126,20 @@ try{
   assert.deepEqual(committed.checkpoint,delta);
   await b.run('await f.abortWithdrawal(f.owner);return true;');
   assert.deepEqual(await a.run('return f.read(f.owner,f.scope);'),committed);
+  // A stale reset from the pre-delta generation cannot remove the new
+  // checkpoint. A matching reset must atomically delete and rotate.
+  assert.equal(await a.run('return f.withdraw(f.owner,'+JSON.stringify(prior)+');'),false);
+  assert.deepEqual(await b.run('return f.read(f.owner,f.scope);'),committed);
+  const otherPrior=await a.run('return f.read(f.other,f.scope);');
+  assert.equal(await b.run('return f.withdraw(f.other,'+JSON.stringify(otherPrior)+',false);'),false);
+  assert.equal(await b.run('return f.withdraw(f.other,'+JSON.stringify(otherPrior)+');'),true);
+  const otherEmpty=await a.run('return f.read(f.other,f.scope);');
+  assert.equal(otherEmpty.checkpoint,null);
+  assert.notEqual(otherEmpty.generation,otherPrior.generation);
+  assert.equal(await a.run('return f.commit(f.other,'+JSON.stringify(otherEmpty)+',f.checkpoint(f.other));'),true);
+  const refreshed=await a.run('return f.read(f.owner,f.scope);');
+  assert.deepEqual(refreshed.checkpoint,committed.checkpoint);
+  console.log('PASS: stale compare-and-delete cannot remove newer checkpoint; matching reset rotates generation');
   console.log('PASS: stale empty state cannot resurrect withdrawal; owner isolation, atomic delta and actual rollback');
 
   // Stage a deletion and generation rotation, then terminate the entire
@@ -134,7 +148,7 @@ try{
   await terminateBrowserAbruptly();
   const restarted=await startBrowser();browserCdp=restarted.connection;http=restarted.http;
   const recovered=await page();
-  assert.deepEqual(await recovered.run('return f.read(f.owner,f.scope);'),committed);
+  assert.deepEqual(await recovered.run('return f.read(f.owner,f.scope);'),refreshed);
   assert.equal((await recovered.run('return (await f.read(f.other,f.scope)).checkpoint;')).owner,other);
   await recovered.run('await f.clearIndex(f.owner);return true;');
   assert.equal(await recovered.run('return (await f.read(f.owner,f.scope)).checkpoint;'),null);

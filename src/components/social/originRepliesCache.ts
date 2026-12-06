@@ -1,4 +1,5 @@
 import type { QueryClient } from '@tanstack/react-query';
+import {retireDiscoveryJournal} from './discovery-journal-fence';
 
 /**
  * After the reader blocks or mutes someone (or a server), the replies read from other servers in an open conversation
@@ -31,6 +32,7 @@ export async function revokeHiddenAccounts(qc: QueryClient, userId: string): Pro
  * Cancel both stale reads before clearing them; never wait for one refetch
  * before withdrawing the other snapshot. */
 export async function revokeDiscoveryModeration(qc: QueryClient, userId: string): Promise<void> {
+  retireDiscoveryJournal(qc,userId);
   const viewerKey = ['spotlight-viewer', userId] as const;
   const viewer = qc.cancelQueries({ queryKey: viewerKey }).then(() => {
     qc.setQueryData(viewerKey, { items: [], moderation: null });
@@ -44,6 +46,7 @@ export async function revokeDiscoveryModeration(qc: QueryClient, userId: string)
  * Withdraw every owner discovery target, including future subqueries, without
  * starting new provider reads. Other Atlas owners remain untouched. */
 export async function withdrawDiscoveryGrant(qc: QueryClient, userId: string): Promise<void> {
+  retireDiscoveryJournal(qc,userId);
   const viewerKey = ['spotlight-viewer', userId] as const;
   const targetKey = ['relay-action-target', userId] as const;
   const hiddenKey = hiddenAccountsKey(userId);

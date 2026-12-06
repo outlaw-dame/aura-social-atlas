@@ -1,4 +1,4 @@
-import {clearDiscoveryCheckpoint,commitDiscoveryCheckpoint,readDiscoveryCheckpointState} from '../../src/lib/semantic/discovery-checkpoint-store';
+import {clearDiscoveryCheckpoint,commitDiscoveryCheckpoint,readDiscoveryCheckpointState,withdrawDiscoveryCheckpointIfCurrent} from '../../src/lib/semantic/discovery-checkpoint-store';
 import {applyDiscoveryDelta,type DiscoveryCheckpoint} from '../../src/lib/semantic/discovery-checkpoint';
 import {clearIndex,indexSize,openSemanticDatabase,DISCOVERY_CHECKPOINT_STORE,DISCOVERY_CHECKPOINT_FENCE,withdrawDiscoveryCheckpointInTransaction} from '../../src/lib/semantic/index-store';
 
@@ -61,5 +61,5 @@ async function stageCrashWithdrawal(uid:string){
     tx.onerror=()=>{db.close();reject(tx.error);};
   });
 }
-const api={owner,other,scope,hub,hash,checkpoint,seedV1,read:readDiscoveryCheckpointState,commit:(uid:string,expected:Parameters<typeof commitDiscoveryCheckpoint>[1],next:DiscoveryCheckpoint,current=true)=>commitDiscoveryCheckpoint(uid,expected,next,()=>current),clear:clearDiscoveryCheckpoint,clearIndex,indexSize,apply:applyDiscoveryDelta,abortWithdrawal,stageCrashWithdrawal};
+const api={owner,other,scope,hub,hash,checkpoint,seedV1,read:readDiscoveryCheckpointState,commit:(uid:string,expected:Parameters<typeof commitDiscoveryCheckpoint>[1],next:DiscoveryCheckpoint,current=true)=>commitDiscoveryCheckpoint(uid,expected,next,()=>current),clear:clearDiscoveryCheckpoint,withdraw:(uid:string,expected:Parameters<typeof withdrawDiscoveryCheckpointIfCurrent>[1],current=true)=>withdrawDiscoveryCheckpointIfCurrent(uid,expected,()=>current),clearIndex,indexSize,apply:applyDiscoveryDelta,abortWithdrawal,stageCrashWithdrawal};
 Object.assign(window,{checkpointFixture:api});
