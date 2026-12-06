@@ -137,8 +137,21 @@ try{
   assert.equal(otherEmpty.checkpoint,null);
   assert.notEqual(otherEmpty.generation,otherPrior.generation);
   assert.equal(await a.run('return f.commit(f.other,'+JSON.stringify(otherEmpty)+',f.checkpoint(f.other));'),true);
+  // Fresh full-read CAS can replace a captured scope, but a delta cannot.
+  const oldScope=await a.run('return f.read(f.owner);');
+  const newScope=await a.run('return {...f.checkpoint(f.owner),scope:f.hash("9")};');
+  assert.equal(await a.run('return f.commit(f.owner,'+JSON.stringify(oldScope)+','+JSON.stringify(newScope)+');'),false);
+  assert.equal(await b.run('return f.fresh(f.owner,'+JSON.stringify(oldScope)+','+JSON.stringify(newScope)+',false);'),false);
+  assert.equal(await b.run('return f.fresh(f.owner,'+JSON.stringify(oldScope)+','+JSON.stringify(newScope)+');'),true);
+  assert.equal(await a.run('return f.fresh(f.owner,'+JSON.stringify(oldScope)+','+JSON.stringify(delta)+');'),false);
+  const newState=await a.run('return f.read(f.owner);');
+  assert.deepEqual(newState.checkpoint,newScope);assert.notEqual(newState.generation,oldScope.generation);
+  assert.equal(await a.run('return f.fresh(f.owner,'+JSON.stringify(newState)+','+JSON.stringify(delta)+');'),false);
+  const back=await b.run('return {...f.checkpoint(f.owner),revision:f.hash("f"),identities:[f.hash("d")]};');
+  assert.equal(await b.run('return f.fresh(f.owner,'+JSON.stringify(newState)+','+JSON.stringify(back)+');'),true);
   const refreshed=await a.run('return f.read(f.owner,f.scope);');
-  assert.deepEqual(refreshed.checkpoint,committed.checkpoint);
+  assert.deepEqual(refreshed.checkpoint,back);
+  console.log('PASS: fresh scope replacement is atomic; stale writers and delta scope replacement refused');
   console.log('PASS: stale compare-and-delete cannot remove newer checkpoint; matching reset rotates generation');
   console.log('PASS: stale empty state cannot resurrect withdrawal; owner isolation, atomic delta and actual rollback');
 

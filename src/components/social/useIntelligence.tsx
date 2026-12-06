@@ -620,15 +620,18 @@ export function useShownPosts<T extends FilterablePost & { handle?: string }>(po
  */
 export function useStrictSpotlightFilters(posts: FilterablePost[], enabled = true): {
   cleared: ReadonlySet<string>; checking: boolean; unavailable: boolean; policyReady: boolean;
+  stillClear: (subjects:readonly FilterablePost[])=>boolean;
 } {
   const env = useContext(EngineContext);
+  const {user}=useAtlasAuth();
+  const qc=useQueryClient();
   const q = useContentFilters(true, enabled);
   const revision = useSyncExternalStore(env?.engine.subscribe ?? noop, env?.engine.getRevision ?? zero, zero);
   const list = q.data && 'filters' in q.data ? q.data.filters : null;
   // A background revalidation keeps the last authoritative, owner-scoped rules.
   // Edits replace the query data, while errors still fail closed. Do not hide
   // every story every two minutes merely because a refresh is in flight.
-  const ready = enabled && !!env && !!list && !q.isError &&
+  const ready = enabled && !!user && !!env && env.account===user.id && !!list && !q.isError &&
     env.engine.hasCurrentFilters(list);
   useEffect(() => {
     if (!ready) return;
@@ -644,8 +647,16 @@ export function useStrictSpotlightFilters(posts: FilterablePost[], enabled = tru
       else if (state === 'pending') checking = true;
       else if (state === 'unavailable') unavailable = true;
     }
-    return { cleared, checking, unavailable, policyReady: ready };
-  }, [ready, q.isError, posts, env, revision]); // eslint-disable-line react-hooks/exhaustive-deps
+    // Recheck actual engine state and the exact current filter query at the
+    // synchronous IndexedDB write fence, not just a React render's verdict.
+    const stillClear=(subjects:readonly FilterablePost[])=>{
+      const current=qc.getQueryState(filtersKey(user?.id));
+      return !!ready&&!!env&&!!list&&current?.status==='success'&&current.data===q.data&&
+        env.engine.getRevision()===revision&&env.engine.hasCurrentFilters(list)&&
+        subjects.every(post=>env.engine.discoveryState(post,'public')==='clear');
+    };
+    return { cleared, checking, unavailable, policyReady: ready,stillClear };
+  }, [ready, q.isError, q.data, posts, env, revision,qc,user?.id,list]); // eslint-disable-line react-hooks/exhaustive-deps
 }
 
 export function useShownCount(posts: (FilterablePost & { handle?: string })[]): number {

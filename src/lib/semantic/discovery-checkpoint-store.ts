@@ -10,7 +10,7 @@ function generationOf(raw:unknown):string|null|undefined{
 }
 /** Capture before starting the authorized refresh, not after it. The
  * withdrawal generation must travel with the expected checkpoint. */
-export async function readDiscoveryCheckpointState(owner:string,scope:string):Promise<DiscoveryCheckpointRead>{
+export async function readDiscoveryCheckpointState(owner:string,scope?:string):Promise<DiscoveryCheckpointRead>{
   const db=await openSemanticDatabase();
   try{
     return await new Promise<DiscoveryCheckpointRead>((resolve,reject)=>{
@@ -20,7 +20,7 @@ export async function readDiscoveryCheckpointState(owner:string,scope:string):Pr
         const generation=generationOf(fence.result);
         if(generation===undefined){reject(Error('Invalid discovery withdrawal generation'));return;}
         const v:unknown=req.result;
-        const checkpoint=validDiscoveryCheckpoint(v)&&v.owner===owner&&v.scope===scope?v:null;
+        const checkpoint=validDiscoveryCheckpoint(v)&&v.owner===owner&&(scope===undefined||v.scope===scope)?v:null;
         resolve({generation,checkpoint});
       };
       tx.onabort=()=>reject(tx.error);tx.onerror=()=>reject(tx.error);
@@ -32,6 +32,15 @@ export async function readDiscoveryCheckpointState(owner:string,scope:string):Pr
  * may conservatively require a fresh CAS, but cannot delete their checkpoint.
  * Callers must still hold live server authorization and local policy fences. */
 export async function commitDiscoveryCheckpoint(owner:string,expected:DiscoveryCheckpointRead,next:DiscoveryCheckpoint,isCurrent:()=>boolean):Promise<boolean>{
+  return compareAndCommit(owner,expected,next,isCurrent,false);
+}
+/** Only a fresh full-read caller may replace a captured scope/hub. It must
+ * capture the owner record before its network read, not after screening. */
+export async function commitFreshDiscoveryCheckpoint(owner:string,expected:DiscoveryCheckpointRead,next:DiscoveryCheckpoint,isCurrent:()=>boolean):Promise<boolean>{
+  if(next.needsRead)return false;
+  return compareAndCommit(owner,expected,next,isCurrent,true);
+}
+async function compareAndCommit(owner:string,expected:DiscoveryCheckpointRead,next:DiscoveryCheckpoint,isCurrent:()=>boolean,fresh:boolean):Promise<boolean>{
   if(!expected||!isCurrent()||next.owner!==owner||!validDiscoveryCheckpoint(next))return false;
   const db=await openSemanticDatabase();
   try{
@@ -48,7 +57,10 @@ export async function commitDiscoveryCheckpoint(owner:string,expected:DiscoveryC
           const raw:unknown=req.result;
           const current=validDiscoveryCheckpoint(raw)?raw:null;
           if(!sameDiscoveryCheckpoint(current,expected.checkpoint))return;
-          if(current&&current.scope!==next.scope)return;
+          if(current&&(current.scope!==next.scope||current.hub!==next.hub)){
+            if(!fresh)return;
+            withdrawDiscoveryCheckpointInTransaction(store,owner);
+          }
           store.put({...next,identities:[...next.identities]});written=true;
         };
       };

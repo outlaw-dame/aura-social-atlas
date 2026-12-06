@@ -2,6 +2,7 @@
  * keyed by the existing QueryClient; no global owner or token registry.
  * Each owner has only an in-flight generation, removed on retirement. */
 import type {QueryClient} from '@tanstack/react-query';
+import {validDiscoveryPosition,type DiscoveryStreamPosition} from '@/lib/semantic/discovery-checkpoint';
 type Fence={retired:boolean};
 const clients=new WeakMap<QueryClient,Map<string,Fence>>();
 export function beginDiscoveryJournal(qc:QueryClient,owner:string):{current:()=>boolean;finish:()=>void}{
@@ -17,4 +18,24 @@ export function retireDiscoveryJournal(qc:QueryClient,owner:string){
   const owners=clients.get(qc),entry=owners?.get(owner);
   if(entry)entry.retired=true;
   owners?.delete(owner);
+  clearDiscoveryPosition(qc,owner);
+}
+
+/** One ephemeral position per QueryClient; never restore from sessionStorage.
+ * The object reference is a fence, not an authorization verdict. */
+export type ObservedDiscoveryPosition={owner:string;revision:string;position:DiscoveryStreamPosition};
+const positions=new WeakMap<QueryClient,ObservedDiscoveryPosition>();
+export function observeDiscoveryPosition(qc:QueryClient,owner:string,revision:unknown,position:unknown){
+  if(typeof revision!=='string'||!/^[a-f0-9]{64}$/.test(revision)||!validDiscoveryPosition(position)){
+    clearDiscoveryPosition(qc,owner);return;
+  }
+  const old=positions.get(qc);
+  if(old?.owner===owner&&old.revision===revision&&old.position.hub===position.hub&&old.position.offset===position.offset)return;
+  positions.set(qc,{owner,revision,position:{...position}});
+}
+export function observedDiscoveryPosition(qc:QueryClient,owner:string):ObservedDiscoveryPosition|null{
+  const v=positions.get(qc);return v?.owner===owner?v:null;
+}
+export function clearDiscoveryPosition(qc:QueryClient,owner:string){
+  if(positions.get(qc)?.owner===owner)positions.delete(qc);
 }

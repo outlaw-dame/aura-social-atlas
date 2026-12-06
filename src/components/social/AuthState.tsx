@@ -6,7 +6,8 @@ import { clearHomeCache } from '@/lib/home-timeline';
 import { supabase } from '@/integrations/supabase/client';
 import { readOAuthError } from '@/lib/bonfire-auth';
 import { observeSession } from '@/lib/auth-session';
-import { setSemanticSessionOwner } from '@/lib/semantic/session-fence';
+import { setSemanticSessionOwner,semanticSessionEpoch,semanticSessionMarker } from '@/lib/semantic/session-fence';
+import {retireDiscoveryJournal} from './discovery-journal-fence';
 import type { Session, User } from '@supabase/supabase-js';
 
 export type AtlasProfile = {
@@ -62,10 +63,24 @@ export function AtlasAuthProvider({ children }: { children: ReactNode }) {
         if (error) throw error;
         return data.session;
       },
-      next => { setSemanticSessionOwner(next?.user.id ?? null); setSession(next); },
+      next => {
+        const uid=next?.user.id??null,prior=uid?semanticSessionEpoch(uid):null;
+        setSemanticSessionOwner(uid,next&&uid?semanticSessionMarker(uid,next.access_token):undefined);
+        // A replacement login may have the same owner ID but a different
+        // Supabase session. Retire its discovery proof synchronously, then
+        // remove the old optional query without starting any provider read.
+        if(uid&&prior!==null&&semanticSessionEpoch(uid)!==prior){
+          retireDiscoveryJournal(queryClient,uid);
+          const key={queryKey:['spotlight-viewer',uid,'ingestion'],exact:true};
+          void queryClient.cancelQueries(key).catch(()=>undefined);
+          queryClient.setQueriesData(key,{items:[],moderation:null});
+          void import('@/lib/semantic/discovery-checkpoint-store').then(m=>m.clearDiscoveryCheckpoint(uid)).catch(()=>undefined);
+        }
+        setSession(next);
+      },
       () => setLoading(false),
     );
-  }, []);
+  }, [queryClient]);
 
   const userId = session?.user?.id;
 

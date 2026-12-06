@@ -33,7 +33,7 @@ type CheckpointStorage={
   withdraw:(owner:string,expected:DiscoveryCheckpointRead,current:()=>boolean)=>Promise<boolean>;
   clear:(owner:string)=>Promise<void>;
 };
-type JournalOptions={read:(receipt:string)=>Promise<unknown>;current:()=>boolean;storage?:CheckpointStorage};
+type JournalOptions={read:(receipt:string)=>Promise<unknown>;current:()=>boolean;positionCurrent?:(revision:string,position:DiscoveryStreamPosition)=>boolean;storage?:CheckpointStorage};
 const browserStorage:CheckpointStorage={
   read:async(owner,scope)=>(await import('@/lib/semantic/discovery-checkpoint-store')).readDiscoveryCheckpointState(owner,scope),
   commit:async(owner,expected,next,current)=>(await import('@/lib/semantic/discovery-checkpoint-store')).commitDiscoveryCheckpoint(owner,expected,next,current),
@@ -63,7 +63,7 @@ export function createIngestionReconciler(qc:QueryClient,owner:string,now=Date.n
     if(!options||pending||!active()||!prior||!validJournalReceipt(sync,now())||!journalIdentities(prior)||
        state?.fetchStatus!=='idle'||!qc.getQueryCache().find(exact)?.isActive()||now()<nextJournalAt)return false;
     const read=beginDiscoveryJournal(qc,owner);
-    const current=()=>active()&&read.current()&&qc.getQueryData(queryKey)===prior&&
+    const current=()=>active()&&read.current()&&(!position||!options.positionCurrent||options.positionCurrent(hint,position))&&qc.getQueryData(queryKey)===prior&&
       qc.getQueryState(queryKey)?.dataUpdatedAt===state.dataUpdatedAt&&qc.getQueryState(queryKey)?.fetchStatus==='idle';
     pending=true;nextJournalAt=now()+INGESTION_JOURNAL_MIN_MS;
     try{
