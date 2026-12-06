@@ -21,7 +21,7 @@ const sample=async(observations,rows=[],c=cfg,versioned=true)=>{await unlock();c
 try{
   // Dedicated workflow service: fresh disposable database and two connections.
   await a.unsafe('CREATE ROLE anon NOLOGIN; CREATE ROLE authenticated NOLOGIN; CREATE ROLE service_role NOLOGIN BYPASSRLS; GRANT USAGE ON SCHEMA public TO service_role,anon,authenticated');
-  for(const p of ['supabase/migrations/20261125000000_lookup_cache.sql','supabase/reviewed-not-applied/atlas_ingestion_snapshot.sql','supabase/reviewed-not-applied/atlas_ingestion_index.sql','supabase/reviewed-not-applied/atlas_ingestion_revision.sql','supabase/reviewed-not-applied/atlas_ingestion_change_journal.sql','supabase/reviewed-not-applied/atlas_ingestion_index_membership.sql'])
+  for(const p of ['supabase/migrations/20261125000000_lookup_cache.sql','supabase/reviewed-not-applied/atlas_ingestion_snapshot.sql','supabase/reviewed-not-applied/atlas_ingestion_index.sql','supabase/reviewed-not-applied/atlas_ingestion_revision.sql','supabase/reviewed-not-applied/atlas_ingestion_change_journal.sql','supabase/reviewed-not-applied/atlas_ingestion_index_membership.sql','supabase/reviewed-not-applied/atlas_ingestion_relay_catalog.sql'])
     await a.unsafe(readFileSync(new URL('../'+p,import.meta.url),'utf8'));
   await b.unsafe('SET ROLE service_role');
   assert.equal(await read(b,[kx]),null);
@@ -105,10 +105,30 @@ try{
   assert.match(JSON.stringify(objectPlan),/atlas_ingestion_objects_pkey/);
   assert.match(JSON.stringify(sourcePlan),/atlas_ingestion_sources_pkey/);
   console.log('PASS: targeted lookup at 10,000 objects / 30,000 memberships; exact object and source PK index plans');
+  // Catalog uses the same lease and commits atomically with the index.
+  const catalog=async(db,c=cfg)=>(await db.unsafe('SELECT public.atlas_ingestion_relay_catalog($1) AS v',[c]))[0].v;
+  const catalogFinish=async(db,t,relays,c=cfg,rows=[])=> (await db.unsafe('SELECT public.atlas_ingestion_index_finish_catalog($1,$2::uuid,$3::jsonb,false,$4::jsonb,$5::jsonb,$6::jsonb) AS v',[c,t,rows===null?null:db.json(rows),rows===null?null:db.json(initial),db.json([]),db.json(relays)]))[0].v;
+  const publish=async(relays,c=cfg)=>{await unlock();const ticket=await claim(b,c);assert.ok(ticket);assert.equal(await catalogFinish(b,ticket,relays,c),true);};
+  const pair=(actor,nativeId)=>({actor,nativeId});
+  await publish([pair(topic,'relay1'),pair(instance,'relay2')]);
+  const firstCatalog=await catalog(b);assert.equal(firstCatalog.relays.length,2);assert.equal(await catalog(b,other),null);
+  await unlock();const ct=await claim(b);assert.equal(await catalogFinish(b,ct,[pair(topic,'bad/id')]),false);
+  await assert.rejects(a.begin(async tx=>{assert.equal(await catalogFinish(tx,ct,[pair(topic,'relay3')]),true);assert.deepEqual(await catalog(b),firstCatalog);throw Error('rollback-catalog');}),/rollback-catalog/);
+  assert.deepEqual(await catalog(b),firstCatalog);
+  assert.equal(await catalogFinish(b,ct,[pair(topic,'relay3')]),true);assert.deepEqual((await catalog(b)).relays,[pair(instance,'relay2')]);
+  await publish([pair(niche,'relay2')]);assert.deepEqual((await catalog(b)).relays,[]);
+  await publish([pair(topic,'relay1'),pair(instance,'relay2')]);assert.deepEqual((await catalog(b)).relays,[]);
+  await sample([],[],cfg,true);assert.equal(await catalog(b),null);
+  await publish([pair(topic,'relay1')]);assert.deepEqual((await catalog(b)).relays,[pair(topic,'relay1')]);
+  await a.unsafe("UPDATE public.atlas_ingestion_relay_identities SET seen_at=clock_timestamp()-interval '23 hours 59 minutes 30 seconds'");
+  assert.ok((await catalog(b)).expiresAt<=Date.now()+31000);
+  await a.unsafe("UPDATE public.atlas_ingestion_relay_identities SET seen_at=clock_timestamp()-interval '25 hours'");assert.deepEqual((await catalog(b)).relays,[]);
+  await publish([pair(instance,'relay2')],other);assert.equal(await catalog(b),null);assert.equal((await catalog(b,other)).relays.length,1);
+  console.log('PASS: atomic relay catalog lease, rollback, identity conflicts, old-writer gap, TTL and configuration isolation');
   await b.unsafe('RESET ROLE');
   for(const role of ['anon','authenticated']){
     await b.unsafe('SET ROLE '+role);
-    try{await assert.rejects(read(b,[ky]),e=>e.code==='42501');await assert.rejects(b.unsafe('SELECT * FROM public.atlas_ingestion_index_head'),e=>e.code==='42501');await assert.rejects(finish(b,t,[],[]),e=>e.code==='42501');}
+    try{await assert.rejects(catalog(b),e=>e.code==='42501');await assert.rejects(b.unsafe('SELECT * FROM public.atlas_ingestion_relay_identities'),e=>e.code==='42501');await assert.rejects(catalogFinish(b,t,[]),e=>e.code==='42501');await assert.rejects(read(b,[ky]),e=>e.code==='42501');await assert.rejects(b.unsafe('SELECT * FROM public.atlas_ingestion_index_head'),e=>e.code==='42501');await assert.rejects(finish(b,t,[],[]),e=>e.code==='42501');}
     finally{await b.unsafe('RESET ROLE');}
   }
   console.log('PASS: exact indexed membership outside rolling pool, source/origin scopes, atomic head, rollback, eviction/reinsertion, conflict, epoch rotation, failed sample, configuration isolation and ACL');

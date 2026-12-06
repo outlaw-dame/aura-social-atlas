@@ -4,6 +4,7 @@ import { validRelayActionCandidate, type RelayActionCandidate } from './relay-ac
 
 export type IngestionCandidate = RelayActionCandidate & { statusId: string; observedAt: string };
 export type IngestionObservation = { candidate: IngestionCandidate; relayActors: string[] };
+export type RelayIdentityObservation={actor:string;nativeId:string};
 const record = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
 const localId = (v: unknown): v is string => typeof v === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(v);
 export const MAX_INGESTION_PAGE = INGESTION_MAX_ROWS;
@@ -47,4 +48,25 @@ export function ingestionObservations(rows: unknown, subscriptions: ReadonlySet<
  * five existing identity fields. Source membership lives in the index. */
 export function ingestionCandidates(rows: unknown, subscriptions: ReadonlySet<string>, observedAt: string): IngestionCandidate[] {
   return ingestionObservations(rows,subscriptions,observedAt).map(o=>o.candidate);
+}
+
+/** Collect minimal exact relay observations from the same public wrapper
+ * batch. Preserve conflicting pairs so the durable writer can quarantine
+ * them, instead of accidentally turning ambiguity into a positive mapping.
+ * Never copy content, relationship state, credentials or viewer identifiers. */
+export function ingestionRelayIdentities(rows:unknown,subscriptions:ReadonlySet<string>):RelayIdentityObservation[]{
+  if(!Array.isArray(rows)||rows.length>MAX_INGESTION_PAGE)return [];
+  const pairs=new Map<string,RelayIdentityObservation>();
+  for(const row of rows){
+    if(!record(row)||row.visibility!=='public'||!record(row.account)||!record(row.reblog)||row.reblog.visibility!=='public')continue;
+    const outer=row.account;
+    if(typeof outer.acct!=='string'||outer.acct.length>320)continue;
+    const relayed=relayFromAcct(outer.acct);
+    if(!relayed||relayed.kind==='language')continue;
+    const relay=relayed.kind==='tag'?tagRelay(relayed.value):{key:relayed.value,acct:'instance-'+relayed.value+'@'+FEDIBUZZ_HOST,actor:'https://'+FEDIBUZZ_HOST+'/instance/'+relayed.value};
+    if(!relay||!subscriptions.has(relay.actor))continue;
+    const nativeId=verifiedRelayAccountId(outer,relay);
+    if(nativeId)pairs.set(relay.actor+'|'+nativeId,{actor:relay.actor,nativeId});
+  }
+  return [...pairs.values()];
 }
