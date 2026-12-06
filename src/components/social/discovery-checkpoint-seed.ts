@@ -8,9 +8,9 @@ import type {DiscoveryCheckpoint} from '@/lib/semantic/discovery-checkpoint';
 import type {DiscoveryCheckpointRead} from '@/lib/semantic/discovery-checkpoint-store';
 import {validDiscoveryCheckpoint} from '@/lib/semantic/discovery-checkpoint';
 import {journalIdentities,validJournalReceipt} from '@/lib/ingestion-journal-client';
-import {semanticSessionEpoch,semanticSessionCurrent} from '@/lib/semantic/session-fence';
+import {semanticJournalSessionEpoch,semanticSessionCurrent} from '@/lib/semantic/session-fence';
 import {compileDiscoveryModeration,spotlightFilterPost,type SpotlightModeration} from '@/lib/spotlight-curation';
-import {observedDiscoveryPosition,type ObservedDiscoveryPosition} from './discovery-journal-fence';
+import {observedDiscoveryPosition,retireDiscoveryJournal,type ObservedDiscoveryPosition} from './discovery-journal-fence';
 
 type Storage={
   read:(owner:string)=>Promise<DiscoveryCheckpointRead>;
@@ -35,7 +35,7 @@ async function boundedCapture(storage:Storage,owner:string):Promise<DiscoveryChe
 }
 export async function captureFullDiscoveryRead(qc:QueryClient,owner:string,signal:AbortSignal,storage:Storage|null=typeof indexedDB==='undefined'?null:browserStorage):Promise<Capture|null>{
   if(!storage||signal.aborted)return null;
-  const epoch=semanticSessionEpoch(owner),observed=observedDiscoveryPosition(qc,owner);
+  const epoch=semanticJournalSessionEpoch(owner),observed=observedDiscoveryPosition(qc,owner);
   const hidden=qc.getQueryState<{state:string;policy?:SpotlightModeration}>(policyKey(owner));
   const filter=qc.getQueryState(filterKey(owner));
   const policy=hidden?.data?.policy;
@@ -88,4 +88,27 @@ export async function seedScreenedDiscoveryRead(qc:QueryClient,owner:string,resu
   const prepared=screenedCheckpoint(owner,result,capture.observed,visible,capture.policy,source,card,now());
   if(!prepared)return false;
   return capture.storage.commit(owner,capture.expected,prepared.checkpoint,()=>current()&&prepared.current()&&prepared.checkpoint.expiresAt>now()).catch(()=>false);
+}
+
+/** The root live consumer owns one policy watcher. Retire on meaningful
+ * changes to already observed policy snapshots, not every fetch-status tick.
+ * No provider work, no policy text persisted, no owner-wide cache scan. */
+export function watchDiscoveryCheckpointPolicy(qc:QueryClient,owner:string,clear=async(uid:string)=>{
+  if(typeof indexedDB!=='undefined')await (await import('@/lib/semantic/discovery-checkpoint-store')).clearDiscoveryCheckpoint(uid);
+}):()=>void{
+  const keys=[policyKey(owner),filterKey(owner),['intelligence',owner],['intelligence-device',owner]];
+  const previous=keys.map(key=>{const s=qc.getQueryState(key);return s?{data:s.data,status:s.status}:null;});
+  return qc.getQueryCache().subscribe(event=>{
+    if(event.type!=='updated'&&event.type!=='removed')return;
+    const key=event.query.queryKey;
+    const i=keys.findIndex(k=>key.length===k.length&&k.every((part,j)=>part===key[j]));
+    if(i<0)return;
+    const s=event.type==='removed'?null:event.query.state;
+    const next=s?{data:s.data,status:s.status}:null,prior=previous[i];
+    previous[i]=next;
+    const changed=!!prior&&(prior.data!==next?.data||(prior.status!==next?.status&&(next?.status==='error'||next===null)));
+    if(!changed)return;
+    retireDiscoveryJournal(qc,owner);
+    void clear(owner).catch(()=>undefined);
+  });
 }

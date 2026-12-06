@@ -1,6 +1,6 @@
 import {describe,expect,test} from 'bun:test';
 import {QueryClient,QueryObserver} from '@tanstack/react-query';
-import {attachFullDiscoveryRead,captureFullDiscoveryRead,screenedCheckpoint,seedScreenedDiscoveryRead} from '../src/components/social/discovery-checkpoint-seed';
+import {attachFullDiscoveryRead,captureFullDiscoveryRead,screenedCheckpoint,seedScreenedDiscoveryRead,watchDiscoveryCheckpointPolicy} from '../src/components/social/discovery-checkpoint-seed';
 import {observeDiscoveryPosition,retireDiscoveryJournal,observedDiscoveryPosition} from '../src/components/social/discovery-journal-fence';
 import {setSemanticSessionOwner} from '../src/lib/semantic/session-fence';
 import type {IngestionSpotlightResult} from '../src/lib/ingestion-spotlight';
@@ -64,6 +64,19 @@ describe('full discovery checkpoint initialization',()=>{
         const s=screens(f.result);expect(await seedScreenedDiscoveryRead(f.qc,owner,f.result,f.result.items.map(e=>e.item),s.source,s.card)).toBe(false);expect(f.writes).toEqual([]);
       }finally{unsub();f.close();}
     }
+  });
+  test('root watcher retires on changed owner policy, not equal refresh or other owners',async()=>{
+    const f=fixture(),withdrawn:string[]=[];
+    const stop=watchDiscoveryCheckpointPolicy(f.qc,owner,async uid=>{withdrawn.push(uid);});
+    try{
+      f.qc.setQueryData(['content-filters',owner],{filters:[]});
+      f.qc.setQueryData(['content-filters','other'],{filters:['changed']});
+      expect(withdrawn).toEqual([]);expect(observedDiscoveryPosition(f.qc,owner)).not.toBeNull();
+      f.qc.setQueryData(['content-filters',owner],{filters:['changed']});
+      expect(withdrawn).toEqual([owner]);expect(observedDiscoveryPosition(f.qc,owner)).toBeNull();
+      stop();f.qc.setQueryData(['content-filters',owner],{filters:['again']});
+      expect(withdrawn).toEqual([owner]);
+    }finally{stop();f.close();}
   });
   test('no valid observed live position means no disk read',async()=>{
     const f=fixture();let reads=0;
