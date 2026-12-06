@@ -6,6 +6,8 @@ import {ownerJournalScope,mintOwnerJournalReceipt,mintIndexedOwnerJournalReceipt
 import {readVersionedIngestionSnapshot,ingestionIndexJournalEnabled,type VersionedIngestionSnapshot} from './ingestion-snapshot.server';
 import {indexedIdentity,readIndexedMembership,validateIndexedMembership,type IndexedMembershipEvidence,type ProvenIndexIdentity} from './ingestion-index-membership.server';
 import type {IngestionCandidate} from './ingestion-candidates';
+import {canonicalDiscoverySelection,discoverySelectionRelay,type DiscoverySelection} from './ingestion-discovery-selection';
+import {matchesCurrentDiscoverySelection} from './ingestion-selection.server';
 import type {IngestionSpotlightResult} from './ingestion-spotlight';
 import {compileDiscoveryModeration,type SpotlightModeration} from './spotlight-curation';
 import {verifiedRelayActionTarget} from './relay-action-target';
@@ -17,9 +19,9 @@ export function ownerJournalKey():Uint8Array|null{
   const value=process.env.ATLAS_INGESTION_OWNER_JOURNAL_SECRET;
   return typeof value==='string'&&/^[a-f0-9]{64}$/.test(value)?Buffer.from(value,'hex'):null;
 }
-export async function scopeForOwnerJournal(key:Uint8Array,owner:string,session:unknown,grant:{access_token:string;cache_generation?:string|null},config:string,policy:SpotlightModeration,mode:OwnerJournalMode='rolling'){
+export async function scopeForOwnerJournal(key:Uint8Array,owner:string,session:unknown,grant:{access_token:string;cache_generation?:string|null},config:string,policy:SpotlightModeration,mode:OwnerJournalMode='rolling',selection?:DiscoverySelection){
   if(!grant.cache_generation||!grant.access_token)return null;
-  return ownerJournalScope(key,{owner,session,generation:grant.cache_generation,grantHash:await grantSha256(grant.access_token),config,policy,mode});
+  return ownerJournalScope(key,{owner,session,generation:grant.cache_generation,grantHash:await grantSha256(grant.access_token),config,policy,mode,selection});
 }
 /** Keep ordinary indexed results intact. Mint proof only for an exact native
  * row also present in the versioned rolling membership. A receipt cannot
@@ -88,25 +90,26 @@ export async function completeRollingOwnerJournal(capture:RollingJournalCapture|
   }catch{return ordinary;}
 }
 
-type IndexedCapture={key:Uint8Array;config:string;scope:string;keys:string[];evidence:IndexedMembershipEvidence};
+type IndexedCapture={key:Uint8Array;config:string;scope:string;keys:string[];evidence:IndexedMembershipEvidence;selection:DiscoverySelection};
 type IndexedDeps={key:()=>Uint8Array|null;enabled:()=>boolean;read:typeof readIndexedMembership;scope:typeof scopeForOwnerJournal;now:()=>number};
 const indexedDeps:IndexedDeps={key:ownerJournalKey,enabled:ingestionIndexJournalEnabled,read:readIndexedMembership,scope:scopeForOwnerJournal,now:Date.now};
 const exactCandidate=(a:IngestionCandidate,b:IngestionCandidate)=>a.objectId===b.objectId&&a.actorId===b.actorId&&a.statusId===b.statusId&&a.handle===b.handle;
-/** Capture only the bounded, moderation-admitted hydration plan. Current
- * Recent mode has no client selector; its scope cannot be reused by a future
- * hashtag or instance receipt. No additional native provider calls. */
+/** Capture the bounded moderated plan; selected topics bind their own
+ * exact relay and HMAC scope. The route admits approved sources first. */
 export async function captureIndexedOwnerJournal(config:string,owner:string,session:unknown,grant:{access_token:string;cache_generation?:string|null},
-  policy:SpotlightModeration,planned:readonly IngestionCandidate[],isCurrent:()=>boolean,deps:IndexedDeps=indexedDeps):Promise<IndexedCapture|null>{
+  policy:SpotlightModeration,planned:readonly IngestionCandidate[],isCurrent:()=>boolean,deps:IndexedDeps=indexedDeps,selection:DiscoverySelection={kind:'recent'}):Promise<IndexedCapture|null>{
   try{
     const key=deps.key();
     if(!deps.enabled()||!key||!isCurrent()||policy.domainCoverage!=='complete'||planned.length<1||planned.length>3)return null;
+    const selected=canonicalDiscoverySelection(selection);if(!selected)return null;
+    const relay=discoverySelectionRelay(selected);
     const keys=planned.map(p=>indexedIdentity(p.objectId));if(new Set(keys).size!==keys.length)return null;
-    const [raw,scope]=await Promise.all([deps.read(config,keys,{}),deps.scope(key,owner,session,grant,config,policy,'index-recent')]);
+    const [raw,scope]=await Promise.all([deps.read(config,keys,relay?{relay}:{}),deps.scope(key,owner,session,grant,config,policy,relay?'index-selection':'index-recent',relay?selected:undefined)]);
     const evidence=validateIndexedMembership(raw,keys,deps.now());
     if(!evidence||!scope||!isCurrent()||!deps.enabled()||!sameKey(key,deps.key()))return null;
     const candidates=new Map(planned.map(p=>[indexedIdentity(p.objectId),p]));
     const members=evidence.members.filter(m=>{const p=candidates.get(m.identity);return !!p&&exactCandidate(p,m.candidate);});
-    return members.length?{key,config,scope,keys,evidence:{...evidence,members}}:null;
+    return members.length?{key,config,scope,keys,evidence:{...evidence,members},selection:selected}:null;
   }catch{return null;}
 }
 /** Same committed revision and exact continuity before and after hydration.
@@ -116,12 +119,14 @@ export async function completeIndexedOwnerJournal(capture:IndexedCapture|null,or
   try{
     if(!capture||!deps.enabled()||!sameKey(capture.key,deps.key())||!isCurrent()||ordinary.moderation!==true||ordinary.sourceUnavailable||ordinary.sync||
       !ordinary.items.length||rows.length>3||policy.domainCoverage!=='complete'||capture.evidence.expiresAt<=deps.now())return ordinary;
-    const raw=await deps.read(capture.config,capture.keys,{});
+    const relay=discoverySelectionRelay(capture.selection);
+    const raw=await deps.read(capture.config,capture.keys,relay?{relay}:{});
     const evidence=validateIndexedMembership(raw,capture.keys,deps.now());
     if(!evidence||evidence.revision!==capture.evidence.revision||!deps.enabled()||!isCurrent()||!sameKey(capture.key,deps.key()))return ordinary;
     const prior=new Map(capture.evidence.members.map(m=>[m.identity,m]));
     const members=evidence.members.filter(m=>{const old=prior.get(m.identity);return !!old&&old.continuity===m.continuity&&exactCandidate(old.candidate,m.candidate);});
-    const {items,identities}=bindVerifiedEntries(ordinary,rows,members.map(m=>m.candidate),policy);
+    const matching=new Set(rows.filter(row=>matchesCurrentDiscoverySelection(row,capture.selection)).map(row=>row.uri));
+    const {items,identities}=bindVerifiedEntries(ordinary,rows,members.filter(m=>matching.has(m.candidate.objectId)).map(m=>m.candidate),policy);
     const byId=new Map(members.map(m=>[m.identity,m.continuity]));
     const proven:ProvenIndexIdentity[]=identities.map(identity=>({identity,continuity:byId.get(identity)!}));
     const now=deps.now(),expiresAt=Math.min(capture.evidence.expiresAt,evidence.expiresAt,now+OWNER_JOURNAL_RECEIPT_MS);

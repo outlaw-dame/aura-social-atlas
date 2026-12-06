@@ -5,6 +5,7 @@ import {createHmac,timingSafeEqual} from 'node:crypto';
 import type {SpotlightModeration} from './spotlight-curation';
 import {MAX_JOURNAL_STEPS,parseIngestionJournalStep} from './ingestion-journal.server';
 import {projectIndexedWithdrawals,type IndexedMembershipEvidence,type ProvenIndexIdentity} from './ingestion-index-membership.server';
+import {canonicalDiscoverySelection,discoverySelectionKey,type DiscoverySelection} from './ingestion-discovery-selection';
 const HASH=/^[a-f0-9]{64}$/;
 const UUID=/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const hash=(v:unknown):v is string=>typeof v==='string'&&HASH.test(v);
@@ -16,7 +17,7 @@ const MAX_RECEIPT_IDS=3,MAX_POLICY_ITEMS=8192,MAX_POLICY_CHARS=262144;
 type RollingProof={v:1;scope:string;revision:string;identities:string[];expiresAt:number};
 type IndexedProof=Omit<RollingProof,'v'>&{v:2;continuities:string[]};
 type Proof=RollingProof|IndexedProof;
-export type OwnerJournalMode='rolling'|'index-recent';
+export type OwnerJournalMode='rolling'|'index-recent'|'index-selection';
 export type OwnerJournalResponse=
   |{state:'reset'}
   |{state:'current';revision:string}
@@ -24,7 +25,7 @@ export type OwnerJournalResponse=
 const mac=(key:Uint8Array,purpose:string,value:string)=>createHmac('sha256',key).update(purpose+'\0'+value,'utf8').digest('hex');
 /** Bind to the exact current authenticated session, canonical OAuth grant,
  * ingestion config and complete server moderation policy, not a client hash. */
-export function ownerJournalScope(key:Uint8Array,input:{owner:unknown;session:unknown;generation:unknown;grantHash:unknown;config:unknown;policy:SpotlightModeration;mode?:OwnerJournalMode}):string|null{
+export function ownerJournalScope(key:Uint8Array,input:{owner:unknown;session:unknown;generation:unknown;grantHash:unknown;config:unknown;policy:SpotlightModeration;mode?:OwnerJournalMode;selection?:DiscoverySelection}):string|null{
   if(!validKey(key)||!uuid(input.owner)||!uuid(input.session)||!uuid(input.generation)||!hash(input.grantHash)||!hash(input.config)||input.policy?.domainCoverage!=='complete')return null;
   const policy=input.policy;
   const lists=[policy.blockedHandles,policy.mutedHandles,policy.blockedIds,policy.mutedIds,policy.blockedDomains];
@@ -35,8 +36,14 @@ export function ownerJournalScope(key:Uint8Array,input:{owner:unknown;session:un
   }
   const canonical=lists.map(list=>[...new Set(list)].sort());
   const mode=input.mode??'rolling';
-  if(mode!=='rolling'&&mode!=='index-recent')return null;
-  return mac(key,mode==='rolling'?'atlas-owner-journal-scope-v1':'atlas-owner-journal-scope-index-recent-v2',JSON.stringify([input.owner,input.session,input.generation,input.grantHash,input.config,canonical]));
+  const base=[input.owner,input.session,input.generation,input.grantHash,input.config,canonical];
+  if(mode==='index-selection'){
+    const selected=canonicalDiscoverySelection(input.selection);
+    if(!selected||selected.kind==='recent')return null;
+    return mac(key,'atlas-owner-journal-scope-index-selection-v2',JSON.stringify([...base,discoverySelectionKey(selected)]));
+  }
+  if((mode!=='rolling'&&mode!=='index-recent')||input.selection!==undefined)return null;
+  return mac(key,mode==='rolling'?'atlas-owner-journal-scope-v1':'atlas-owner-journal-scope-index-recent-v2',JSON.stringify(base));
 }
 function validProof(value:unknown,now:number):value is Proof{
   return record(value)&&((value.v===1&&Object.keys(value).length===5&&!('continuities' in value))||
