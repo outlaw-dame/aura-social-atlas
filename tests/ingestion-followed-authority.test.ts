@@ -38,6 +38,16 @@ describe('bounded catalog-driven current follow verification',()=>{
    expect(noFollow?.sources.map(discoverySelectionKey)).toEqual(['tag:gardening']);
    expect(await confirmScheduledFollowSources(hints!,selected,async()=>({status:403,data:[]}),()=>true,()=>now)).toBeNull();
  });
+ test('entire selection is validated before native work and caller mutation cannot change confirmed intent',async()=>{
+   const one={...catalog,relays:relays.slice(0,1)},subs=new Set([one.relays[0].actor]);
+   const hints=(await collectFollowIntentHints(one,subs,async path=>({status:200,data:path.includes('followed_tags')?[]:[{id:'id0',following:true}]}),()=>true,()=>now))!;
+   let calls=0;
+   const read=async(path:string)=>{calls++;return {status:200,data:path.includes('/relationships?')?[{id:'id0',following:true}]:[{id:'id0',acct:acct('host0.example'),uri:relays[0].actor}]};};
+   expect(await confirmScheduledFollowSources(hints,[hints.sources[0],{kind:'instance',host:'unknown.example'}],read,()=>true,()=>now)).toBeNull();expect(calls).toBe(0);
+   const selection=[{kind:'instance' as const,host:'host0.example'}];
+   const result=await confirmScheduledFollowSources(hints,selection,async path=>{selection[0].host='other.example';return read(path);},()=>true,()=>now);
+   expect(result?.sources).toEqual([{kind:'instance',host:'host0.example'}]);expect(calls).toBe(2);
+ });
  test('stale catalog, retired owner and failed chunk stop further egress',async()=>{
    let calls=0,current=true;
    const read=async(path:string)=>{calls++;if(calls===2)current=false;return {status:200,data:ids(path).map(id=>({id,following:true}))};};

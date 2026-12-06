@@ -24,7 +24,7 @@ export type FollowIntentHints={sources:Topic[];instances:InstanceHint[];tags:Top
 /** Reject incomplete, unexpected or ambiguous relationship response. An
  * explicit false is a valid negative; a missing boolean is not. */
 export function exactCatalogRelationships(rows:unknown,ids:readonly string[]):Relation[]|null{
-  if(!Array.isArray(ids)||ids.length<1||ids.length>FOLLOW_RELATION_BATCH||!ids.every(id=>ID.test(id))||new Set(ids).size!==ids.length||!Array.isArray(rows)||rows.length!==ids.length)return null;
+  if(!Array.isArray(ids)||ids.length<1||ids.length>FOLLOW_RELATION_BATCH||!ids.every(id=>typeof id==='string'&&ID.test(id))||new Set(ids).size!==ids.length||!Array.isArray(rows)||rows.length!==ids.length)return null;
   const remaining=new Set(ids),out:Relation[]=[];
   for(const row of rows){
     if(!record(row)||typeof row.id!=='string'||!remaining.delete(row.id)||typeof row.following!=='boolean'||
@@ -73,17 +73,24 @@ export async function collectFollowIntentHints(catalog:RelayCatalog,subscription
  * allowlist supports a 64-character localpart; longer relay names remain
  * explicitly unavailable until a verified account-by-ID route is added. */
 export async function confirmScheduledFollowSources(hints:FollowIntentHints,scheduled:readonly Topic[],read:NativeRead,isCurrent:()=>boolean,now=Date.now):Promise<{sources:Topic[];limited:boolean}|null>{
-  const current=()=>isCurrent()&&hints.expiresAt>now();
-  if(!current()||scheduled.length>FOLLOWED_WINDOW_SOURCES)return null;
+  const current=()=>isCurrent()&&Number.isSafeInteger(hints.expiresAt)&&hints.expiresAt>now();
+  if(!current()||!Array.isArray(scheduled)||scheduled.length>FOLLOWED_WINDOW_SOURCES||hints.sources.length>128||hints.instances.length>128||hints.tags.length>128)return null;
   const known=new Set(hints.sources.map(discoverySelectionKey)),keys=new Set<string>();
   const tags=new Set(hints.tags.map(discoverySelectionKey)),instances=new Map(hints.instances.map(x=>[discoverySelectionKey(x.selection),x.identity]));
+  // Snapshot and validate the entire scheduled intent before native work.
+  // An asynchronous caller cannot mutate the admitted selection mid-read.
+  const selected:Topic[]=[];
+  for(const raw of scheduled){
+    const source=canonicalDiscoverySelection(raw);if(!source||source.kind==='recent')return null;
+    const key=discoverySelectionKey(source);
+    if(keys.has(key)||!known.has(key))return null;keys.add(key);selected.push(source);
+  }
   const verified: {source:Instance;id:string}[]=[],allowed:Topic[]=[];
   let limited=hints.limited;
   try{
-    for(const raw of scheduled){
-      const source=canonicalDiscoverySelection(raw);if(!source||source.kind==='recent')return null;
+    for(const source of selected){
+      if(!current())return null;
       const key=discoverySelectionKey(source);
-      if(keys.has(key)||!known.has(key)||!current())return null;keys.add(key);
       if(source.kind==='tag'){if(!tags.has(key))return null;allowed.push(source);continue;}
       const identity=instances.get(key),actor=discoverySelectionRelay(source),local='instance-'+source.host;
       if(!identity||identity.actor!==actor||!ID.test(identity.nativeId))return null;
@@ -103,7 +110,7 @@ export async function confirmScheduledFollowSources(hints:FollowIntentHints,sche
       for(const x of verified){if(positives.has(x.id))allowed.push(x.source);else limited=true;}
     }
     const admitted=new Set(allowed.map(discoverySelectionKey));
-    return current()?{sources:scheduled.filter(x=>admitted.has(discoverySelectionKey(x))),limited}:null;
+    return current()?{sources:selected.filter(x=>admitted.has(discoverySelectionKey(x))),limited}:null;
   }catch{return null;}
 }
 /** Live adapter stays inside the existing original owner read dispatch.
@@ -123,7 +130,9 @@ export async function openFollowedSourceVerification(config:string,subscriptions
   const hints=await collectFollowIntentHints(catalog,subscriptions,read,current);
   if(!hints||!current())return null;
   let used=false;
-  return {hints,confirm:async(sources:readonly Topic[])=>{
+  // Expose only copied source intent and coverage, never the native IDs
+  // or the proof object captured by the single-use confirmation closure.
+  return {sources:hints.sources.map(s=>({...s})),limited:hints.limited,revision:hints.revision,expiresAt:hints.expiresAt,confirm:async(sources:readonly Topic[])=>{
     if(used||!current())return null;used=true;
     return confirmScheduledFollowSources(hints,sources,read,current);
   }};
