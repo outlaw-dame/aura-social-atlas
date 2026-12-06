@@ -251,7 +251,7 @@ export const getViewerIngestionSpotlight = createServerFn({method:'POST'})
       // post-hydration check of the same committed revision.
       const result=indexed?await completeIndexedOwnerJournal(indexCapture,ordinary,hydrated.rows,evidence.policy,evidence.isCurrent):
         await completeRollingOwnerJournal(journalCapture,ordinary,hydrated.rows,evidence.policy,evidence.isCurrent);
-      return evidence.isCurrent()?result:{items:[],moderation:null};
+      return evidence.isCurrent()?(ingestionIndexJournalEnabled()===indexed?result:ordinary):{items:[],moderation:null};
     });
     return authorized.ok ? authorized.value : {items:[],moderation:null};
   });

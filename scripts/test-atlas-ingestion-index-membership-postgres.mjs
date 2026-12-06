@@ -45,6 +45,19 @@ try{
   const next=await read(b,[kx,ky]);assert.notEqual(next.revision,old.revision);
   assert.deepEqual(next.members.map(m=>m.continuity),old.members.map(m=>m.continuity));
   assert.equal((await head()).epoch,h1.epoch);
+  // A still-retained but nearly expired member bounds the evidence lifetime
+  // even though the current snapshot remains live for several minutes.
+  const beforeObjectTTL=await read(b,[ky]);
+  await a.unsafe("UPDATE public.atlas_ingestion_objects SET seen_at=clock_timestamp()-interval '23 hours 59 minutes 30 seconds' WHERE object_key=decode($1,'hex')",[ky]);
+  const nearObject=await read(b,[ky]);assert.equal(nearObject.members.length,1);assert.equal(nearObject.revision,beforeObjectTTL.revision);
+  assert.equal(nearObject.members[0].continuity,beforeObjectTTL.members[0].continuity);assert.ok(nearObject.expiresAt>Date.now()&&nearObject.expiresAt<=Date.now()+31000);
+  assert.ok(nearObject.expiresAt<beforeObjectTTL.expiresAt);
+  await a.unsafe("UPDATE public.atlas_ingestion_objects SET seen_at=clock_timestamp() WHERE object_key=decode($1,'hex')",[ky]);
+  await a.unsafe("UPDATE public.atlas_ingestion_sources SET seen_at=clock_timestamp()-interval '23 hours 59 minutes 20 seconds' WHERE relay_actor=$1",[niche]);
+  const nearSource=await read(b,[kx],niche);assert.equal(nearSource.members.length,1);assert.equal(nearSource.members[0].continuity,oldNiche.members[0].continuity);
+  assert.ok(nearSource.expiresAt>Date.now()&&nearSource.expiresAt<=Date.now()+41000);
+  assert.ok((await read(b,[kx])).expiresAt>nearSource.expiresAt);
+  console.log('PASS: indexed evidence expires no later than natural object and exact source membership TTL');
   // Expired source reinserted under the same object has a new source marker.
   await a.unsafe("UPDATE public.atlas_ingestion_sources SET seen_at=clock_timestamp()-interval '25 hours' WHERE relay_actor=$1",[niche]);
   assert.equal((await read(b,[kx],niche)).members.length,0);

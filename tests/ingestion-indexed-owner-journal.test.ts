@@ -66,6 +66,9 @@ describe('indexed owner receipt integration',()=>{
    active=false;expect(await complete()).toBe(ordinary);active=true;enabled=false;expect(await complete()).toBe(ordinary);enabled=true;
    activeKey=new Uint8Array(32).fill(18);expect(await complete()).toBe(ordinary);
    expect(calls).toBe(6);
+   activeKey=key;raw={...evidence(),expiresAt:now+20_000};
+   const shorter=await complete();expect(shorter.sync?.expiresAt).toBe(now+20_000);
+   expect(verifyOwnerJournalReceipt(key,shorter.sync!.receipt,now)?.expiresAt).toBe(now+20_000);
  });
  test('route admits only the same planned bounded keys and preserves existing owner boundaries',()=>{
    const s=readFileSync('src/lib/spotlight.functions.ts','utf8'),route=s.slice(s.indexOf('export const getViewerIngestionSpotlight'));
@@ -74,6 +77,7 @@ describe('indexed owner receipt integration',()=>{
    expect(route.indexOf('await completeIndexedOwnerJournal(')).toBeGreaterThan(route.indexOf('await hydrateIngestionCandidates('));
    expect(route).toContain('projectIndexedOwnerJournal(key,data.receipt,scope,current,keys=>readIndexedMembership(configDigest,keys,{})');
    expect(route).toContain('ownerPersonalRead<OwnerJournalResponse>(context.userId,connected');
+   expect(route).toContain('ingestionIndexJournalEnabled()===indexed?result:ordinary');
    expect(route).not.toContain('data.keys');expect(route).not.toContain('data.selector');
  });
 });
