@@ -99,6 +99,14 @@ export function createIngestionReconciler(qc:QueryClient,owner:string,now=Date.n
     }finally{pending=false;read.finish();}
   }
   return {
+    /** Positive selected-source hints must still reset Recent's expiry
+     * deduplication state, without starting a second provider read. */
+    async noteSelectedRevision(value:unknown){
+      const revision=ingestionRevision(value);
+      if(!active()||typeof revision!=='string')return;
+      last=revision;
+      await qc.invalidateQueries({...exact,refetchType:'none'},{cancelRefetch:false});
+    },
     async receive(value:unknown,position?:DiscoveryStreamPosition){
       const revision=ingestionRevision(value);
       if(!active()||revision===undefined)return;

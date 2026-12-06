@@ -93,11 +93,14 @@ try{
   const a=await page();const b=await page();
   const other=await a.run('return f.other;');
   await a.run('await f.seedV1();return true;');
+  const legacy=await a.run('return f.seedV2();');
   const emptyA=await a.run('return f.read(f.owner,f.scope);');
   const emptyB=await b.run('return f.read(f.owner,f.scope);');
   assert.deepEqual(emptyA,{generation:null,checkpoint:null});assert.deepEqual(emptyB,emptyA);
   assert.equal(await a.run('return f.indexSize(f.owner,"fixture");'),1);
   assert.equal(await b.run('return f.indexSize(f.other,"fixture");'),1);
+  assert.deepEqual((await b.run('return f.read(f.other);')).checkpoint,legacy);
+  assert.equal(await a.run('return f.rejectsV2();'),true);
   const nextA=await a.run('return f.checkpoint(f.owner,f.hash("b"),"offset_a");');
   const nextB=await b.run('return f.checkpoint(f.owner,f.hash("e"),"offset_b");');
   const race=await Promise.all([
@@ -107,7 +110,7 @@ try{
   assert.equal(race.filter(Boolean).length,1);
   const won=await a.run('return f.read(f.owner,f.scope);');
   assert.deepEqual(won.checkpoint,race[0]?nextA:nextB);
-  console.log('PASS: v1 upgrade preserves both owners; independent tabs serialize CAS');
+  console.log('PASS: v1/v2/v3 upgrade preserves both owners and legacy Recent; old v2 writer refused; independent tabs serialize CAS');
 
   await a.run('const old=await f.read(f.other,f.scope);if(!await f.commit(f.other,old,f.checkpoint(f.other)))throw Error("other commit");return true;');
   await b.run('await f.clear(f.owner);return true;');

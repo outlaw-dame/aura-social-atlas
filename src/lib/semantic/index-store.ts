@@ -10,7 +10,9 @@
 import { nearest } from './vectors';
 import { postText, type FilterablePost } from '../content-filter';
 
-const DB = 'atlas-semantic', VERSION = 2, STORE = 'posts';
+// v3 changes checkpoint cleanup semantics, not the posts schema. Prevent
+// an older v2 writer from reopening and clearing only the Recent slot.
+const DB = 'atlas-semantic', VERSION = 3, STORE = 'posts';
 export const DISCOVERY_CHECKPOINT_STORE='discovery-checkpoints';
 export const DISCOVERY_CHECKPOINT_FENCE='__withdrawal_fence__';
 export type DiscoveryCheckpointSlot='recent'|'selected';

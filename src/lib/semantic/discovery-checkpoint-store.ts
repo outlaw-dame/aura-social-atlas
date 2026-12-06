@@ -1,7 +1,7 @@
 import {openSemanticDatabase,DISCOVERY_CHECKPOINT_STORE,DISCOVERY_CHECKPOINT_FENCE,withdrawDiscoveryCheckpointInTransaction,discoveryCheckpointKey,type DiscoveryCheckpointSlot} from './index-store';
 import {validDiscoveryCheckpoint,sameDiscoveryCheckpoint,type DiscoveryCheckpoint} from './discovery-checkpoint';
 export type DiscoveryCheckpointRead={generation:string|null;checkpoint:DiscoveryCheckpoint|null;slot?:'selected'};
-// Preserve the v2 Recent record exactly. The second slot uses a wrapper
+// Preserve the legacy v2 Recent record exactly during the v3 upgrade. The second slot uses a wrapper
 // under an owner-derived fixed key; neither tag nor host is stored.
 function checkpointOf(raw:unknown,owner:string,slot:DiscoveryCheckpointSlot):DiscoveryCheckpoint|null{
   let v=raw;

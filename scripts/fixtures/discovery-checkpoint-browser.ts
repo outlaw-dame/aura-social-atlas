@@ -25,6 +25,27 @@ async function seedV1(){
     tx.oncomplete=()=>resolve();tx.onabort=()=>reject(tx.error);tx.onerror=()=>reject(tx.error);
   });}finally{db.close();}
 }
+/** Emulate a real prior release: upgrade v1 to v2, preserving posts and
+ * writing the unwrapped Recent record before the app opens v3. */
+async function seedV2(){
+  const legacy=checkpoint(other);
+  const db=await new Promise<IDBDatabase>((resolve,reject)=>{
+    const r=indexedDB.open('atlas-semantic',2);
+    r.onupgradeneeded=()=>r.result.createObjectStore(DISCOVERY_CHECKPOINT_STORE,{keyPath:'owner'});
+    r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error);
+  });
+  try{await new Promise<void>((resolve,reject)=>{
+    const tx=db.transaction(DISCOVERY_CHECKPOINT_STORE,'readwrite');tx.objectStore(DISCOVERY_CHECKPOINT_STORE).put(legacy);
+    tx.oncomplete=()=>resolve();tx.onabort=()=>reject(tx.error);tx.onerror=()=>reject(tx.error);
+  });}finally{db.close();}
+  return legacy;
+}
+async function rejectsV2(){
+  return new Promise<boolean>(resolve=>{
+    const r=indexedDB.open('atlas-semantic',2);
+    r.onsuccess=()=>{r.result.close();resolve(false);};r.onerror=()=>resolve(r.error?.name==='VersionError');r.onblocked=()=>resolve(false);
+  });
+}
 async function abortWithdrawal(uid:string){
   const db=await openSemanticDatabase();
   try{await new Promise<void>((resolve,reject)=>{
@@ -62,4 +83,4 @@ async function stageCrashWithdrawal(uid:string){
   });
 }
 const api={owner,other,scope,hub,hash,checkpoint,seedV1,read:readDiscoveryCheckpointState,commit:(uid:string,expected:Parameters<typeof commitDiscoveryCheckpoint>[1],next:DiscoveryCheckpoint,current=true)=>commitDiscoveryCheckpoint(uid,expected,next,()=>current),fresh:(uid:string,expected:Parameters<typeof commitFreshDiscoveryCheckpoint>[1],next:DiscoveryCheckpoint,current=true)=>commitFreshDiscoveryCheckpoint(uid,expected,next,()=>current),clear:clearDiscoveryCheckpoint,withdraw:(uid:string,expected:Parameters<typeof withdrawDiscoveryCheckpointIfCurrent>[1],current=true)=>withdrawDiscoveryCheckpointIfCurrent(uid,expected,()=>current),clearIndex,indexSize,apply:applyDiscoveryDelta,abortWithdrawal,stageCrashWithdrawal};
-Object.assign(window,{checkpointFixture:{...api,readSelected:(uid:string,scope?:string)=>readDiscoveryCheckpointState(uid,scope,'selected'),freshSelected:(uid:string,expected:Parameters<typeof commitFreshDiscoveryCheckpoint>[1],next:DiscoveryCheckpoint)=>commitFreshDiscoveryCheckpoint(uid,expected,next,()=>true,'selected'),deltaSelected:(uid:string,expected:Parameters<typeof commitDiscoveryCheckpoint>[1],next:DiscoveryCheckpoint)=>commitDiscoveryCheckpoint(uid,expected,next,()=>true,'selected'),withdrawSelected:(uid:string,expected:Parameters<typeof withdrawDiscoveryCheckpointIfCurrent>[1])=>withdrawDiscoveryCheckpointIfCurrent(uid,expected,()=>true,'selected')}});
+Object.assign(window,{checkpointFixture:{...api,seedV2,rejectsV2,readSelected:(uid:string,scope?:string)=>readDiscoveryCheckpointState(uid,scope,'selected'),freshSelected:(uid:string,expected:Parameters<typeof commitFreshDiscoveryCheckpoint>[1],next:DiscoveryCheckpoint)=>commitFreshDiscoveryCheckpoint(uid,expected,next,()=>true,'selected'),deltaSelected:(uid:string,expected:Parameters<typeof commitDiscoveryCheckpoint>[1],next:DiscoveryCheckpoint)=>commitDiscoveryCheckpoint(uid,expected,next,()=>true,'selected'),withdrawSelected:(uid:string,expected:Parameters<typeof withdrawDiscoveryCheckpointIfCurrent>[1])=>withdrawDiscoveryCheckpointIfCurrent(uid,expected,()=>true,'selected')}});
