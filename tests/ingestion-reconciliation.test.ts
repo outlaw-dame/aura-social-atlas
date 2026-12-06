@@ -49,6 +49,16 @@ describe('ingestion reconciliation',()=>{
       expect(qc.getQueryData(key)).toEqual({items:[],moderation:null});
     }finally{qc.clear();}
   });
+  test('selected positive hints rearm owner disk expiry without creating or fetching Recent',async()=>{
+    const qc=new QueryClient(),clears:string[]=[];
+    const reconcile=createIngestionReconciler(qc,'owner-a',Date.now,{current:()=>true,read:async()=>{throw Error('unexpected journal')},storage:{read:async()=>{throw Error('unexpected read')},commit:async()=>false,withdraw:async()=>false,clear:async uid=>{clears.push(uid);}}});
+    try{
+      await reconcile.receive(null);await reconcile.receive(null);expect(clears).toEqual(['owner-a']);
+      await reconcile.noteSelectedRevision(a);await reconcile.receive(null);expect(clears).toEqual(['owner-a','owner-a']);
+      await reconcile.noteSelectedRevision('bad');await reconcile.receive(null);expect(clears).toHaveLength(2);
+      expect(qc.getQueryCache().getAll()).toHaveLength(0);
+    }finally{reconcile.stop();qc.clear();}
+  });
   test('no new query or provider request for unseen owners or malformed events',async()=>{
     const qc=new QueryClient();
     const reconcile=createIngestionReconciler(qc,'owner-a');

@@ -7,12 +7,15 @@ import {approvedDiscoverySelection,matchesCurrentDiscoverySelection,selectionRel
 import {FEDIBUZZ_HOST,relayFromAcct,verifiedRelayAccountId} from './fedibuzz';
 import {ingestionIndexEnabled,readIngestionIndex} from './ingestion-snapshot.server';
 import {INGESTION_MAX_SUBSCRIPTIONS} from './ingestion-progress';
-import {rotateIngestionHints} from './ingestion-spotlight';
+import {ingestionRotationHash} from './ingestion-spotlight';
 import type {IngestionCandidate} from './ingestion-candidates';
 type Source=Exclude<DiscoverySelection,{kind:'recent'}>;
 export const FOLLOWED_WINDOW_SOURCES=3;
 export const FOLLOWED_WINDOW_PAGE=20;
 const MAX_TAGS=200,MAX_RELATIONS=INGESTION_MAX_SUBSCRIPTIONS;
+const ID=/^[A-Za-z0-9_-]{1,64}$/;
+const OWNER=/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+const sourceOrder=(a:Source,b:Source)=>{const x=discoverySelectionKey(a),y=discoverySelectionKey(b);return x<y?-1:x>y?1:0;};
 const record=(v:unknown):v is Record<string,unknown>=>!!v&&typeof v==='object'&&!Array.isArray(v);
 type CurrentFollowEvidence={tags:unknown;tagsComplete:boolean;relayAccounts:unknown;relationships:unknown;relationsComplete:boolean};
 type FollowedPlan={sources:Source[];limited:boolean};
@@ -42,34 +45,37 @@ export function planFollowedIngestionSources(subscriptions:ReadonlySet<string>,e
     }
   }else limited=true;
   if(Array.isArray(evidence.relayAccounts)&&evidence.relayAccounts.length<=MAX_RELATIONS&&Array.isArray(evidence.relationships)&&evidence.relationships.length<=MAX_RELATIONS){
-    const accounts=new Map<string,Source>(),ambiguous=new Set<string>(),relations=new Map<string,boolean>(),relationDuplicates=new Set<string>();
+    const accounts:{id:string;source:Source}[]=[],idCounts=new Map<string,number>(),sourceCounts=new Map<string,number>(),unsafe=new Set<string>();
+    const relationCounts=new Map<string,number>(),relations=new Map<string,boolean>();
     for(const row of evidence.relayAccounts){
-      if(!record(row)||typeof row.acct!=='string'){limited=true;continue;}
+      if(!record(row)){limited=true;continue;}
+      // Count every valid local ID, including malformed or unrelated rows.
+      if(typeof row.id==='string'&&ID.test(row.id))idCounts.set(row.id,(idCounts.get(row.id)??0)+1);
+      if(typeof row.acct!=='string'||row.acct.length>320){limited=true;continue;}
       const relay=relayFromAcct(row.acct);
       if(!relay||relay.kind!=='instance')continue;
-      const s=canonicalDiscoverySelection({kind:'instance',host:relay.value});
-      if(!s||s.kind!=='instance'||!approvedDiscoverySelection(s,subscriptions)){limited=true;continue;}
-      const actor=selectionRelay(s)!;
-      const id=verifiedRelayAccountId(row,{key:s.host,acct:'instance-'+s.host+'@'+FEDIBUZZ_HOST,actor});
-      if(!id){limited=true;continue;}
-      if(accounts.has(id)){ambiguous.add(id);limited=true;}
-      else accounts.set(id,s);
+      const source=canonicalDiscoverySelection({kind:'instance',host:relay.value});
+      if(!source||source.kind!=='instance'||!approvedDiscoverySelection(source,subscriptions)){limited=true;continue;}
+      const key=discoverySelectionKey(source),actor=selectionRelay(source)!;
+      sourceCounts.set(key,(sourceCounts.get(key)??0)+1);
+      const id=verifiedRelayAccountId(row,{key:source.host,acct:'instance-'+source.host+'@'+FEDIBUZZ_HOST,actor});
+      if(!id){unsafe.add(key);limited=true;continue;}
+      accounts.push({id,source});
     }
     for(const row of evidence.relationships){
-      if(!record(row)||typeof row.id!=='string'||!/^[A-Za-z0-9_-]{1,64}$/.test(row.id)||typeof row.following!=='boolean'){limited=true;continue;}
-      if(relations.has(row.id)){relationDuplicates.add(row.id);limited=true;}
-      else relations.set(row.id,row.following===true);
+      if(!record(row)||typeof row.id!=='string'||!ID.test(row.id)){limited=true;continue;}
+      relationCounts.set(row.id,(relationCounts.get(row.id)??0)+1);
+      if(typeof row.following!=='boolean'||['requested','blocking','muting','domain_blocking'].some(k=>row[k]!==undefined&&row[k]!==null&&typeof row[k]!=='boolean')){limited=true;continue;}
+      if(row.following===true&&row.requested===true)limited=true;
+      relations.set(row.id,row.following===true&&row.requested!==true&&row.blocking!==true&&row.muting!==true&&row.domain_blocking!==true);
     }
-    // Conflicting native IDs for one source are also ambiguous, not two
-    // independent proofs. Detect them even when only one is followed.
-    const sourceCounts=new Map<string,number>();
-    for(const s of accounts.values())sourceCounts.set(discoverySelectionKey(s),(sourceCounts.get(discoverySelectionKey(s))??0)+1);
-    for(const [id,s] of accounts){
-      if(ambiguous.has(id)||relationDuplicates.has(id)||sourceCounts.get(discoverySelectionKey(s))!==1||!relations.has(id)){limited=true;continue;}
-      if(relations.get(id)===true)out.set(discoverySelectionKey(s),s);
+    for(const {id,source} of accounts){
+      const key=discoverySelectionKey(source);
+      if(unsafe.has(key)||idCounts.get(id)!==1||sourceCounts.get(key)!==1||relationCounts.get(id)!==1||!relations.has(id)){limited=true;continue;}
+      if(relations.get(id)===true)out.set(key,source);
     }
   }else limited=true;
-  return {sources:[...out.values()].sort((a,b)=>discoverySelectionKey(a).localeCompare(discoverySelectionKey(b),'en')),limited};
+  return {sources:[...out.values()].sort(sourceOrder),limited};
 }
 /** At most three exact indexed pages, 20 rows each, then round-robin unique
  * candidates. One hot source cannot take every hydration slot if other
@@ -77,7 +83,7 @@ export function planFollowedIngestionSources(subscriptions:ReadonlySet<string>,e
  * no global scan or per-owner persistent cursor. Caller must still hydrate
  * through the viewer and match current native source membership. */
 export async function readFollowedIngestionWindow(config:string,subscriptions:ReadonlySet<string>,plan:FollowedPlan,owner:string,now:number,isCurrent:()=>boolean,deps={enabled:ingestionIndexEnabled,index:readIngestionIndex}):Promise<FollowedIngestionWindow|null>{
-  if(!deps.enabled()||!isCurrent()||!/^[a-f0-9]{64}$/.test(config)||!Number.isSafeInteger(now)||now<0||plan.sources.length>INGESTION_MAX_SUBSCRIPTIONS)return null;
+  if(!deps.enabled()||!isCurrent()||!/^[a-f0-9]{64}$/.test(config)||!OWNER.test(owner)||!Number.isSafeInteger(now)||now<0||!Array.isArray(plan.sources)||typeof plan.limited!=='boolean'||plan.sources.length>INGESTION_MAX_SUBSCRIPTIONS)return null;
   const canonical:Source[]=[];
   const keys=new Set<string>();
   for(const raw of plan.sources){
@@ -85,8 +91,9 @@ export async function readFollowedIngestionWindow(config:string,subscriptions:Re
     if(!s||s.kind==='recent'||!approvedDiscoverySelection(s,subscriptions))return null;
     const key=discoverySelectionKey(s);if(keys.has(key))return null;keys.add(key);canonical.push(s);
   }
-  canonical.sort((a,b)=>discoverySelectionKey(a).localeCompare(discoverySelectionKey(b),'en'));
-  const sources=rotateIngestionHints(canonical,owner,now).slice(0,FOLLOWED_WINDOW_SOURCES);
+  canonical.sort(sourceOrder);
+  const slot=Math.floor(now/120_000),count=canonical.length,start=ingestionRotationHash(owner)+slot*FOLLOWED_WINDOW_SOURCES;
+  const sources=Array.from({length:Math.min(count,FOLLOWED_WINDOW_SOURCES)},(_,i)=>canonical[(start+i)%count]!);
   const pages=await Promise.all(sources.map(async s=>{
     try{return await deps.index(config,{relay:selectionRelay(s)!,limit:FOLLOWED_WINDOW_PAGE});}catch{return null;}
   }));
@@ -97,7 +104,12 @@ export async function readFollowedIngestionWindow(config:string,subscriptions:Re
     const page=pages[i]!;
     if(page.candidates.length>FOLLOWED_WINDOW_PAGE)return null;
     limited=limited||page.limited;
-    const s=sources[i],queue=rotateIngestionHints(page.candidates,owner,now);
+    const s=sources[i];
+    // Advance by one on each visit to this source, rather than aliasing
+    // candidate rotation with the source-ring stride.
+    const visit=count<=FOLLOWED_WINDOW_SOURCES?slot:Math.floor((start+i)/count);
+    const at=page.candidates.length?(ingestionRotationHash(owner+'|'+discoverySelectionKey(s))+visit)%page.candidates.length:0;
+    const queue=[...page.candidates.slice(at),...page.candidates.slice(0,at)];
     queues.push(queue);
     for(const c of queue){
       const old=members.get(c.objectId);

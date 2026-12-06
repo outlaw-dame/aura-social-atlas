@@ -32,10 +32,11 @@ export function ingestionSpotlightEntries(rows: Record<string,unknown>[]): Inges
 /** Stable owner-specific rotation for the bounded optional source. No global
  * personalized cursor or persistent per-owner state. Every interval moves
  * the three-item window; a rejected candidate cannot monopolize the front. */
+export function ingestionRotationHash(owner:string):number{
+  let hash=0;for(const ch of owner)hash=(Math.imul(hash,31)+ch.charCodeAt(0))>>>0;return hash;
+}
 export function rotateIngestionHints<T>(hints:readonly T[], owner:string, now:number):T[]{
   if(!hints.length)return [];
-  let hash=0;
-  for(const ch of owner)hash=(Math.imul(hash,31)+ch.charCodeAt(0))>>>0;
-  const start=(hash+Math.floor(now/120_000)*3)%hints.length;
+  const start=(ingestionRotationHash(owner)+Math.floor(now/120_000)*3)%hints.length;
   return [...hints.slice(start),...hints.slice(0,start)];
 }

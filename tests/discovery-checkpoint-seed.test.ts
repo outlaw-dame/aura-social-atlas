@@ -50,6 +50,18 @@ describe('full discovery checkpoint initialization',()=>{
       expect(JSON.stringify(f.writes)).not.toContain('proof.');
     }finally{unsub();f.close();}
   });
+  test('selected full read seeds only the captured selected query and slot',async()=>{
+    const f=fixture(),selectedKey=[...key,'selected','tag:gardening',1],slots:string[]=[];
+    const observer=new QueryObserver(f.qc,{queryKey:selectedKey,queryFn:async()=>f.result,staleTime:Infinity});
+    let unsub=()=>{};
+    try{
+      const storage={read:async(_uid:string,slot:string)=>{slots.push('read:'+slot);return {generation:null,checkpoint:null,slot:'selected' as const};},commit:async(_uid:string,_expected:unknown,_next:DiscoveryCheckpoint,current:()=>boolean,slot:string)=>{if(!current())return false;slots.push('commit:'+slot);return true;}};
+      const capture=await captureFullDiscoveryRead(f.qc,owner,new AbortController().signal,storage,'selected',selectedKey);
+      attachFullDiscoveryRead(f.result,capture);f.qc.setQueryData(selectedKey,f.result);unsub=observer.subscribe(()=>{});
+      const s=screens(f.result);expect(await seedScreenedDiscoveryRead(f.qc,owner,f.result,f.result.items.map(e=>e.item),s.source,s.card)).toBe(true);
+      expect(slots).toEqual(['read:selected','commit:selected']);expect(f.qc.getQueryData(key)).toBeUndefined();
+    }finally{unsub();f.close();}
+  });
   test('withdrawal, changed filter, new revision, session switch or aborted read cannot seed',async()=>{
     for(const scenario of ['retire','filter','revision','session','abort'] as const){
       const f=fixture(),controller=new AbortController();let unsub=()=>{};

@@ -15,6 +15,13 @@ describe('bounded followed ingestion window',()=>{
    expect(planFollowedIngestionSources(approved,evidence([], [account('example.org','1'),account('example.org','2')],[{id:'1',following:true},{id:'2',following:false}])).sources).toEqual([]);
    expect(planFollowedIngestionSources(approved,evidence([], [account('example.org','1')],[{id:'1',following:true},{id:'1',following:false}])).sources).toEqual([]);
  });
+ test('malformed duplicate IDs and contradictory or blocked relationships cannot admit an instance',()=>{
+   const approved=new Set([actor('example.org'),actor('other.example')]);
+   for(const rows of [[account('example.org','1'),{id:'1',acct:'unrelated@example.org'}],[account('example.org','1'),{...account('example.org','2'),uri:actor('wrong.example')}],[account('example.org','1'),account('other.example','1'),account('other.example','2')]]){
+     expect(planFollowedIngestionSources(approved,evidence([],rows,[{id:'1',following:true},{id:'2',following:true}])).sources).toEqual([]);
+   }
+   for(const relations of [[{id:'1',following:true},{id:'1'}],[{id:'1',following:true,requested:true}],[{id:'1',following:true,blocking:true}],[{id:'1',following:true,muting:true}],[{id:'1',following:true,domain_blocking:true}]])expect(planFollowedIngestionSources(approved,evidence([],[account('example.org','1')],relations)).sources).toEqual([]);
+ });
  test('all configured sources rotate fairly; at most three 20-row indexed pages per slot',async()=>{
    const names=Array.from({length:128},(_,i)=>'tag'+i),approved=new Set(names.map(tag));
    const plan=planFollowedIngestionSources(approved,evidence(names.map(name=>({name}))));
@@ -22,6 +29,17 @@ describe('bounded followed ingestion window',()=>{
    const deps={enabled:()=>true,index:async(_c:string,s:{relay?:string;limit?:number})=>{calls++;expect(s.limit).toBe(20);seen.add(s.relay!);return {candidates:[],limited:false,next:null};}};
    for(let i=0;i<43;i++){const result=await readFollowedIngestionWindow(cfg,approved,plan,owner,now+i*120_000,()=>true,deps);expect(result?.sampledSources).toBe(3);}
    expect(calls).toBe(129);expect(seen.size).toBe(128);
+ });
+ test('repeated source visits rotate through every candidate head without stride aliasing',async()=>{
+   const names=Array.from({length:6},(_,i)=>'tag'+i),approved=new Set(names.map(tag)),plan=planFollowedIngestionSources(approved,evidence(names.map(name=>({name}))));
+   const seen=new Map(names.map(name=>[name,new Set<string>()]));
+   const deps={enabled:()=>true,index:async(_c:string,s:{relay?:string})=>({candidates:Array.from({length:20},(_,i)=>candidate(100*names.indexOf(s.relay!.split('/').pop()!)+i)),limited:false,next:null})};
+   for(let i=0;i<40;i++){
+     const w=await readFollowedIngestionWindow(cfg,approved,plan,owner,now+i*120_000,()=>true,deps);
+     expect(w?.members).toHaveLength(60);
+     for(const m of w!.members.slice(0,3)){const s=m.sources[0];if(s.kind==='tag')seen.get(s.tag)!.add(m.candidate.statusId);}
+   }
+   for(const ids of seen.values())expect(ids.size).toBe(20);
  });
  test('round-robin unique candidates, cross-source conflict withheld and exact native membership',async()=>{
    const approved=new Set([tag('gardening'),tag('tech'),actor('example.org')]);
