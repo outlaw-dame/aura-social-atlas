@@ -33,7 +33,7 @@ type CheckpointStorage={
   withdraw:(owner:string,expected:DiscoveryCheckpointRead,current:()=>boolean)=>Promise<boolean>;
   clear:(owner:string)=>Promise<void>;
 };
-type JournalOptions={read:(receipt:string)=>Promise<unknown>;current:()=>boolean;positionCurrent?:(revision:string,position:DiscoveryStreamPosition)=>boolean;storage?:CheckpointStorage};
+type JournalOptions={read:(receipt:string)=>Promise<unknown>;current:()=>boolean;positionCurrent?:(revision:string,position:DiscoveryStreamPosition)=>boolean;storage?:CheckpointStorage;queryKey?:readonly unknown[];memoryOnly?:boolean};
 const browserStorage:CheckpointStorage={
   read:async(owner,scope)=>(await import('@/lib/semantic/discovery-checkpoint-store')).readDiscoveryCheckpointState(owner,scope),
   commit:async(owner,expected,next,current)=>(await import('@/lib/semantic/discovery-checkpoint-store')).commitDiscoveryCheckpoint(owner,expected,next,current),
@@ -44,10 +44,10 @@ const browserStorage:CheckpointStorage={
  * request may only subtract from the exact previously authorized cache.
  * Its receipt stays in memory, not in IndexedDB or stream resume storage. */
 export function createIngestionReconciler(qc:QueryClient,owner:string,now=Date.now,options?:JournalOptions){
-  const queryKey=['spotlight-viewer',owner,'ingestion'] as const;
+  const queryKey=options?.queryKey??['spotlight-viewer',owner,'ingestion'] as const;
   const exact={queryKey,exact:true};
   let last:string|null|undefined,nextAt=0,nextJournalAt=0,stopped=false,pending=false;
-  const storage=options?.storage??(typeof indexedDB!=='undefined'?browserStorage:undefined);
+  const storage=options?.memoryOnly?undefined:options?.storage??(typeof indexedDB!=='undefined'?browserStorage:undefined);
   const active=()=>!stopped&&(!options||options.current());
   async function invalidate(){
     const state=qc.getQueryState(queryKey);
@@ -120,6 +120,6 @@ export function createIngestionReconciler(qc:QueryClient,owner:string,now=Date.n
       if(data?.sync&&data.sync.revision!==revision&&await applyJournal(revision,position))return;
       await invalidate();
     },
-    stop(){stopped=true;retireDiscoveryJournal(qc,owner);},
+    stop(){stopped=true;if(!options?.memoryOnly)retireDiscoveryJournal(qc,owner);},
   };
 }

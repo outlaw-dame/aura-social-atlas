@@ -7,14 +7,20 @@ import { useStrictSpotlightFilters } from './useIntelligence';
 import { useSpotlightOrder } from './useSpotlightOrder';
 import { orderClearedSpotlight, type SpotlightOrder } from '@/lib/semantic/spotlight-order';
 import { useHiddenAccounts } from './useVisibleItems';
-import { getSpotlight, getSpotlightTrends, getViewerSpotlight, getViewerIngestionSpotlight } from '@/lib/spotlight.functions';
+import { getSpotlight, getSpotlightTrends, getViewerSpotlight, getViewerIngestionSpotlight,getViewerIngestionJournal } from '@/lib/spotlight.functions';
 import type { SpotlightItem } from '@/lib/spotlight';
+import {discoverySelectionKey,type DiscoverySelection} from '@/lib/ingestion-discovery-selection';
+import {semanticJournalSessionEpoch,semanticSessionCurrent} from '@/lib/semantic/session-fence';
+import {spotlightSelectionEnabled} from './SpotlightSourceControl';
+import {createIngestionReconciler} from './ingestion-reconciliation';
+import {registerSelectedDiscovery,selectedDiscoveryQueryKey} from './selected-discovery-reconciliation';
+import {observedDiscoveryPosition} from './discovery-journal-fence';
 import { selectModeratedSpotlight, spotlightFilterPost, spotlightInitialLoading } from '@/lib/spotlight-curation';
 
 /** Public candidates and owner-bound samples are screened against the shared
  * owner policy query. No public cache may contain a user policy or bearer.
  * Moderator failure means zero cards; optional source failure need not. */
-export function useCuratedSpotlight(): {
+export function useCuratedSpotlight(selection:DiscoverySelection={kind:'recent'}): {
   items: SpotlightItem[];
   loading: boolean;
   unavailable: boolean;
@@ -30,7 +36,11 @@ export function useCuratedSpotlight(): {
   const qc=useQueryClient();
   const viewerFn = useServerFn(getViewerSpotlight);
   const ingestionFn = useServerFn(getViewerIngestionSpotlight);
+  const journalFn=useServerFn(getViewerIngestionJournal);
   const identity = user?.id;
+  const selected=selection.kind!=='recent';
+  const epoch=identity?semanticJournalSessionEpoch(identity):null;
+  const selectedKey=useMemo(()=>selectedDiscoveryQueryKey(identity,selection,epoch),[identity,discoverySelectionKey(selection),epoch]);
   const {order,setOrder}=useSpotlightOrder(identity);
   // Share the existing owner query with Articles, Voices and relay discovery.
   // Public candidates do not need to wait for personalized timeline enrichment.
@@ -39,13 +49,13 @@ export function useCuratedSpotlight(): {
   const shared = useQuery({
     queryKey: ['spotlight'],
     queryFn: () => getSpotlight(),
-    enabled: !!identity,
+    enabled: !!identity&&!selected,
     staleTime: 5 * 60_000,
   });
   const trends = useQuery({
     queryKey: ['spotlight-trends'],
     queryFn: () => getSpotlightTrends(),
-    enabled: !!identity,
+    enabled: !!identity&&!selected,
     // Fedizen caches trending links much longer than its personalized feed.
     // This optional source must never block local articles or owner policy.
     staleTime: 10 * 60_000,
@@ -58,18 +68,24 @@ export function useCuratedSpotlight(): {
       if (!identity) throw new Error('No active Atlas session');
       return viewerFn({ data: { expectedAtlasUserId: identity } });
     },
-    enabled: !!identity, staleTime: 30_000, retry: false,
+    enabled: !!identity&&!selected, staleTime: 30_000, retry: false,
     refetchOnWindowFocus: 'always', refetchInterval: q => q.state.data && !q.state.data.moderation && q.state.dataUpdateCount < 4 ? 30_000 * 2 ** Math.max(0, q.state.dataUpdateCount - 1) : 2 * 60_000, refetchIntervalInBackground: false,
   });
 
   // Use only the current owner's successful policy read. Viewer sampling
   // may be slower or fail; its own authorization boundary stays intact.
   const policy = owner.status === 'ready' ? owner.policy : undefined;
-  const ingestionEnabled = import.meta.env.VITE_ATLAS_INGESTION_SPOTLIGHT === 'enabled' && !!identity && policy?.domainCoverage === 'complete';
+  const ingestionEnabled = import.meta.env.VITE_ATLAS_INGESTION_SPOTLIGHT === 'enabled' && !!identity && policy?.domainCoverage === 'complete'&&(!selected||(spotlightSelectionEnabled()&&epoch!==null));
   const ingestion = useQuery({
-    queryKey: ['spotlight-viewer', identity, 'ingestion'],
+    queryKey: selected?selectedKey:['spotlight-viewer', identity, 'ingestion'],
     queryFn: async ({signal}) => {
       if (!identity) throw new Error('No active Atlas session');
+      if(selected){
+        if(!ingestionEnabled||epoch===null||!semanticSessionCurrent(identity,epoch)||signal.aborted)throw Error('Discovery selection retired');
+        const result=await ingestionFn({data:{expectedAtlasUserId:identity,selection}});
+        if(!semanticSessionCurrent(identity,epoch)||signal.aborted)throw Error('Discovery selection retired');
+        return result;
+      }
       const capture=await captureFullDiscoveryRead(qc,identity,signal);
       const result=await ingestionFn({data:{expectedAtlasUserId:identity}});
       attachFullDiscoveryRead(result,capture);
@@ -78,18 +94,29 @@ export function useCuratedSpotlight(): {
     // The ephemeral proof belongs to this exact full response, not an equal
     // object reconstructed by structural sharing or a journal projection.
     structuralSharing:false,
-    enabled: ingestionEnabled, staleTime: 120_000, retry:false,
+    enabled: ingestionEnabled, staleTime: 120_000, gcTime:selected?0:5*60_000, retry:false,
     refetchInterval:120_000, refetchIntervalInBackground:false, refetchOnWindowFocus:false,
   });
+  useEffect(()=>{
+    if(!selected||!identity||epoch===null||!ingestionEnabled)return;
+    const current=()=>semanticSessionCurrent(identity,epoch)&&qc.getQueryCache().find({queryKey:selectedKey,exact:true})?.isActive()===true;
+    const controller=createIngestionReconciler(qc,identity,Date.now,{
+      queryKey:selectedKey,memoryOnly:true,current,
+      positionCurrent:(revision,position)=>{const v=observedDiscoveryPosition(qc,identity);return v?.revision===revision&&v.position.hub===position.hub&&v.position.offset===position.offset;},
+      read:receipt=>journalFn({data:{expectedAtlasUserId:identity,receipt,selection}}),
+    });
+    return registerSelectedDiscovery(qc,identity,current,controller);
+  },[qc,identity,epoch,selected,selectedKey,selection,ingestionEnabled,journalFn]);
   const ingestionEntries=useMemo(()=>ingestionEnabled && !ingestion.isError && ingestion.data?.moderation ? ingestion.data.items : [],[ingestionEnabled,ingestion.isError,ingestion.data]);
   const ingestionSubjects=useMemo(()=>ingestionEntries.map(e=>e.subject),[ingestionEntries]);
   const ingestionScreen=useStrictSpotlightFilters(ingestionSubjects,ingestionEnabled);
   const ingestionItems=useMemo(()=>ingestionEntries.filter(e=>ingestionScreen.cleared.has(e.subject.id)).map(e=>e.item),[ingestionEntries,ingestionScreen.cleared]);
   const candidates = useMemo(() => {
     if (!identity || !policy) return [];
+    if(selected)return selectModeratedSpotlight([],ingestionItems,policy);
     const base = [...(trends.data?.items ?? []), ...(shared.data?.items ?? [])];
     return selectModeratedSpotlight(base, [...(!viewer.isError && viewer.data?.moderation ? viewer.data.items : []), ...ingestionItems], policy);
-  }, [identity, policy, trends.data, shared.data, viewer.data, viewer.isError, ingestionItems]);
+  }, [identity, policy, trends.data, shared.data, viewer.data, viewer.isError, ingestionItems,selected]);
   const filterable = useMemo(() => candidates.map(spotlightFilterPost), [candidates]);
   const screening = useStrictSpotlightFilters(filterable);
   const items = useMemo(() => {
@@ -98,25 +125,25 @@ export function useCuratedSpotlight(): {
     return orderClearedSpotlight(cleared,order);
   }, [candidates, screening.cleared,order]);
   useEffect(()=>{
-    if(!identity||!ingestionEnabled||ingestion.isError||ingestion.isFetching||!ingestion.data||
+    if(selected||!identity||!ingestionEnabled||ingestion.isError||ingestion.isFetching||!ingestion.data||
       !ingestionScreen.policyReady||!screening.policyReady||ingestionScreen.checking||screening.checking||
       ingestionScreen.unavailable||screening.unavailable)return;
     void seedScreenedDiscoveryRead(qc,identity,ingestion.data,items,ingestionScreen,screening).catch(()=>undefined);
-  },[qc,identity,ingestionEnabled,ingestion.isError,ingestion.isFetching,ingestion.data,items,ingestionScreen,screening]);
+  },[qc,identity,ingestionEnabled,ingestion.isError,ingestion.isFetching,ingestion.data,items,ingestionScreen,screening,selected]);
   const unavailable = !identity || owner.status === 'unavailable' || (owner.status === 'ready' && !policy);
   return {
     items,order,setOrder,
     // Initial owner policy and public Articles may be essential, but trending
     // is strictly optional and can be absent/slow without prolonging loading.
-    loading: spotlightInitialLoading({
+    loading: selected?!!identity&&!unavailable&&!items.length&&(owner.status==='checking'||ingestionEnabled&&ingestion.isPending):spotlightInitialLoading({
       signedIn: !!identity, hasItems: items.length > 0, moderationUnavailable: unavailable,
       viewerPending: owner.status === 'checking' || (!viewer.data && viewer.isPending),
       articlesPending: !shared.data && shared.isPending,
     }),
     unavailable,
-    sourcesUnavailable: !!(viewer.isError || (viewer.data && !viewer.data.moderation) || shared.isError || shared.data?.sourceUnavailable || trends.isError || viewer.data?.sourceUnavailable || (ingestionEnabled&&(ingestion.isError||ingestion.data?.sourceUnavailable))),
+    sourcesUnavailable: selected?!!(ingestion.isError||ingestion.data?.sourceUnavailable):!!(viewer.isError || (viewer.data && !viewer.data.moderation) || shared.isError || shared.data?.sourceUnavailable || trends.isError || viewer.data?.sourceUnavailable || (ingestionEnabled&&(ingestion.isError||ingestion.data?.sourceUnavailable))),
     coverageLimited: policy?.domainCoverage === 'unavailable'||(ingestionEnabled&&ingestion.data?.coverageLimited===true),
-    refresh: () => { owner.retry(); void viewer.refetch(); void shared.refetch(); void trends.refetch(); if (ingestionEnabled) void ingestion.refetch(); },
+    refresh: () => { owner.retry(); if(!selected){void viewer.refetch();void shared.refetch();void trends.refetch();} if (ingestionEnabled) void ingestion.refetch(); },
     checking: screening.checking && !items.length,
     screeningUnavailable: screening.unavailable && !items.length,
   };
