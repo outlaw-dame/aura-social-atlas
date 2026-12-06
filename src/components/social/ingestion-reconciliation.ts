@@ -1,6 +1,7 @@
 import type {QueryClient} from '@tanstack/react-query';
 import type {IngestionSpotlightResult} from '@/lib/ingestion-spotlight';
 import {advanceJournalCheckpoint,journalIdentities,projectBrowserJournal,validDiscoveryPosition,validJournalReceipt,type DiscoveryStreamPosition} from '@/lib/ingestion-journal-client';
+import type {DiscoveryCheckpointSlot} from '@/lib/semantic/index-store';
 import type {DiscoveryCheckpointRead} from '@/lib/semantic/discovery-checkpoint-store';
 import type {DiscoveryCheckpoint} from '@/lib/semantic/discovery-checkpoint';
 import {beginDiscoveryJournal,retireDiscoveryJournal} from './discovery-journal-fence';
@@ -33,13 +34,13 @@ type CheckpointStorage={
   withdraw:(owner:string,expected:DiscoveryCheckpointRead,current:()=>boolean)=>Promise<boolean>;
   clear:(owner:string)=>Promise<void>;
 };
-type JournalOptions={read:(receipt:string)=>Promise<unknown>;current:()=>boolean;positionCurrent?:(revision:string,position:DiscoveryStreamPosition)=>boolean;storage?:CheckpointStorage;queryKey?:readonly unknown[];memoryOnly?:boolean};
-const browserStorage:CheckpointStorage={
-  read:async(owner,scope)=>(await import('@/lib/semantic/discovery-checkpoint-store')).readDiscoveryCheckpointState(owner,scope),
-  commit:async(owner,expected,next,current)=>(await import('@/lib/semantic/discovery-checkpoint-store')).commitDiscoveryCheckpoint(owner,expected,next,current),
-  withdraw:async(owner,expected,current)=>(await import('@/lib/semantic/discovery-checkpoint-store')).withdrawDiscoveryCheckpointIfCurrent(owner,expected,current),
+type JournalOptions={read:(receipt:string)=>Promise<unknown>;current:()=>boolean;positionCurrent?:(revision:string,position:DiscoveryStreamPosition)=>boolean;storage?:CheckpointStorage;queryKey?:readonly unknown[];memoryOnly?:boolean;checkpointSlot?:DiscoveryCheckpointSlot};
+const browserStorage=(slot:DiscoveryCheckpointSlot):CheckpointStorage=>({
+  read:async(owner,scope)=>(await import('@/lib/semantic/discovery-checkpoint-store')).readDiscoveryCheckpointState(owner,scope,slot),
+  commit:async(owner,expected,next,current)=>(await import('@/lib/semantic/discovery-checkpoint-store')).commitDiscoveryCheckpoint(owner,expected,next,current,slot),
+  withdraw:async(owner,expected,current)=>(await import('@/lib/semantic/discovery-checkpoint-store')).withdrawDiscoveryCheckpointIfCurrent(owner,expected,current,slot),
   clear:async(owner)=>(await import('@/lib/semantic/discovery-checkpoint-store')).clearDiscoveryCheckpoint(owner),
-};
+});
 /** Owner-specific cache only. Live hints are not authorization. A journal
  * request may only subtract from the exact previously authorized cache.
  * Its receipt stays in memory, not in IndexedDB or stream resume storage. */
@@ -47,7 +48,8 @@ export function createIngestionReconciler(qc:QueryClient,owner:string,now=Date.n
   const queryKey=options?.queryKey??['spotlight-viewer',owner,'ingestion'] as const;
   const exact={queryKey,exact:true};
   let last:string|null|undefined,nextAt=0,nextJournalAt=0,stopped=false,pending=false;
-  const storage=options?.memoryOnly?undefined:options?.storage??(typeof indexedDB!=='undefined'?browserStorage:undefined);
+  const slot=options?.checkpointSlot??'recent';
+  const storage=options?.memoryOnly?undefined:options?.storage??(typeof indexedDB!=='undefined'?browserStorage(slot):undefined);
   const active=()=>!stopped&&(!options||options.current());
   async function invalidate(){
     const state=qc.getQueryState(queryKey);
@@ -97,6 +99,14 @@ export function createIngestionReconciler(qc:QueryClient,owner:string,now=Date.n
     }finally{pending=false;read.finish();}
   }
   return {
+    /** Positive selected-source hints must still reset Recent's expiry
+     * deduplication state, without starting a second provider read. */
+    async noteSelectedRevision(value:unknown){
+      const revision=ingestionRevision(value);
+      if(!active()||typeof revision!=='string')return;
+      last=revision;
+      await qc.invalidateQueries({...exact,refetchType:'none'},{cancelRefetch:false});
+    },
     async receive(value:unknown,position?:DiscoveryStreamPosition){
       const revision=ingestionRevision(value);
       if(!active()||revision===undefined)return;
@@ -106,13 +116,12 @@ export function createIngestionReconciler(qc:QueryClient,owner:string,now=Date.n
       last=revision;
       if(revision===null){
         retireDiscoveryJournal(qc,owner);
-        const had=!!qc.getQueryState(queryKey);
         await qc.cancelQueries(exact);
         // A newer positive hint is not proof that the cached content was
         // reauthorized. Always finish withdrawal unless this owner retired.
         if(!active())return;
         qc.setQueriesData(exact,{items:[],moderation:null});
-        if(storage&&had){try{await storage.clear(owner);}catch{/* optional */}}
+        if(storage&&slot==='recent'){try{await storage.clear(owner);}catch{/* optional */}}
         await qc.invalidateQueries({...exact,refetchType:'none'});
         return;
       }
@@ -120,6 +129,6 @@ export function createIngestionReconciler(qc:QueryClient,owner:string,now=Date.n
       if(data?.sync&&data.sync.revision!==revision&&await applyJournal(revision,position))return;
       await invalidate();
     },
-    stop(){stopped=true;if(!options?.memoryOnly)retireDiscoveryJournal(qc,owner);},
+    stop(){stopped=true;if(!options?.memoryOnly&&slot==='recent')retireDiscoveryJournal(qc,owner);},
   };
 }

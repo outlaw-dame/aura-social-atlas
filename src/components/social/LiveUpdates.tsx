@@ -119,7 +119,7 @@ export function LiveUpdates() {
         const selected=epoch!==null&&semanticSessionCurrent(user.id,epoch)&&receiveSelectedDiscovery(qc,user.id,d.revision,position);
         // Positive hints reconcile one active surface; expiry withdraws both.
         if(!selected||d.revision===null)void discovery.receive(d.revision,position).catch(()=>undefined);
-        else void qc.invalidateQueries({queryKey:['spotlight-viewer',user.id,'ingestion'],exact:true,refetchType:'none'}).catch(()=>undefined);
+        else void discovery.noteSelectedRevision(d.revision).catch(()=>undefined);
       }
       else if (event === 'moderation') void revokeOriginReplies(qc, user.id).catch(() => undefined);
       else if (event === 'resync') resync();

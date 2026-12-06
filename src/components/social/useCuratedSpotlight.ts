@@ -82,8 +82,11 @@ export function useCuratedSpotlight(selection:DiscoverySelection={kind:'recent'}
       if (!identity) throw new Error('No active Atlas session');
       if(selected){
         if(!ingestionEnabled||epoch===null||!semanticSessionCurrent(identity,epoch)||signal.aborted)throw Error('Discovery selection retired');
+        const capture=await captureFullDiscoveryRead(qc,identity,signal,undefined,'selected',selectedKey);
+        if(!semanticSessionCurrent(identity,epoch)||signal.aborted)throw Error('Discovery selection retired');
         const result=await ingestionFn({data:{expectedAtlasUserId:identity,selection}});
         if(!semanticSessionCurrent(identity,epoch)||signal.aborted)throw Error('Discovery selection retired');
+        attachFullDiscoveryRead(result,capture);
         return result;
       }
       const capture=await captureFullDiscoveryRead(qc,identity,signal);
@@ -101,7 +104,7 @@ export function useCuratedSpotlight(selection:DiscoverySelection={kind:'recent'}
     if(!selected||!identity||epoch===null||!ingestionEnabled)return;
     const current=()=>semanticSessionCurrent(identity,epoch)&&qc.getQueryCache().find({queryKey:selectedKey,exact:true})?.isActive()===true;
     const controller=createIngestionReconciler(qc,identity,Date.now,{
-      queryKey:selectedKey,memoryOnly:true,current,
+      queryKey:selectedKey,checkpointSlot:'selected',current,
       positionCurrent:(revision,position)=>{const v=observedDiscoveryPosition(qc,identity);return v?.revision===revision&&v.position.hub===position.hub&&v.position.offset===position.offset;},
       read:receipt=>journalFn({data:{expectedAtlasUserId:identity,receipt,selection}}),
     });
@@ -125,7 +128,7 @@ export function useCuratedSpotlight(selection:DiscoverySelection={kind:'recent'}
     return orderClearedSpotlight(cleared,order);
   }, [candidates, screening.cleared,order]);
   useEffect(()=>{
-    if(selected||!identity||!ingestionEnabled||ingestion.isError||ingestion.isFetching||!ingestion.data||
+    if(!identity||!ingestionEnabled||ingestion.isError||ingestion.isFetching||!ingestion.data||
       !ingestionScreen.policyReady||!screening.policyReady||ingestionScreen.checking||screening.checking||
       ingestionScreen.unavailable||screening.unavailable)return;
     void seedScreenedDiscoveryRead(qc,identity,ingestion.data,items,ingestionScreen,screening).catch(()=>undefined);
