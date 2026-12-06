@@ -871,18 +871,18 @@ export const changeFedizenBlock = createServerFn({ method: 'POST' }).middleware(
  */
 export const getForYou = createServerFn({ method: 'GET' }).middleware([requireSupabaseAuth])
   .inputValidator(d => me.extend({ older: forYouCursors.optional() }).parse(d))
-  .handler(async ({ data, context }): Promise<{ posts: ForYouPost[]; tags: string[]; groups: string[]; missing: ('following' | 'tags' | 'groups')[]; next?: ForYouCursors; error?: Problem }> => {
+  .handler(async ({ data, context }): Promise<{ posts: ForYouPost[]; tags: string[]; groups: string[]; missing: ('following' | 'tags' | 'groups')[]; next?: ForYouCursors; error?: Problem; tagCoverage?: import('./for-you-tag-window').ForYouTagCoverage }> => {
     assertFedizenSessionIntent(data.expectedAtlasUserId, context.userId);
     const c = await connection(context.userId);
     if ('error' in c) return { posts: [], tags: [], groups: [], missing: [], error: c.error };
     const { ownerPersonalRead } = await import('./owner-personal-read.server');
-    const authorized = await ownerPersonalRead<{ posts: ForYouPost[]; tags: string[]; groups: string[]; missing: ('following' | 'tags' | 'groups')[]; next?: ForYouCursors; error?: Problem }>(context.userId, c.grant, async () => {
+    const authorized = await ownerPersonalRead<{ posts: ForYouPost[]; tags: string[]; groups: string[]; missing: ('following' | 'tags' | 'groups')[]; next?: ForYouCursors; error?: Problem; tagCoverage?: import('./for-you-tag-window').ForYouTagCoverage }>(context.userId, c.grant, async () => {
     if (data.older) return olderForYou(c.token, data.older);
     const [{ fedizenGet }, { joinedGroups, popularInGroups }, { rankForYou, fromGroupPost }] = await Promise.all([import('./fedizen.server'), import('./groups.server'), import('./feed-types')]);
     const missing: ('following' | 'tags' | 'groups')[] = [];
     const [home, followed, joined] = await Promise.all([
       fedizenGet(c.token, '/api/v1/timelines/home?limit=20', { freshProvider: true }),
-      fedizenGet(c.token, '/api/v1/followed_tags?limit=20', { freshProvider: true }),
+      fedizenGet(c.token, '/api/v1/followed_tags?limit=200', { freshProvider: true }),
       joinedGroups(context.userId).catch(() => null),
     ]);
     // A single provider 401/403 is an authorization veto across this
@@ -894,7 +894,9 @@ export const getForYou = createServerFn({ method: 'GET' }).middleware([requireSu
           error: status === 401 ? 'expired' : 'needs-permission' };
     }
     if (home.status !== 200) missing.push('following');
-    const tags = followed.status === 200 ? (followed.data as { name: string }[]).map(t => t.name.replace(/^#/, '')).slice(0, 4) : [];
+    const {planForYouTagWindow}=await import('./for-you-tag-window');
+    const tagWindow=followed.status===200?planForYouTagWindow(followed.data,context.userId,Date.now(),!!followed.next):null;
+    const tags=tagWindow?.tags??[];
     if (followed.status !== 200) missing.push('tags');
     const [tagFeeds, popular] = await Promise.all([
       Promise.all(tags.map(async tag => {
@@ -942,7 +944,7 @@ export const getForYou = createServerFn({ method: 'GET' }).middleware([requireSu
       return { ...h, ...(e.article ? { article: e.article } : {}), ...(e.avatar ? { avatar: e.avatar } : {}), ...(e.booster && h.booster ? { booster: e.booster } : {}) } as ForYouPost;
     });
     const next = forYouNext(home.status === 200 ? home.next : undefined, tagFeeds);
-    return { posts: withAuthors as ForYouPost[], tags, groups: (joined?.groups ?? []).map(g => g.name), missing, ...(next ? { next } : {}) };
+    return { posts: withAuthors as ForYouPost[], tags, groups: (joined?.groups ?? []).map(g => g.name), missing, ...(tagWindow?{tagCoverage:tagWindow.coverage}:{}), ...(next ? { next } : {}) };
     });
     return authorized.ok ? authorized.value : { posts: [], tags: [], groups: [], missing: [], error: 'unavailable' };
   });

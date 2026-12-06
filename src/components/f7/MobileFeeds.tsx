@@ -1,3 +1,4 @@
+import {forYouTagCoverageText} from '@/lib/for-you-tag-window';
 import { useEffect, useState } from 'react';
 import { Block, BlockFooter, BlockTitle, Link, List, ListItem, Navbar, NavRight, Page, Popup, Toggle } from 'framework7-react';
 import { circleIdOf, pinCircle, unpinCircle, usePinnedCircles, type FeedKind } from '@/lib/feed-types';
@@ -51,6 +52,7 @@ function MobileForYou() {
   const actions = useMobilePostActions();
   const d = q.data;
   const older = useForYouOlder(d);
+  const tagCoverage=forYouTagCoverageText(d?.tagCoverage);
   return <>
     {actions.error && <Block strong inset><p role="alert" style={{ margin: 0 }}>{actions.error}</p></Block>}
     {!user ? <Block strong inset>Sign in to Atlas and connect Fedizen for your For You feed.</Block>
@@ -59,6 +61,7 @@ function MobileForYou() {
       : d?.error ? <Block strong inset>{FEED_PROBLEM[d.error]}</Block>
       : !d?.posts.length ? <Block strong inset>Nothing here yet. Follow people and hashtags, or join groups, and their posts will gather here.</Block>
       : <>{d.posts.map(p => <MobilePostCard key={p.url} post={p} actions={actions} reasons={p.reasons} />)}<MobileOlderPosts older={older} actions={actions} /></>}
+    {d&&!d.error&&tagCoverage&&<BlockFooter>{tagCoverage}</BlockFooter>}
     {d && !d.error && d.missing.length > 0 && <BlockFooter>Some of For You couldn’t load ({d.missing.map(m => (m === 'following' ? 'people you follow' : m === 'tags' ? 'followed hashtags' : 'your groups')).join(', ')}).</BlockFooter>}
     {actions.sheet}
   </>;
