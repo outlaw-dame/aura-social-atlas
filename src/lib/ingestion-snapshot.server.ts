@@ -1,5 +1,5 @@
 import { validRelayActionCandidate } from './relay-action-target';
-import type { IngestionCandidate, IngestionObservation } from './ingestion-candidates';
+import type { IngestionCandidate, IngestionObservation, RelayIdentityObservation } from './ingestion-candidates';
 import { FEDIBUZZ_HOST, tagRelay } from './fedibuzz';
 import { INGESTION_MAX_HINTS, INGESTION_MAX_BYTES, validateIngestionProgress, type IngestionProgress } from './ingestion-progress';
 
@@ -34,7 +34,7 @@ export async function ingestionConfigDigest(config: { owner: string; handle: str
 // Explicit gate; RPC names are constrained until the reviewed SQL is applied
 // and generated DB types include the exact signatures.
 export const ingestionSnapshotEnabled = () => process.env.ATLAS_INGESTION_SNAPSHOT === 'verified';
-async function rpc(name: 'atlas_ingestion_claim' | 'atlas_ingestion_finish' | 'atlas_ingestion_snapshot' | 'atlas_ingestion_progress' | 'atlas_ingestion_index_finish' | 'atlas_ingestion_index_finish_versioned' | 'atlas_ingestion_index_page' | 'atlas_ingestion_snapshot_with_revision', args: Record<string, unknown>): Promise<unknown> {
+async function rpc(name: 'atlas_ingestion_claim' | 'atlas_ingestion_finish' | 'atlas_ingestion_snapshot' | 'atlas_ingestion_progress' | 'atlas_ingestion_index_finish' | 'atlas_ingestion_index_finish_versioned' | 'atlas_ingestion_index_page' | 'atlas_ingestion_snapshot_with_revision' | 'atlas_ingestion_index_finish_catalog' | 'atlas_ingestion_relay_catalog', args: Record<string, unknown>): Promise<unknown> {
   const { supabaseAdmin } = await import('@/integrations/supabase/client.server');
   const db = supabaseAdmin as unknown as { rpc(n: string,a: Record<string,unknown>): {abortSignal(signal:AbortSignal):PromiseLike<{data:unknown;error:unknown}>} };
   const {data,error}=await db.rpc(name,args).abortSignal(AbortSignal.timeout(2500));
@@ -46,7 +46,7 @@ export async function claimIngestionSnapshot(config: string): Promise<string | n
   const ticket = await rpc('atlas_ingestion_claim',{p_config:config});
   return typeof ticket==='string' && UUID.test(ticket) ? ticket : null;
 }
-export async function finishIngestionSnapshot(config: string, ticket: string, snapshot: (Snapshot & { progress: IngestionProgress }) | null, observations: readonly IngestionObservation[] = []): Promise<boolean> {
+export async function finishIngestionSnapshot(config: string, ticket: string, snapshot: (Snapshot & { progress: IngestionProgress }) | null, observations: readonly IngestionObservation[] = [],relayIdentities:readonly RelayIdentityObservation[]=[]): Promise<boolean> {
   if (!ingestionSnapshotEnabled() || !SHA.test(config) || !UUID.test(ticket)) return false;
   const verified = snapshot && validateIngestionSnapshot(snapshot);
   // Bound the exact serialized body, not just its record count.
@@ -57,6 +57,11 @@ export async function finishIngestionSnapshot(config: string, ticket: string, sn
     const bounded=safe?boundIngestionObservations(observations):{observations:[],limited:false};
     const batch=validateIngestionObservations(bounded.observations);
     if (!batch) return false;
+    if(ingestionRelayCatalogEnabled()){
+      const identities=validateRelayIdentityObservations(safe?relayIdentities:[]);
+      if(!identities)return false;
+      return await rpc('atlas_ingestion_index_finish_catalog',{...args,p_limited:args.p_limited||bounded.limited,p_observations:batch,p_relays:identities})===true&&(!snapshot||!!safe);
+    }
     return await rpc(ingestionIndexJournalEnabled()?'atlas_ingestion_index_finish_versioned':'atlas_ingestion_index_finish',{...args,p_limited:args.p_limited||bounded.limited,p_observations:batch})===true && (!snapshot || !!safe);
   }
   return await rpc('atlas_ingestion_finish',args)===true && (!snapshot || !!safe);
@@ -170,4 +175,35 @@ export async function readIngestionIndex(config:string,selection:IndexSelection=
     if(!page||page.candidates.length>limit||page.limited!==(raw.next!==null))return null;
     return {...page,next:raw.next};
   }catch{return null;}
+}
+
+/** Separate opt-in; a missing catalog writer must never fall back to a
+ * versioned writer that cannot maintain the catalog. */
+export const ingestionRelayCatalogEnabled=()=>ingestionIndexJournalEnabled()&&process.env.ATLAS_INGESTION_RELAY_CATALOG==='verified';
+export function validateRelayIdentityObservations(raw:unknown):RelayIdentityObservation[]|null{
+  if(!Array.isArray(raw)||raw.length>120||utf8Bytes(raw)>48000)return null;
+  const seen=new Set<string>(),out:RelayIdentityObservation[]=[];
+  for(const row of raw){
+    if(!record(row)||Object.keys(row).length!==2||!validIngestionRelay(row.actor)||typeof row.nativeId!=='string'||!/^[A-Za-z0-9_-]{1,64}$/.test(row.nativeId))return null;
+    const key=row.actor+'|'+row.nativeId;
+    if(seen.has(key))return null;
+    seen.add(key);out.push({actor:row.actor,nativeId:row.nativeId});
+  }
+  return out;
+}
+export type RelayCatalog={revision:string;expiresAt:number;relays:RelayIdentityObservation[]};
+export function validateRelayCatalog(raw:unknown,subscriptions:ReadonlySet<string>,now=Date.now()):RelayCatalog|null{
+  if(!record(raw)||Object.keys(raw).length!==3||typeof raw.revision!=='string'||!SHA.test(raw.revision)||typeof raw.expiresAt!=='number'||!Number.isSafeInteger(raw.expiresAt)||raw.expiresAt<=now||raw.expiresAt>now+305000||subscriptions.size>128||!Array.isArray(raw.relays)||raw.relays.length>128||utf8Bytes(raw.relays)>50000)return null;
+  const actors=new Set<string>(),ids=new Set<string>(),relays:RelayIdentityObservation[]=[];
+  for(const row of raw.relays){
+    if(!record(row)||Object.keys(row).length!==2||!validIngestionRelay(row.actor)||!subscriptions.has(row.actor)||typeof row.nativeId!=='string'||!/^[A-Za-z0-9_-]{1,64}$/.test(row.nativeId)||actors.has(row.actor)||ids.has(row.nativeId))return null;
+    actors.add(row.actor);ids.add(row.nativeId);relays.push({actor:row.actor,nativeId:row.nativeId});
+  }
+  return {revision:raw.revision,expiresAt:Math.min(raw.expiresAt,now+300000),relays};
+}
+/** One bounded service-only read; no viewer state or relationship permission. */
+export async function readIngestionRelayCatalog(config:string,subscriptions:ReadonlySet<string>):Promise<RelayCatalog|null>{
+  if(!ingestionRelayCatalogEnabled()||!SHA.test(config)||subscriptions.size>128)return null;
+  try{return validateRelayCatalog(await rpc('atlas_ingestion_relay_catalog',{p_config:config}),subscriptions);}
+  catch{return null;}
 }

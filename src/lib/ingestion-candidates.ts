@@ -4,9 +4,22 @@ import { validRelayActionCandidate, type RelayActionCandidate } from './relay-ac
 
 export type IngestionCandidate = RelayActionCandidate & { statusId: string; observedAt: string };
 export type IngestionObservation = { candidate: IngestionCandidate; relayActors: string[] };
+export type RelayIdentityObservation={actor:string;nativeId:string};
 const record = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
 const localId = (v: unknown): v is string => typeof v === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(v);
 export const MAX_INGESTION_PAGE = INGESTION_MAX_ROWS;
+
+function verifiedConfiguredRelay(outer:Record<string,unknown>,subscriptions:ReadonlySet<string>):RelayIdentityObservation|null{
+  if(typeof outer.acct!=='string'||outer.acct.length>320)return null;
+  const relayed=relayFromAcct(outer.acct);
+  if(!relayed||relayed.kind==='language')return null;
+  const relay=relayed.kind==='tag'?tagRelay(relayed.value):
+    relayed.value.length<=253&&relayed.value.split('.').length>=2&&relayed.value.split('.').every(s=>/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(s))?
+    {key:relayed.value,acct:'instance-'+relayed.value+'@'+FEDIBUZZ_HOST,actor:'https://'+FEDIBUZZ_HOST+'/instance/'+relayed.value}:null;
+  if(!relay||!subscriptions.has(relay.actor))return null;
+  const nativeId=verifiedRelayAccountId(outer,relay);
+  return nativeId?{actor:relay.actor,nativeId}:null;
+}
 
 /** No content, personal engagement state, or grant is copied from the ingestion
  * account. These are lookup hints only, never authorization to publish.
@@ -17,14 +30,8 @@ export function ingestionObservations(rows: unknown, subscriptions: ReadonlySet<
   const ambiguous = new Set<string>();
   for (const row of rows) {
     if (!record(row) || row.visibility !== 'public' || !record(row.account) || !record(row.reblog)) continue;
-    const outer = row.account;
-    if (typeof outer.acct !== 'string') continue;
-    const relayed = relayFromAcct(outer.acct);
-    if (!relayed || relayed.kind === 'language') continue;
-    const relay = relayed.kind === 'tag' ? tagRelay(relayed.value) :
-      /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+$/.test(relayed.value) ?
-        { key: relayed.value, acct: 'instance-' + relayed.value + '@' + FEDIBUZZ_HOST, actor: 'https://' + FEDIBUZZ_HOST + '/instance/' + relayed.value } : null;
-    if (!relay || !subscriptions.has(relay.actor) || !verifiedRelayAccountId(outer, relay)) continue;
+    const relay=verifiedConfiguredRelay(row.account,subscriptions);
+    if(!relay)continue;
     const post = row.reblog;
     if (post.visibility !== 'public' || post.reblog || post.quote || !localId(post.id) || !record(post.account)) continue;
     const author = post.account;
@@ -47,4 +54,19 @@ export function ingestionObservations(rows: unknown, subscriptions: ReadonlySet<
  * five existing identity fields. Source membership lives in the index. */
 export function ingestionCandidates(rows: unknown, subscriptions: ReadonlySet<string>, observedAt: string): IngestionCandidate[] {
   return ingestionObservations(rows,subscriptions,observedAt).map(o=>o.candidate);
+}
+
+/** Collect minimal exact relay observations from the same public wrapper
+ * batch. Preserve conflicting pairs so the durable writer can quarantine
+ * them, instead of accidentally turning ambiguity into a positive mapping.
+ * Never copy content, relationship state, credentials or viewer identifiers. */
+export function ingestionRelayIdentities(rows:unknown,subscriptions:ReadonlySet<string>):RelayIdentityObservation[]{
+  if(!Array.isArray(rows)||rows.length>MAX_INGESTION_PAGE)return [];
+  const pairs=new Map<string,RelayIdentityObservation>();
+  for(const row of rows){
+    if(!record(row)||row.visibility!=='public'||!record(row.account)||!record(row.reblog)||row.reblog.visibility!=='public')continue;
+    const relay=verifiedConfiguredRelay(row.account,subscriptions);
+    if(relay)pairs.set(relay.actor+'|'+relay.nativeId,relay);
+  }
+  return [...pairs.values()];
 }

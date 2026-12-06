@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { ingestionCandidates, ingestionObservations } from '../src/lib/ingestion-candidates';
+import { ingestionCandidates, ingestionObservations, ingestionRelayIdentities } from '../src/lib/ingestion-candidates';
 import { tagRelay } from '../src/lib/fedibuzz';
 const relay = tagRelay('technology')!;
 const at = '2026-12-04T00:00:00Z';
@@ -39,4 +39,10 @@ test('one canonical object preserves exact verified overlapping relay subscripti
   expect(out[0]!.relayActors).toEqual([other.actor,relay.actor].sort());
   expect(ingestionObservations([delivery,second],subscriptions,at)[0]!.relayActors).toEqual([relay.actor]);
   expect(ingestionObservations([delivery,{...second,reblog:{...original,id:'conflicting'}}],approved,at)).toEqual([]);
+});
+
+test('relay catalog projects verified public wrapper identity only, preserves conflicts',()=>{
+  expect(ingestionRelayIdentities([delivery,delivery,{...delivery,account:{...delivery.account,id:'relay2'}}],subscriptions)).toEqual([{actor:relay.actor,nativeId:'relay1'},{actor:relay.actor,nativeId:'relay2'}]);
+  for(const row of [{...delivery,visibility:'private'},{...delivery,reblog:{...original,visibility:'private'}},{...delivery,account:{...delivery.account,uri:'https://evil.example'}},{...delivery,account:{...delivery.account,id:'bad/id'}}])expect(ingestionRelayIdentities([row],subscriptions)).toEqual([]);
+  expect(ingestionRelayIdentities([delivery],new Set())).toEqual([]);
 });
