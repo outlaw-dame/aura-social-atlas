@@ -55,7 +55,8 @@ export type IndexWithdrawalProjection={state:'reset'}|{state:'current';revision:
  * The caller must verify signature, expiry, current scope and grant first. */
 export function projectIndexedWithdrawals(previous:string,proven:readonly ProvenIndexIdentity[],evidence:IndexedMembershipEvidence|null,now=Date.now()):IndexWithdrawalProjection{
   const reset:IndexWithdrawalProjection={state:'reset'};
-  if(!hash(previous)||!validIndexedKeys(proven.map(x=>x.identity))||proven.some(x=>!hash(x.continuity))||!evidence)return reset;
+  if(!hash(previous)||!Array.isArray(proven)||proven.length<1||proven.length>MAX_INDEX_MEMBERSHIP_KEYS||
+    !proven.every(x=>record(x)&&Object.keys(x).length===2&&hash(x.identity)&&hash(x.continuity))||!validIndexedKeys(proven.map(x=>x.identity))||!evidence)return reset;
   const current=validateIndexedMembership(evidence,proven.map(x=>x.identity),now);
   if(!current)return reset;
   const byIdentity=new Map(current.members.map(x=>[x.identity,x.continuity]));

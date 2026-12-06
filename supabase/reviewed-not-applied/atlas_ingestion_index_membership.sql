@@ -21,7 +21,7 @@ CREATE FUNCTION public.atlas_ingestion_index_finish_versioned(p_config text,p_ti
 RETURNS boolean LANGUAGE plpgsql SECURITY INVOKER SET search_path='' AS $$
 DECLARE rev text; prior text; next_epoch uuid;
 BEGIN
-  IF NOT public.atlas_ingestion_index_finish(p_config,p_ticket,p_candidates,p_limited,p_progress,p_observations) THEN RETURN false; END IF;
+  IF public.atlas_ingestion_index_finish(p_config,p_ticket,p_candidates,p_limited,p_progress,p_observations) IS DISTINCT FROM true THEN RETURN false; END IF;
   IF p_candidates IS NULL THEN RETURN true; END IF;
   rev:=public.atlas_ingestion_revision(p_config);
   IF rev IS NULL THEN RAISE EXCEPTION 'Missing committed ingestion revision'; END IF;
@@ -48,8 +48,10 @@ RETURNS jsonb LANGUAGE plpgsql STABLE SECURITY INVOKER SET search_path='' AS $$
 DECLARE result jsonb; rev text; head_epoch uuid; deadline timestamptz;
 BEGIN
   IF p_config IS NULL OR p_config !~ '^[a-f0-9]{64}$' OR p_keys IS NULL OR jsonb_typeof(p_keys)<>'array' THEN RETURN NULL; END IF;
-  IF jsonb_array_length(p_keys) NOT BETWEEN 1 AND 3 OR octet_length(p_keys::text)>220 OR
-    EXISTS(SELECT 1 FROM jsonb_array_elements(p_keys) AS k(v) WHERE jsonb_typeof(v)<>'string' OR (v#>>'{}') !~ '^[a-f0-9]{64}$') OR
+  -- Reject large arrays before expanding elements, including direct service
+  -- calls that do not use the bounded TypeScript adapter.
+  IF jsonb_array_length(p_keys) NOT BETWEEN 1 AND 3 OR octet_length(p_keys::text)>220 THEN RETURN NULL; END IF;
+  IF EXISTS(SELECT 1 FROM jsonb_array_elements(p_keys) AS k(v) WHERE jsonb_typeof(v)<>'string' OR (v#>>'{}') !~ '^[a-f0-9]{64}$') OR
     (SELECT count(DISTINCT v) FROM jsonb_array_elements(p_keys) AS k(v))<>jsonb_array_length(p_keys) OR
     (p_relay IS NOT NULL AND (p_origin IS NOT NULL OR NOT public.atlas_ingestion_relay_valid(p_relay))) OR
     (p_origin IS NOT NULL AND (length(p_origin) NOT BETWEEN 1 AND 253 OR p_origin !~ '^[a-z0-9.-]+$')) THEN RETURN NULL; END IF;

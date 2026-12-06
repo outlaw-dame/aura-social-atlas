@@ -67,6 +67,31 @@ try{
   const beforeFailure=await read(b,[ky]);await unlock();const failed=await claim(b);assert.ok(failed);assert.equal(await finish(b,failed,null,[]),true);assert.deepEqual(await read(b,[ky]),beforeFailure);
   await sample([obs(y,[topic])],[],other);assert.equal(await read(b,[ky]),null);assert.equal((await read(b,[ky],null,null,other)).members.length,1);
   assert.equal((await a.unsafe('SELECT count(*)::int AS n FROM public.atlas_ingestion_index_head'))[0].n,1);
+  // Populate the actual index to its configured object/membership caps.
+  // This disposable fixture only checks the targeted read access path,
+  // not end-to-end production latency or live writer throughput.
+  const bulk=row(90000);
+  await a.unsafe(`INSERT INTO public.atlas_ingestion_objects(config,object_key,candidate,origin_host,seen_at)
+    SELECT $1,sha256(convert_to('https://example.org/bulk/'||i,'UTF8')),
+      $2::jsonb||jsonb_build_object('objectId','https://example.org/bulk/'||i,'statusId','bulk'||i),
+      'example.org',clock_timestamp() FROM generate_series(1,9999) i`,[other,a.json(bulk)]);
+  await a.unsafe(`INSERT INTO public.atlas_ingestion_sources(config,object_key,relay_actor,seen_at)
+    SELECT config,object_key,'https://relay.fedi.buzz/tag/bulk'||j,seen_at
+    FROM public.atlas_ingestion_objects CROSS JOIN generate_series(1,3) j
+    WHERE config=$1 AND candidate->>'statusId' LIKE 'bulk%'`,[other]);
+  await a.unsafe('INSERT INTO public.atlas_ingestion_sources(config,object_key,relay_actor,seen_at) VALUES($1,decode($2,\'hex\'),$3,clock_timestamp()),($1,decode($2,\'hex\'),$4,clock_timestamp())',[other,ky,niche,instance]);
+  await a.unsafe('ANALYZE public.atlas_ingestion_objects; ANALYZE public.atlas_ingestion_sources');
+  assert.equal((await a.unsafe('SELECT count(*)::int AS n FROM public.atlas_ingestion_objects'))[0].n,10000);
+  assert.equal((await a.unsafe('SELECT count(*)::int AS n FROM public.atlas_ingestion_sources'))[0].n,30000);
+  const bulkKey=hash('https://example.org/bulk/5000'),missing=hash('https://example.org/missing');
+  const atCap=await read(b,[ky,bulkKey,missing],null,null,other);
+  assert.deepEqual(atCap.members.map(m=>m.identity),[ky,bulkKey].sort());
+  assert.deepEqual((await read(b,[ky,bulkKey,missing],niche,null,other)).members.map(m=>m.identity),[ky]);
+  const objectPlan=(await a.unsafe("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) SELECT candidate,membership_generation FROM public.atlas_ingestion_objects WHERE config=$1 AND object_key=decode($2,'hex') AND NOT conflicted AND seen_at>statement_timestamp()-interval '24 hours' LIMIT 1",[other,bulkKey]))[0]['QUERY PLAN'];
+  const sourcePlan=(await a.unsafe("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) SELECT membership_generation FROM public.atlas_ingestion_sources WHERE config=$1 AND object_key=decode($2,'hex') AND relay_actor=$3 AND seen_at>statement_timestamp()-interval '24 hours' LIMIT 1",[other,bulkKey,'https://relay.fedi.buzz/tag/bulk1']))[0]['QUERY PLAN'];
+  assert.match(JSON.stringify(objectPlan),/atlas_ingestion_objects_pkey/);
+  assert.match(JSON.stringify(sourcePlan),/atlas_ingestion_sources_pkey/);
+  console.log('PASS: targeted lookup at 10,000 objects / 30,000 memberships; exact object and source PK index plans');
   await b.unsafe('RESET ROLE');
   for(const role of ['anon','authenticated']){
     await b.unsafe('SET ROLE '+role);

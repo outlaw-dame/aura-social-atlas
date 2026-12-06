@@ -21,6 +21,9 @@ describe('targeted ingestion index membership',()=>{
    expect(projected).toEqual({state:'delta',previous:h('c'),revision:h('d'),withdraw:[a.identity],survivors:[proof[1]],needsRead:true});
    expect(projectIndexedWithdrawals(h('c'),proof,evidence(h('c'),[b]),now)).toEqual({state:'reset'});
    expect(projectIndexedWithdrawals(h('c'),proof,null,now)).toEqual({state:'reset'});
+   expect(projectIndexedWithdrawals(h('c'),[],evidence(),now)).toEqual({state:'reset'});
+   expect(projectIndexedWithdrawals(h('c'),[null] as never,evidence(),now)).toEqual({state:'reset'});
+   expect(projectIndexedWithdrawals(h('c'),[{...proof[0],extra:true}] as never,evidence(),now)).toEqual({state:'reset'});
    expect(projectIndexedWithdrawals(h('c'),proof,evidence(h('d'),[member(3,h('a'))]),now)).toEqual({state:'reset'});
  });
 });
