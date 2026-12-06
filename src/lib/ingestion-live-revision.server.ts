@@ -33,6 +33,12 @@ async function readRevisionRpc(name:'atlas_ingestion_revision'|'atlas_ingestion_
   const {data,error}=await db.rpc(name,{p_config:config,...(name==='atlas_ingestion_change_after'?{p_after:after??null}:{})}).abortSignal(AbortSignal.timeout(2500));
   return error?null:data;
 }
+/** Direct committed revision read for issuance; never the coalesced process
+ * live-hint reader, whose in-flight response may predate hydration. */
+export async function readCommittedIngestionRevision(config:string):Promise<string|null>{
+  if(!ingestionJournalEnabled()||!REVISION.test(config))return null;
+  try{const value=await readRevisionRpc('atlas_ingestion_revision',config);return typeof value==='string'&&REVISION.test(value)?value:null;}catch{return null;}
+}
 /** Internal only. The caller must verify the owner-bound receipt and current
  * grant/policy before accessing this unfiltered journal. Never a client RPC. */
 export async function readIngestionJournalAfter(config:string,after:string):Promise<unknown>{

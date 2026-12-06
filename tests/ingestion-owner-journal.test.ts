@@ -2,7 +2,7 @@ import {describe,expect,test} from 'bun:test';
 import {createHash} from 'node:crypto';
 import {readFileSync} from 'node:fs';
 import {ownerJournalScope,mintOwnerJournalReceipt,verifyOwnerJournalReceipt,projectOwnerJournal,OWNER_JOURNAL_RECEIPT_MS} from '../src/lib/ingestion-owner-journal.server';
-import {bindOwnerJournalReceipt} from '../src/lib/ingestion-owner-journal-runtime.server';
+import {bindOwnerJournalReceipt,captureRollingOwnerJournal,completeRollingOwnerJournal} from '../src/lib/ingestion-owner-journal-runtime.server';
 import {validateVersionedIngestionSnapshot} from '../src/lib/ingestion-snapshot.server';
 import type {SpotlightModeration} from '../src/lib/spotlight-curation';
 import type {IngestionSpotlightResult} from '../src/lib/ingestion-spotlight';
@@ -82,6 +82,35 @@ describe('owner-scoped withdrawal receipts',()=>{
     expect(bindOwnerJournalReceipt(key,scope,ordinary,[row],snap,{...policy,blockedDomains:['example.org']},now)).toBe(ordinary);
     expect(validateVersionedIngestionSnapshot(snap,now)).toEqual(snap);
     expect(validateVersionedIngestionSnapshot({...snap,expiresAt:now},now)).toBeNull();
+  });
+  test('pre-hydration capture cannot issue a receipt for a changed head, expired snapshot, withdrawn policy or rotated key',async()=>{
+    const uri='https://example.org/posts/1',actor='https://example.org/users/a';
+    const candidate={objectId:uri,actorId:actor,handle:'a@example.org',statusId:'native1',observedAt:'2026-12-04T00:00:00Z'};
+    const row={uri,id:'native1',visibility:'public',account:{id:'author1',uri:actor,acct:'a@example.org'}};
+    const ordinary:IngestionSpotlightResult={items:[{item:{id:'story1',source:'Bonfire',title:'Story',description:'Text',url:'https://example.org/article',provider:'example.org',sourceComplete:true,sourceAccounts:[{id:'author1',handle:'a@example.org',actorUrl:actor}]},subject:{id:'subject1',statusId:'native1',paragraphs:['Text']}}],moderation:true};
+    const snapshot={revision:h(1),expiresAt:now+1000,candidates:[candidate],limited:false};
+    let current=true,activeKey:Uint8Array|null=key,reads=0,time=now;
+    const capture=await captureRollingOwnerJournal(context.config,context.owner,context.session,{access_token:'fixture',cache_generation:context.generation},policy,()=>current,{key:()=>activeKey,snapshot:async()=>snapshot,scope:async()=>scope});
+    expect(capture?.snapshot).toBe(snapshot);
+    const complete=(revision:()=>Promise<string|null>)=>completeRollingOwnerJournal(capture,ordinary,[row],policy,()=>current,{key:()=>activeKey,revision:async()=>{reads++;return revision();},now:()=>time});
+    expect(await complete(async()=>h(2))).toBe(ordinary);
+    expect(await complete(async()=>null)).toBe(ordinary);
+    expect(await complete(async()=>{current=false;return h(1);})).toBe(ordinary);
+    current=true;
+    expect(await complete(async()=>{activeKey=new Uint8Array(32).fill(9);return h(1);})).toBe(ordinary);
+    activeKey=key;
+    expect(await complete(async()=>{time=now+1000;return h(1);})).toBe(ordinary);
+    time=now;
+    const good=await complete(async()=>h(1));expect(good.sync?.revision).toBe(h(1));expect(reads).toBe(6);
+    expect(await captureRollingOwnerJournal(context.config,context.owner,context.session,{access_token:'fixture'},policy,()=>true,{key:()=>null,snapshot:async()=>{throw Error('disabled must not read');},scope:async()=>scope})).toBeNull();
+  });
+  test('receipt capture precedes native hydration and exact committed check follows it',()=>{
+    const s=readFileSync('src/lib/spotlight.functions.ts','utf8');
+    const route=s.slice(s.indexOf('export const getViewerIngestionSpotlight'),s.indexOf('export const getViewerIngestionJournal'));
+    expect(route.indexOf('await captureRollingOwnerJournal(')).toBeLessThan(route.indexOf('await hydrateIngestionCandidates('));
+    expect(route.indexOf('await completeRollingOwnerJournal(')).toBeGreaterThan(route.indexOf('await hydrateIngestionCandidates('));
+    const revision=readFileSync('src/lib/ingestion-live-revision.server.ts','utf8');
+    expect(revision).toContain("await readRevisionRpc('atlas_ingestion_revision',config)");
   });
   test('route requires current owner policy and grant; request cannot nominate arbitrary hashes',()=>{
     const s=readFileSync('src/lib/spotlight.functions.ts','utf8');
