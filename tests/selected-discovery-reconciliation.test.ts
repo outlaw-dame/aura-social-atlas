@@ -3,6 +3,7 @@ import {QueryClient,QueryObserver} from '@tanstack/react-query';
 import {readFileSync} from 'node:fs';
 import {createIngestionReconciler} from '../src/components/social/ingestion-reconciliation';
 import {registerSelectedDiscovery,receiveSelectedDiscovery,selectedDiscoveryQueryKey} from '../src/components/social/selected-discovery-reconciliation';
+import {currentLiveConnection} from '../src/components/social/live-connection-fence';
 import {observeDiscoveryPosition,observedDiscoveryPosition} from '../src/components/social/discovery-journal-fence';
 import type {IngestionSpotlightResult} from '../src/lib/ingestion-spotlight';
 const owner='00000000-0000-4000-8000-000000000001',hub='00000000-0000-4000-8000-000000000002';
@@ -26,10 +27,10 @@ describe('selected discovery browser reconciliation',()=>{
  test('selected delta withdraws only selected cache, no disk activity, preserved observed position on stop',async()=>{
    const qc=new QueryClient();for(const key of [recent,tagKey,instanceKey])qc.setQueryData(key,data,{updatedAt:now-1000});
    const observer=new QueryObserver(qc,{queryKey:tagKey,queryFn:async()=>data,staleTime:Infinity}),unsubscribe=observer.subscribe(()=>{});
-   let reads=0;
-   const r=createIngestionReconciler(qc,owner,()=>now,{queryKey:tagKey,memoryOnly:true,current:()=>true,read:async()=>{reads++;return {state:'delta',previous:h('b'),revision:h('f'),withdraw:[h('c')],needsRead:true,receipt:'next.'+h('e')};},storage:{read:async()=>{throw Error('disk forbidden')},commit:async()=>{throw Error('disk forbidden')},withdraw:async()=>{throw Error('disk forbidden')},clear:async()=>{throw Error('disk forbidden')}}});
+   let reads=0,disk=0;
+   const r=createIngestionReconciler(qc,owner,()=>now,{queryKey:tagKey,memoryOnly:true,current:()=>true,read:async()=>{reads++;return {state:'delta',previous:h('b'),revision:h('f'),withdraw:[h('c')],needsRead:true,receipt:'next.'+h('e')};},storage:{read:async()=>{disk++;throw Error('disk forbidden')},commit:async()=>{disk++;throw Error('disk forbidden')},withdraw:async()=>{disk++;throw Error('disk forbidden')},clear:async()=>{disk++;throw Error('disk forbidden')}}});
    try{observeDiscoveryPosition(qc,owner,h('f'),position);await r.receive(h('f'),position);
-     expect(reads).toBe(1);expect(qc.getQueryData<IngestionSpotlightResult>(tagKey)?.items).toEqual([]);
+     expect(reads).toBe(1);expect(disk).toBe(0);expect(qc.getQueryData<IngestionSpotlightResult>(tagKey)?.items).toEqual([]);
      expect(qc.getQueryData(recent)).toEqual(data);expect(qc.getQueryData(instanceKey)).toEqual(data);
      expect(qc.getQueryState(tagKey)?.dataUpdatedAt).toBe(now-1000);r.stop();expect(observedDiscoveryPosition(qc,owner)?.position).toEqual(position);
    }finally{unsubscribe();qc.clear();}
@@ -43,6 +44,16 @@ describe('selected discovery browser reconciliation',()=>{
    try{const pending=old.receive(h('f'),position);remove();release({state:'reset'});await pending;expect(qc.getQueryData(tagKey)).toEqual(data);}
    finally{unsubscribe();qc.clear();}
  });
+ test('late close, bearer and callbacks cannot act after replacement, abort, stop or session change',()=>{
+   const old=new AbortController(),replacement=new AbortController();
+   expect(currentLiveConnection(old.signal,old,false,true)).toBe(true);
+   expect(currentLiveConnection(old.signal,replacement,false,true)).toBe(false);
+   expect(currentLiveConnection(replacement.signal,replacement,false,true)).toBe(true);
+   expect(currentLiveConnection(replacement.signal,replacement,true,true)).toBe(false);
+   expect(currentLiveConnection(replacement.signal,replacement,false,false)).toBe(false);
+   expect(currentLiveConnection(replacement.signal,null,false,true)).toBe(false);
+   old.abort();expect(currentLiveConnection(old.signal,old,false,true)).toBe(false);
+ });
  test('both views use explicit submit-only selection, no unrelated source or recent checkpoint',()=>{
    const read=(p:string)=>readFileSync('src/components/'+p,'utf8');
    for(const p of ['social/Spotlight.tsx','f7/Discover.tsx'])expect(read(p)).toContain('useCuratedSpotlight(source.selection)');
@@ -53,7 +64,7 @@ describe('selected discovery browser reconciliation',()=>{
    expect(hook).toContain('queryKey:selectedKey,memoryOnly:true,current');
    expect(hook).toContain('receipt,selection');
    const live=read('social/LiveUpdates.tsx');expect(live).toContain('if(connectionCurrent(signal)){retireDiscoveryJournal');
-   expect(live).toContain('ctrl?.signal===signal');expect(live).toContain('if (!connectionCurrent(signal)) return;');
+   expect(live).toContain('currentLiveConnection(signal,ctrl,stop,');expect(live).toContain('data.session?.user.id!==user.id');expect(live).toContain('Authorization: ()=>bearer(signal)');expect(live).toContain('if (!connectionCurrent(signal)) return;');
    expect(live).toContain("if(!selected||d.revision===null)");
  });
 });

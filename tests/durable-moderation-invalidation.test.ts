@@ -45,7 +45,9 @@ describe('moderation invalidation', () => {
     expect(hub).toContain('hubs.get(ownerId) === h');
     const client = readFileSync('src/components/social/LiveUpdates.tsx', 'utf8');
     expect(client).toContain("event === 'moderation'");
-    expect(client).toContain('if (stop || signal.aborted) return;');
+    expect(client).toContain('if (!connectionCurrent(signal)) return;');
+    const fence=readFileSync('src/components/social/live-connection-fence.ts','utf8');
+    expect(fence).toContain('!stopped&&!signal.aborted&&controller?.signal===signal&&sessionCurrent');
     expect(client).toContain('revokeOriginReplies(qc, user.id)');
   });
 });

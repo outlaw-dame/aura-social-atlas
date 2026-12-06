@@ -14,6 +14,7 @@ import { createIngestionReconciler, discoveryBatchRevision } from './ingestion-r
 import {observeDiscoveryPosition,clearDiscoveryPosition,observedDiscoveryPosition,retireDiscoveryJournal} from './discovery-journal-fence';
 import {watchDiscoveryCheckpointPolicy} from './discovery-checkpoint-seed';
 import {receiveSelectedDiscovery} from './selected-discovery-reconciliation';
+import {currentLiveConnection} from './live-connection-fence';
 import { revokeOriginReplies } from './originRepliesCache';
 
 /**
@@ -88,7 +89,7 @@ export function LiveUpdates() {
     const epoch=sessionEpoch;
     // A late close or callback from an aborted connection must not retire
     // its replacement's live position, offset or connection state.
-    const connectionCurrent=(signal:AbortSignal)=>!stop&&!signal.aborted&&ctrl?.signal===signal&&epoch!==null&&semanticSessionCurrent(user.id,epoch);
+    const connectionCurrent=(signal:AbortSignal)=>currentLiveConnection(signal,ctrl,stop,epoch!==null&&semanticSessionCurrent(user.id,epoch));
     const unwatch=import.meta.env.VITE_ATLAS_INGESTION_SPOTLIGHT==='enabled'?watchDiscoveryCheckpointPolicy(qc,user.id):()=>{};
     const discovery=createIngestionReconciler(qc,user.id,Date.now,{
       current:()=>epoch!==null&&semanticSessionCurrent(user.id,epoch),
@@ -135,12 +136,17 @@ export function LiveUpdates() {
       else if (event === 'unseen' && typeof d.count === 'number') set({ unseen: d.count });
       else if (event === 'off') { off = true; void revokeOriginReplies(qc, user.id).catch(() => undefined); } // Access ended: drop cached owner moderation.
     };
-    const bearer = async () => `Bearer ${(await supabase.auth.getSession()).data.session?.access_token ?? ''}`;
+    const bearer = async (signal:AbortSignal) => {
+      if(!connectionCurrent(signal))throw Error('Live connection retired');
+      const {data}=await supabase.auth.getSession();
+      if(!connectionCurrent(signal)||data.session?.user.id!==user.id||!data.session.access_token)throw Error('Live session retired');
+      return `Bearer ${data.session.access_token}`;
+    };
     /** Reads the person's live hub from where this tab left off. 'no' when the server keeps no streams. */
     const fromHub = async (signal: AbortSignal): Promise<'no' | 'not-now' | 'read'> => {
       if(!connectionCurrent(signal))return 'not-now';
       clearDiscoveryPosition(qc,user.id);
-      const s = await fetch('/api/live-stream/session', { headers: { Authorization: await bearer() }, signal, cache: 'no-store' });
+      const s = await fetch('/api/live-stream/session', { headers: { Authorization: await bearer(signal) }, signal, cache: 'no-store' });
       if(!connectionCurrent(signal))return 'not-now';
       if (s.status === 404) return 'no';
       if (s.status === 503) return 'not-now';
@@ -154,7 +160,7 @@ export function LiveUpdates() {
       rotated = false;
       const res = await readStream<Record<string, unknown>>({
         url: hubUrl(streamUrl, window.location.href), live: 'sse', json: true, offset, signal,
-        headers: { Authorization: bearer },
+        headers: { Authorization: ()=>bearer(signal) },
       });
       if(!connectionCurrent(signal))return 'not-now';
       set({ connected: true, hub: id, ...(typeof posts === 'boolean' ? { posts } : {}) });
@@ -165,9 +171,10 @@ export function LiveUpdates() {
         // discovery once for the whole batch so earlier replayed revisions
         // cannot consume the in-flight slot before the final offset arrives.
         const revision=discoveryBatchRevision(batch.items);
-        for(const e of batch.items)if(e&&typeof e.type==='string'&&e.type!=='discovery-revision')handleEvent(e.type,e);
+        for(const e of batch.items){if(!connectionCurrent(signal))return;if(e&&typeof e.type==='string'&&e.type!=='discovery-revision')handleEvent(e.type,e);}
+        if(!connectionCurrent(signal))return;
         if(revision!==undefined)handleEvent('discovery-revision',{revision},revision===null?undefined:{hub:id,offset:batch.offset});
-        save(user.id, { hub: id, offset: batch.offset });
+        if(connectionCurrent(signal))save(user.id, { hub: id, offset: batch.offset });
       });
       await res.closed.finally(() => {if(connectionCurrent(signal)){retireDiscoveryJournal(qc,user.id);set({ hub: null });}});
       return 'read';
@@ -184,11 +191,9 @@ export function LiveUpdates() {
         if(!connectionCurrent(signal))return;
         if (r === 'no') hubs = 'no';
         if (r === 'read') { hubs = 'yes'; throw new Error('hub read ended'); }
-        const { data } = await supabase.auth.getSession();
-        const token = data.session?.access_token;
+        const authorization=await bearer(signal);
         if(!connectionCurrent(signal))return;
-        if (!token) throw Error('No current live session');
-        const res = await fetch('/api/live', { headers: { Authorization: `Bearer ${token}`, Accept: 'text/event-stream' }, signal, cache: 'no-store' });
+        const res = await fetch('/api/live', { headers: { Authorization: authorization, Accept: 'text/event-stream' }, signal, cache: 'no-store' });
         if (!res.ok || !res.body) throw new Error(String(res.status));
         const reader = res.body.pipeThrough(new TextDecoderStream()).getReader();
         let buf = '';
@@ -197,7 +202,7 @@ export function LiveUpdates() {
           if (done||!connectionCurrent(signal)) break;
           const r = readSse(buf + value);
           buf = r.rest;
-          r.events.forEach(e => handle(e.event, e.data));
+          for(const e of r.events){if(!connectionCurrent(signal))break;handle(e.event,e.data);}
         }
       } catch { /* dropped, or aborted: reconnect below */ }
       if(!connectionCurrent(signal))return;
