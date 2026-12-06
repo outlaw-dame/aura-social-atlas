@@ -34,7 +34,7 @@ export async function ingestionConfigDigest(config: { owner: string; handle: str
 // Explicit gate; RPC names are constrained until the reviewed SQL is applied
 // and generated DB types include the exact signatures.
 export const ingestionSnapshotEnabled = () => process.env.ATLAS_INGESTION_SNAPSHOT === 'verified';
-async function rpc(name: 'atlas_ingestion_claim' | 'atlas_ingestion_finish' | 'atlas_ingestion_snapshot' | 'atlas_ingestion_progress' | 'atlas_ingestion_index_finish' | 'atlas_ingestion_index_page' | 'atlas_ingestion_snapshot_with_revision', args: Record<string, unknown>): Promise<unknown> {
+async function rpc(name: 'atlas_ingestion_claim' | 'atlas_ingestion_finish' | 'atlas_ingestion_snapshot' | 'atlas_ingestion_progress' | 'atlas_ingestion_index_finish' | 'atlas_ingestion_index_finish_versioned' | 'atlas_ingestion_index_page' | 'atlas_ingestion_snapshot_with_revision', args: Record<string, unknown>): Promise<unknown> {
   const { supabaseAdmin } = await import('@/integrations/supabase/client.server');
   const db = supabaseAdmin as unknown as { rpc(n: string,a: Record<string,unknown>): {abortSignal(signal:AbortSignal):PromiseLike<{data:unknown;error:unknown}>} };
   const {data,error}=await db.rpc(name,args).abortSignal(AbortSignal.timeout(2500));
@@ -57,7 +57,7 @@ export async function finishIngestionSnapshot(config: string, ticket: string, sn
     const bounded=safe?boundIngestionObservations(observations):{observations:[],limited:false};
     const batch=validateIngestionObservations(bounded.observations);
     if (!batch) return false;
-    return await rpc('atlas_ingestion_index_finish',{...args,p_limited:args.p_limited||bounded.limited,p_observations:batch})===true && (!snapshot || !!safe);
+    return await rpc(ingestionIndexJournalEnabled()?'atlas_ingestion_index_finish_versioned':'atlas_ingestion_index_finish',{...args,p_limited:args.p_limited||bounded.limited,p_observations:batch})===true && (!snapshot || !!safe);
   }
   return await rpc('atlas_ingestion_finish',args)===true && (!snapshot || !!safe);
 }
@@ -95,6 +95,9 @@ export async function readIngestionProgress(config:string,ticket:string):Promise
 }
 
 export const ingestionIndexEnabled = () => process.env.ATLAS_INGESTION_INDEX === 'verified';
+/** Separate rollout gate: a missing versioned writer is an error, never a
+ * fallback to an unversioned write which could claim continuity. */
+export const ingestionIndexJournalEnabled=()=>ingestionSnapshotEnabled()&&ingestionIndexEnabled()&&process.env.ATLAS_INGESTION_JOURNAL==='verified'&&process.env.ATLAS_INGESTION_INDEX_JOURNAL==='verified';
 export function validIngestionRelay(actor:unknown):actor is string {
   if(typeof actor!=='string'||actor.length>300)return false;
   const prefix='https://'+FEDIBUZZ_HOST+'/';
