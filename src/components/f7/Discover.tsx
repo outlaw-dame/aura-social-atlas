@@ -1,6 +1,7 @@
 import { Block, BlockFooter, BlockTitle, Icon, Link, List, ListItem } from 'framework7-react';
 import type { SpotlightItem } from '@/lib/spotlight';
 import { useCuratedSpotlight } from '@/components/social/useCuratedSpotlight';
+import {SpotlightSourceControl,useSpotlightSource} from '@/components/social/SpotlightSourceControl';
 import { spotlightPresentation } from '@/lib/semantic/spotlight-order';
 import type { PostArticle } from '@/lib/fedizen-feed';
 import { NetworkBadge } from '@/lib/networks';
@@ -28,16 +29,18 @@ function Source({ it }: { it: SpotlightItem }) {
  * their site; verified creators open in Atlas.
  */
 export function MobileSpotlight() {
-  const { items, loading: isLoading, unavailable, checking, screeningUnavailable,order,setOrder } = useCuratedSpotlight();
+  const source=useSpotlightSource();
+  const { items, loading: isLoading, unavailable, checking, screeningUnavailable,order,setOrder,coverageLimited,sourcesUnavailable,refresh } = useCuratedSpotlight(source.selection);
   const { featured, rest } = spotlightPresentation(items, order);
   return <>
     <BlockTitle><span className="atlas-blocktitle-icon"><Icon ios="f7:flame" md="material:local_fire_department" /> Spotlight</span></BlockTitle>
     <BlockFooter><label>Story order <select value={order} onChange={e=>setOrder(e.target.value as typeof order)}><option value="default">Default</option><option value="recent">Recent first</option><option value="diverse">More variety</option></select></label></BlockFooter>
+    {source.enabled&&<Block><SpotlightSourceControl source={source}/></Block>}
     {isLoading ? <Block strong inset>Finding public stories and verifying your moderation settings…</Block>
       : unavailable ? <Block strong inset>Spotlight is paused until your account's moderation settings are available.</Block>
       : screeningUnavailable ? <Block strong inset>Spotlight cannot verify all of your keyword or semantic filters right now. Your preferences remain enforced; check Settings → Intelligence and Moderation.</Block>
       : checking ? <Block strong inset>Checking eligible stories against your keyword and semantic preferences…</Block>
-      : !items.length ? <Block strong inset>No eligible public stories were found in the available sources after applying your settings.</Block>
+      : !items.length ? <Block strong inset>{sourcesUnavailable?'Some story sources are temporarily unavailable.':source.selection.kind!=='recent'&&coverageLimited?'No eligible stories in this selected source’s current coverage. It may not be available yet.':'No eligible public stories were found in the available sources after applying your settings.'} <Link onClick={refresh}>Try again</Link></Block>
       : <>
         {featured.length > 0 && <div className="atlas-spot-rail" role="region" aria-roledescription="carousel" aria-label="Featured stories">
           {featured.map((it, i) => <div key={it.id} className="atlas-spot-slide" aria-roledescription="slide" aria-label={`${i + 1} of ${featured.length}`}>
