@@ -13,14 +13,20 @@ import { postText, type FilterablePost } from '../content-filter';
 const DB = 'atlas-semantic', VERSION = 2, STORE = 'posts';
 export const DISCOVERY_CHECKPOINT_STORE='discovery-checkpoints';
 export const DISCOVERY_CHECKPOINT_FENCE='__withdrawal_fence__';
+export type DiscoveryCheckpointSlot='recent'|'selected';
+export function discoveryCheckpointKey(owner:string,slot:DiscoveryCheckpointSlot):string{
+  if(!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(owner)|| (slot!=='recent'&&slot!=='selected'))throw Error('Invalid discovery checkpoint address');
+  return slot==='recent'?owner:owner+'|selected';
+}
 /** Rotate a database-local nonce and delete the owner's checkpoint atomically.
  * No owner-specific tombstone is retained after account cleanup. The nonce
  * fences the absent -> withdrawn -> absent (ABA) cross-tab race. */
-export function withdrawDiscoveryCheckpointInTransaction(store:IDBObjectStore,owner:string):void{
+export function withdrawDiscoveryCheckpointInTransaction(store:IDBObjectStore,owner:string,slot?:DiscoveryCheckpointSlot):void{
   if(owner===DISCOVERY_CHECKPOINT_FENCE)throw Error('Invalid discovery owner');
   const generation=Array.from(crypto.getRandomValues(new Uint8Array(16)),n=>n.toString(16).padStart(2,'0')).join('');
   store.put({owner:DISCOVERY_CHECKPOINT_FENCE,generation});
-  store.delete(owner);
+  if(slot!==undefined)store.delete(discoveryCheckpointKey(owner,slot));
+  else{store.delete(owner);store.delete(owner+'|selected');}
 }
 export const MAX_PER_INDEX = 4000;
 

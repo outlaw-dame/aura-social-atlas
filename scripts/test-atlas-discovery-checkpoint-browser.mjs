@@ -155,18 +155,39 @@ try{
   console.log('PASS: stale compare-and-delete cannot remove newer checkpoint; matching reset rotates generation');
   console.log('PASS: stale empty state cannot resurrect withdrawal; owner isolation, atomic delta and actual rollback');
 
+  // One selected slot per owner, isolated from Recent; same v2 database.
+  const selected=await a.run('return f.readSelected(f.owner);');
+  const topic=await a.run('return {...f.checkpoint(f.owner),scope:f.hash("8")};');
+  assert.equal(await a.run('return f.freshSelected(f.owner,'+JSON.stringify(refreshed)+','+JSON.stringify(topic)+');'),false);
+  assert.equal(await a.run('return f.freshSelected(f.owner,'+JSON.stringify(selected)+','+JSON.stringify(topic)+');'),true);
+  const topicState=await b.run('return f.readSelected(f.owner);');
+  assert.deepEqual(topicState.checkpoint,topic);
+  assert.deepEqual(await b.run('return f.read(f.owner,f.scope);'),refreshed);
+  const nextTopic={...topic,scope:'7'.repeat(64)};
+  assert.equal(await b.run('return f.deltaSelected(f.owner,'+JSON.stringify(topicState)+','+JSON.stringify(nextTopic)+');'),false);
+  assert.equal(await b.run('return f.freshSelected(f.owner,'+JSON.stringify(topicState)+','+JSON.stringify(nextTopic)+');'),true);
+  assert.equal(await a.run('return f.withdrawSelected(f.owner,'+JSON.stringify(topicState)+');'),false);
+  const both=await a.run('return [await f.read(f.owner),await f.readSelected(f.owner)];');
+  assert.deepEqual(both[0].checkpoint,refreshed.checkpoint);assert.deepEqual(both[1].checkpoint,nextTopic);
+  const otherSelected=await a.run('return f.readSelected(f.other);');
+  assert.equal(await a.run('return f.freshSelected(f.other,'+JSON.stringify(otherSelected)+',f.checkpoint(f.other));'),true);
+  console.log('PASS: two bounded slots, cross-slot CAS rejection, selected scope replacement preserves Recent');
+
   // Stage a deletion and generation rotation, then terminate the entire
   // isolated browser process group without allowing graceful shutdown.
   await a.run('await f.stageCrashWithdrawal(f.owner);return true;');
   await terminateBrowserAbruptly();
   const restarted=await startBrowser();browserCdp=restarted.connection;http=restarted.http;
   const recovered=await page();
-  assert.deepEqual(await recovered.run('return f.read(f.owner,f.scope);'),refreshed);
+  assert.deepEqual(await recovered.run('return f.read(f.owner,f.scope);'),both[0]);
+  assert.deepEqual(await recovered.run('return f.readSelected(f.owner);'),both[1]);
   assert.equal((await recovered.run('return (await f.read(f.other,f.scope)).checkpoint;')).owner,other);
   await recovered.run('await f.clearIndex(f.owner);return true;');
   assert.equal(await recovered.run('return (await f.read(f.owner,f.scope)).checkpoint;'),null);
   assert.equal(await recovered.run('return f.indexSize(f.owner,"fixture");'),0);
   assert.equal(await recovered.run('return f.indexSize(f.other,"fixture");'),1);
+  assert.equal(await recovered.run('return (await f.readSelected(f.owner)).checkpoint;'),null);
+  assert.equal((await recovered.run('return (await f.readSelected(f.other)).checkpoint;')).owner,other);
   console.log('PASS: abrupt browser-process termination rolls back staged withdrawal, recovers committed checkpoint; cleanup is owner-specific');
   console.log('PASS: real browser discovery checkpoint acceptance');
 }finally{
