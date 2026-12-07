@@ -1,0 +1,42 @@
+/** Internal composition of verified follows, fair index windows and native
+ * viewer hydration. No route or receipt is added here: follow intent must
+ * be revalidated at redemption before multi-source receipts can be issued. */
+import {openFollowedSourceVerification} from './ingestion-followed-authority.server';
+import {readFollowedIngestionWindow,matchesFollowedIngestionMember,type FollowedWindowDependencies,type FollowedPlan} from './ingestion-followed-window.server';
+import {hydrateIngestionCandidates} from './ingestion-hydration.server';
+import {ingestionSpotlightEntries,type IngestionSpotlightResult} from './ingestion-spotlight';
+import {ingestionRelayCatalogEnabled,readIngestionIndex} from './ingestion-snapshot.server';
+import {currentOwnerReadDispatch} from './owner-read-dispatch.server';
+import type {DiscoveryOwnerPolicy} from './discovery-owner-policy.server';
+import type {OwnerConnection} from './fedizen-owner-batch-witness.server';
+type VerifiedWindow=FollowedPlan&{expiresAt:number;stillCurrent:()=>Promise<boolean>;confirm:(scheduled:readonly FollowedPlan['sources'][number][])=>Promise<FollowedPlan|null>};
+type NativeRead=Parameters<typeof hydrateIngestionCandidates>[3];
+export type FollowedReadResult={result:IngestionSpotlightResult;knownSources:number;sampledSources:number};
+/** All work is bounded and ordered: confirm only original scheduled sources,
+ * read their pages, hydrate at most three current viewer rows, match each
+ * exact source and finally recheck the catalog revision and policy. */
+export async function composeFollowedIngestionRead(config:string,subscriptions:ReadonlySet<string>,owner:string,verification:VerifiedWindow,evidence:DiscoveryOwnerPolicy,read:NativeRead,now=Date.now,deps:Pick<FollowedWindowDependencies,'enabled'|'index'>={enabled:ingestionRelayCatalogEnabled,index:readIngestionIndex}):Promise<FollowedReadResult|null>{
+  const current=()=>deps.enabled()&&evidence.policy.domainCoverage==='complete'&&evidence.isCurrent()&&verification.expiresAt>now();
+  if(!current())return null;
+  try{
+    const window=await readFollowedIngestionWindow(config,subscriptions,verification,owner,now(),current,{...deps,confirm:verification.confirm});
+    if(!window||!current())return null;
+    if(!await verification.stillCurrent()||!current())return null;
+    const hydrated=await hydrateIngestionCandidates(window.members.map(m=>m.candidate),[],{policy:evidence.policy,isCurrent:current},read);
+    const byUri=new Map(window.members.map(m=>[m.candidate.objectId,m]));
+    const rows=hydrated.rows.filter(row=>typeof row.uri==='string'&&byUri.has(row.uri)&&matchesFollowedIngestionMember(row,byUri.get(row.uri)!));
+    if(!current()||!await verification.stillCurrent()||!current())return null;
+    return {result:{items:ingestionSpotlightEntries(rows),moderation:true,sourceUnavailable:hydrated.unavailable,coverageLimited:window.limited||hydrated.limited||rows.length!==hydrated.rows.length},knownSources:window.knownSources,sampledSources:window.sampledSources};
+  }catch{return null;}
+}
+/** Must be called under ownerPersonalRead; never use an ingestion grant for
+ * viewer hydration. The current owner dispatch and original bearer stay
+ * active through every step, including final catalog revalidation. */
+export async function readViewerFollowedIngestion(config:string,subscriptions:ReadonlySet<string>,owner:string,grant:OwnerConnection,evidence:DiscoveryOwnerPolicy):Promise<FollowedReadResult|null>{
+  const scope=currentOwnerReadDispatch();
+  if(!scope?.active()||!ingestionRelayCatalogEnabled())return null;
+  const verification=await openFollowedSourceVerification(config,subscriptions,grant,evidence);
+  if(!verification||!scope.active())return null;
+  const {fedizenGet}=await import('./fedizen.server');
+  return composeFollowedIngestionRead(config,subscriptions,owner,verification,{policy:evidence.policy,isCurrent:()=>scope.active()&&currentOwnerReadDispatch()===scope&&evidence.isCurrent()},path=>fedizenGet(grant.access_token,path,{freshProvider:true,background:true}));
+}

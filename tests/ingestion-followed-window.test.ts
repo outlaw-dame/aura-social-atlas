@@ -56,6 +56,18 @@ describe('bounded followed ingestion window',()=>{
    expect(result!.members.find(m=>m.candidate.objectId===candidate(1).objectId)?.sources).toHaveLength(2);
    expect(new Set(result!.members.slice(0,3).flatMap(m=>m.sources.map(discoverySelectionKey))).size).toBe(3);
  });
+ test('confirmation is subtractive, before index reads, and does not rotate or refill rejected sources',async()=>{
+   const names=Array.from({length:6},(_,i)=>'tag'+i),approved=new Set(names.map(tag)),plan=planFollowedIngestionSources(approved,evidence(names.map(name=>({name}))));
+   const baseline:string[]=[],reads:string[]=[],events:string[]=[];
+   const page={candidates:[],limited:false,next:null};
+   await readFollowedIngestionWindow(cfg,approved,plan,owner,now,()=>true,{enabled:()=>true,index:async(_c,s)=>{baseline.push(s.relay!);return page;}});
+   const result=await readFollowedIngestionWindow(cfg,approved,plan,owner,now,()=>true,{enabled:()=>true,confirm:async scheduled=>{events.push('confirm');expect(scheduled).toHaveLength(3);return {sources:scheduled.slice(1),limited:true};},index:async(_c,s)=>{events.push('index');reads.push(s.relay!);return page;}});
+   expect(reads).toEqual(baseline.slice(1));expect(events).toEqual(['confirm','index','index']);expect(result?.sampledSources).toBe(2);expect(result?.knownSources).toBe(6);expect(result?.limited).toBe(true);
+   for(const confirm of [async()=>null,async()=>({sources:[{kind:'tag' as const,tag:'unknown'}],limited:false}),async(scheduled:readonly typeof plan.sources[number][])=>({sources:[scheduled[0],scheduled[0]],limited:false})]){
+     expect(await readFollowedIngestionWindow(cfg,approved,plan,owner,now,()=>true,{enabled:()=>true,confirm,index:async()=>{throw Error('unexpected index read');}})).toBeNull();
+   }
+   expect(reads).toHaveLength(2);
+ });
  test('no fallback or extra index read when authority, flag, source or page fails',async()=>{
    const approved=new Set([tag('gardening')]),plan=planFollowedIngestionSources(approved,evidence([{name:'gardening'}]));
    let current=true,calls=0;
