@@ -4,7 +4,8 @@
 import {canonicalDiscoverySelection,discoverySelectionKey,discoverySelectionRelay,type DiscoverySelection} from './ingestion-discovery-selection';
 import {validateRelayCatalog,readIngestionRelayCatalog,ingestionRelayCatalogEnabled,type RelayCatalog} from './ingestion-snapshot.server';
 import {planFollowedIngestionSources,FOLLOWED_WINDOW_SOURCES} from './ingestion-followed-window.server';
-import {FEDIBUZZ_HOST,verifiedRelayAccountId} from './fedibuzz';
+import {FEDIBUZZ_HOST,verifiedRelayAccountId,relayFromAcct,tagRelay} from './fedibuzz';
+import {compileDiscoveryModeration,domainBlocked,type SpotlightModeration} from './spotlight-curation';
 import {currentOwnerReadDispatch} from './owner-read-dispatch.server';
 import type {DiscoveryOwnerPolicy} from './discovery-owner-policy.server';
 import type {RelayIdentityObservation} from './ingestion-candidates';
@@ -113,6 +114,19 @@ export async function confirmScheduledFollowSources(hints:FollowIntentHints,sche
     return current()?{sources:selected.filter(x=>admitted.has(discoverySelectionKey(x))),limited}:null;
   }catch{return null;}
 }
+/** Shared relay-level policy boundary for scheduling and targeted redemption.
+ * A relay's known native ID, handle, actor and instance origin all matter. */
+export function followedRelayPolicy(moderation:SpotlightModeration){
+  const policy=compileDiscoveryModeration(moderation);
+  return (selection:Topic,identity?:RelayIdentityObservation):boolean=>{
+    if(moderation.domainCoverage!=='complete')return false;
+    const actor=discoverySelectionRelay(selection);
+    const handle=selection.kind==='tag'?tagRelay(selection.tag)?.acct:'instance-'+selection.host+'@'+FEDIBUZZ_HOST;
+    return !!actor&&!!handle&&!!relayFromAcct(handle)&&(!identity||identity.actor===actor)&&
+      policy.allowsSources([{id:identity?.nativeId,handle,actorUrl:actor}],true)&&
+      (selection.kind!=='instance'||!domainBlocked(selection.host,moderation.blockedDomains));
+  };
+}
 /** Live adapter stays inside the existing original owner read dispatch.
  * The returned evidence and functions cannot be reused after the request
  * scope retires. No activation or caller-facing endpoint in this phase. */
@@ -125,14 +139,11 @@ export async function openFollowedSourceVerification(config:string,subscriptions
   if(!current())return null;
   const catalog=await readIngestionRelayCatalog(config,subscriptions);
   if(!catalog||!current())return null;
-  const {compileDiscoveryModeration,domainBlocked}=await import('./spotlight-curation');
-  const {relayFromAcct,tagRelay}=await import('./fedibuzz');
-  const policy=compileDiscoveryModeration(evidence.policy);
+  const permits=followedRelayPolicy(evidence.policy);
   const allowedIdentity=(identity:RelayIdentityObservation)=>{
-    const tail=identity.actor.slice(('https://'+FEDIBUZZ_HOST+'/').length),[kind,value]=tail.split('/');
-    const handle=kind==='tag'?tagRelay(value)?.acct:kind==='instance'?'instance-'+value+'@'+FEDIBUZZ_HOST:null;
-    return !!handle&&!!relayFromAcct(handle)&&policy.allowsSources([{id:identity.nativeId,handle,actorUrl:identity.actor}],true)&&
-      (kind!=='instance'||!domainBlocked(value,evidence.policy.blockedDomains));
+    const [kind,value]=identity.actor.slice(('https://'+FEDIBUZZ_HOST+'/').length).split('/');
+    const selection=canonicalDiscoverySelection(kind==='tag'?{kind,tag:value}:{kind,host:value});
+    return !!selection&&selection.kind!=='recent'&&permits(selection,identity);
   };
   const allowedCatalog={...catalog,relays:catalog.relays.filter(allowedIdentity)};
   const {fedizenGet}=await import('./fedizen.server');
@@ -152,8 +163,7 @@ export async function openFollowedSourceVerification(config:string,subscriptions
   const deniedActors=new Set(catalog.relays.filter(x=>!allowedIdentity(x)).map(x=>x.actor));
   const allowedSources=hints.sources.filter(s=>{
     const actor=discoverySelectionRelay(s);if(!actor||deniedActors.has(actor))return false;
-    if(s.kind==='tag'){const relay=tagRelay(s.tag);return !!relay&&policy.allowsSources([{handle:relay.acct,actorUrl:relay.actor}],true);}
-    return !domainBlocked(s.host,evidence.policy.blockedDomains);
+    return permits(s);
   });
   const allowedKeys=new Set(allowedSources.map(discoverySelectionKey));
   let used=false;
@@ -171,4 +181,53 @@ export async function openFollowedSourceVerification(config:string,subscriptions
     if(!await stillCurrent())return null;
     return confirmScheduledFollowSources(hints,selected,read,current);
   }};
+}
+
+/** Verify only the original signed sources, no whole-catalog relationship
+ * scan or hydration. All three source slots must have exact unambiguous
+ * catalog identities; uncertain coverage resets. Tags use the current
+ * native list; instances reuse the same exact actor/ID + relationship
+ * confirmation as scheduling. Missing from a truncated tag list is
+ * uncertain, never an explicit unfollow. */
+export async function revalidateFollowedSources(catalog:RelayCatalog,subscriptions:ReadonlySet<string>,requested:readonly Topic[],moderation:SpotlightModeration,read:NativeRead,isCurrent:()=>boolean,now=Date.now):Promise<Topic[]|null>{
+  const checked=validateRelayCatalog(catalog,subscriptions,now());
+  if(!checked||!Array.isArray(requested)||!requested.length||requested.length>FOLLOWED_WINDOW_SOURCES||moderation.domainCoverage!=='complete'||!isCurrent())return null;
+  const current=()=>isCurrent()&&checked.expiresAt>now();
+  const byActor=new Map(checked.relays.map(r=>[r.actor,r]));
+  const permits=followedRelayPolicy(moderation),seen=new Set<string>(),selected:Topic[]=[],instances:InstanceHint[]=[],wantedTags:Topic[]=[];
+  // Validate all inputs before any provider work; retain no caller arrays.
+  for(const raw of requested){
+    const source=canonicalDiscoverySelection(raw);if(!source||source.kind==='recent')return null;
+    const actor=discoverySelectionRelay(source),key=discoverySelectionKey(source);
+    if(!actor||!subscriptions.has(actor)||seen.has(key))return null;
+    seen.add(key);
+    const identity=byActor.get(actor);
+    if(!identity)return null;
+    if(!permits(source,identity))continue;
+    selected.push(source);
+    if(source.kind==='tag')wantedTags.push(source);else instances.push({selection:source,identity});
+  }
+  try{
+    const tags:Topic[]=[];
+    if(wantedTags.length){
+      if(!current())return null;
+      const answer=await read('/api/v1/followed_tags?limit=200');
+      if(!current()||answer.status!==200||!Array.isArray(answer.data)||answer.data.length>200)return null;
+      const names=new Set<string>();
+      for(const row of answer.data){
+        if(!record(row)||typeof row.name!=='string'||!row.name.length||row.name.length>201)return null;
+        names.add(row.name.replace(/^#/,'').normalize('NFC').toLowerCase());
+      }
+      for(const source of wantedTags){
+        if(source.kind!=='tag')return null;
+        if(names.has(source.tag))tags.push(source);
+        else if(answer.next||answer.data.length===200)return null;
+      }
+    }
+    const hints:FollowIntentHints={sources:[...tags,...instances.map(x=>x.selection)],instances,tags,limited:false,revision:checked.revision,expiresAt:checked.expiresAt};
+    const allowed=await confirmScheduledFollowSources(hints,hints.sources,read,current,now);
+    if(!allowed||!current())return null;
+    const keys=new Set(allowed.sources.map(discoverySelectionKey));
+    return selected.filter(s=>keys.has(discoverySelectionKey(s)));
+  }catch{return null;}
 }
