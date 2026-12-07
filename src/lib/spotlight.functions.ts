@@ -280,7 +280,7 @@ export const getViewerIngestionJournal = createServerFn({method:'POST'})
     if(!key)return reset;
     const proof=verifyOwnerJournalReceipt(key,data.receipt);
     const indexed=ingestionIndexJournalEnabled();
-    if(!proof||(proof.v===2)!==indexed||!proof.identities.length)return reset;
+    if(!proof||proof.v===3||(proof.v===2)!==indexed||!proof.identities.length)return reset;
     const {ingestionConfig}=await import('./ingestion-sampler.server');
     const config=ingestionConfig(process.env);
     if(!config||config.owner===context.userId)return reset;

@@ -1,4 +1,7 @@
 import {describe,expect,test} from 'bun:test';
+import {readFileSync} from 'node:fs';
+import {followedSourceSlots} from '../src/lib/ingestion-followed-source-slots.server';
+import {ingestionConfigDigest} from '../src/lib/ingestion-snapshot.server';
 import {ownerJournalScope,mintFollowedOwnerJournalReceipt,verifyOwnerJournalReceipt,projectFollowedOwnerJournal,projectIndexedOwnerJournal} from '../src/lib/ingestion-owner-journal.server';
 import {indexedIdentity,type IndexedMembershipEvidence} from '../src/lib/ingestion-index-membership.server';
 import type {SpotlightModeration} from '../src/lib/spotlight-curation';
@@ -49,4 +52,29 @@ describe('followed-only compact withdrawal receipt',()=>{
    expect(await projectFollowedOwnerJournal(key,token(),scope,()=>current,async()=>{current=false;return [0,127];},read,()=>now)).toEqual({state:'reset'});expect(reads).toBe(0);
    expect(await projectFollowedOwnerJournal(key,token(),scope,()=>true,async()=>[0,127],async slot=>({...evidence(slot),expiresAt:expiry-1}),()=>now)).toEqual({state:'reset'});
  });
+});
+
+test('slot mapping recomputes exact config digest, is canonical, copied and bounded',async()=>{
+  const actors=['https://relay.fedi.buzz/tag/z','https://relay.fedi.buzz/instance/example.org','https://relay.fedi.buzz/tag/a'];
+  const config={owner:uid(1),handle:'ingestion@fedizen.net',subscriptions:new Set(actors)};
+  const digest=await ingestionConfigDigest(config);
+  const mapping=await followedSourceSlots(config,digest);
+  expect(mapping?.resolve(0)).toEqual({slot:0,actor:actors[1],selection:{kind:'instance',host:'example.org'}});
+  expect(mapping?.slotFor({kind:'tag',tag:'z'})).toBe(2);
+  expect(mapping?.slotFor({kind:'recent'})).toBeNull();expect(mapping?.slotFor({kind:'tag',tag:'unknown'})).toBeNull();
+  for(const bad of [-1,3,128,0.5,'0',null])expect(mapping?.resolve(bad)).toBeNull();
+  const reordered=await followedSourceSlots({...config,subscriptions:new Set([...actors].reverse())},digest);
+  expect(reordered?.resolve(0)).toEqual(mapping?.resolve(0));
+  const returned=mapping!.resolve(0)!;if(returned.selection.kind==='instance')returned.selection.host='evil.example';
+  expect(mapping?.resolve(0)?.selection).toEqual({kind:'instance',host:'example.org'});
+  config.subscriptions.add('https://relay.fedi.buzz/tag/new');
+  expect(await followedSourceSlots(config,digest)).toBeNull();expect(mapping?.resolve(0)?.actor).toBe(actors[1]);
+  expect(await followedSourceSlots({...config,owner:uid(8)},digest)).toBeNull();
+  const bad={...config,subscriptions:new Set(['https://evil.example/tag/a'])};
+  expect(await followedSourceSlots(bad,await ingestionConfigDigest(bad))).toBeNull();
+});
+test('existing journal route rejects followed proof before any provider or owner lookup',()=>{
+  const s=readFileSync('src/lib/spotlight.functions.ts','utf8').split('export const getViewerIngestionJournal')[1]!;
+  expect(s).toContain('if(!proof||proof.v===3||(proof.v===2)!==indexed||!proof.identities.length)return reset;');
+  expect(s.indexOf('proof.v===3')).toBeLessThan(s.indexOf('const connected=await tokenFor('));
 });

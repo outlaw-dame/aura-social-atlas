@@ -1,0 +1,139 @@
+/** Internal only. The catalog is identity lookup evidence, not follow
+ * authority. Current relationship results are provisional until the exact
+ * provider account identity has been confirmed. No public endpoint. */
+import {canonicalDiscoverySelection,discoverySelectionKey,discoverySelectionRelay,type DiscoverySelection} from './ingestion-discovery-selection';
+import {validateRelayCatalog,readIngestionRelayCatalog,ingestionRelayCatalogEnabled,type RelayCatalog} from './ingestion-snapshot.server';
+import {planFollowedIngestionSources,FOLLOWED_WINDOW_SOURCES} from './ingestion-followed-window.server';
+import {FEDIBUZZ_HOST,verifiedRelayAccountId} from './fedibuzz';
+import {currentOwnerReadDispatch} from './owner-read-dispatch.server';
+import type {DiscoveryOwnerPolicy} from './discovery-owner-policy.server';
+import type {RelayIdentityObservation} from './ingestion-candidates';
+import type {OwnerConnection} from './fedizen-owner-batch-witness.server';
+type Topic=Exclude<DiscoverySelection,{kind:'recent'}>;
+type Instance=Extract<Topic,{kind:'instance'}>;
+type Answer={status:number;data:unknown[];next?:string};
+type NativeRead=(path:string)=>Promise<Answer>;
+const record=(v:unknown):v is Record<string,unknown>=>!!v&&typeof v==='object'&&!Array.isArray(v);
+const ID=/^[A-Za-z0-9_-]{1,64}$/;
+const PREFIX='https://'+FEDIBUZZ_HOST+'/instance/';
+export const FOLLOW_RELATION_BATCH=40;
+const relationFlags=['requested','blocking','muting','domain_blocking'] as const;
+type Relation={id:string;positive:boolean};
+type InstanceHint={selection:Instance;identity:RelayIdentityObservation};
+export type FollowIntentHints={sources:Topic[];instances:InstanceHint[];tags:Topic[];limited:boolean;revision:string;expiresAt:number};
+/** Reject incomplete, unexpected or ambiguous relationship response. An
+ * explicit false is a valid negative; a missing boolean is not. */
+export function exactCatalogRelationships(rows:unknown,ids:readonly string[]):Relation[]|null{
+  if(!Array.isArray(ids)||ids.length<1||ids.length>FOLLOW_RELATION_BATCH||!ids.every(id=>typeof id==='string'&&ID.test(id))||new Set(ids).size!==ids.length||!Array.isArray(rows)||rows.length!==ids.length)return null;
+  const remaining=new Set(ids),out:Relation[]=[];
+  for(const row of rows){
+    if(!record(row)||typeof row.id!=='string'||!remaining.delete(row.id)||typeof row.following!=='boolean'||
+      relationFlags.some(k=>row[k]!==undefined&&row[k]!==null&&typeof row[k]!=='boolean'))return null;
+    out.push({id:row.id,positive:row.following===true&&relationFlags.every(k=>row[k]!==true)});
+  }
+  return out;
+}
+const relationshipPath=(ids:readonly string[])=>'/api/v1/accounts/relationships?'+ids.map(id=>'id%5B%5D='+encodeURIComponent(id)).join('&');
+const relationRead=async(read:NativeRead,ids:string[],current:()=>boolean):Promise<Relation[]|null>=>{
+  if(!current())return null;
+  try{const response=await read(relationshipPath(ids));return current()&&response.status===200?exactCatalogRelationships(response.data,ids):null;}catch{return null;}
+};
+/** One followed-tag list + <=4 relationship calls for 128 catalog IDs.
+ * Read sequentially under the existing shared provider budget; fail closed
+ * on a missing/denied batch rather than retry or fall back to stale state.
+ * The result is deliberately named hints: instance identity is not yet
+ * reverified and must never be passed to the verified planner as accounts. */
+export async function collectFollowIntentHints(catalog:RelayCatalog,subscriptions:ReadonlySet<string>,read:NativeRead,isCurrent:()=>boolean,now=Date.now):Promise<FollowIntentHints|null>{
+  const checked=validateRelayCatalog(catalog,subscriptions,now());
+  if(!checked||!isCurrent())return null;
+  const current=()=>isCurrent()&&checked.expiresAt>now();
+  try{
+    const tags=await read('/api/v1/followed_tags?limit=200');
+    if(!current()||tags.status!==200||!Array.isArray(tags.data)||tags.data.length>200)return null;
+    const plan=planFollowedIngestionSources(subscriptions,{tags:tags.data,tagsComplete:!tags.next,relayAccounts:[],relationships:[],relationsComplete:true});
+    const instances=checked.relays.filter(r=>r.actor.startsWith(PREFIX)).map(identity=>({identity,selection:canonicalDiscoverySelection({kind:'instance',host:identity.actor.slice(PREFIX.length)})}));
+    if(instances.some(x=>!x.selection||x.selection.kind!=='instance'))return null;
+    const positives=new Set<string>();
+    for(let at=0;at<instances.length;at+=FOLLOW_RELATION_BATCH){
+      const ids=instances.slice(at,at+FOLLOW_RELATION_BATCH).map(x=>x.identity.nativeId);
+      const rows=await relationRead(read,ids,current);if(!rows)return null;
+      for(const row of rows)if(row.positive)positives.add(row.id);
+    }
+    const hints:InstanceHint[]=instances.filter(x=>positives.has(x.identity.nativeId)).map(x=>({identity:x.identity,selection:x.selection as Instance}));
+    const tagSources=plan.sources.filter(s=>s.kind==='tag');
+    const sources=[...tagSources,...hints.map(x=>x.selection)].sort((a,b)=>discoverySelectionKey(a)<discoverySelectionKey(b)?-1:discoverySelectionKey(a)>discoverySelectionKey(b)?1:0);
+    const knownInstanceActors=new Set(instances.map(x=>x.identity.actor));
+    const missingInstance=[...subscriptions].some(a=>a.startsWith(PREFIX)&&!knownInstanceActors.has(a));
+    return current()?{sources,instances:hints,tags:tagSources,limited:plan.limited||missingInstance,revision:checked.revision,expiresAt:checked.expiresAt}:null;
+  }catch{return null;}
+}
+/** Confirm only the scheduled <=3 sources. Fresh native lookup must match
+ * BOTH canonical actor and the catalog ID, then recheck those relationships.
+ * No account-wide scan or synthetic account representation. Existing lookup
+ * allowlist supports a 64-character localpart; longer relay names remain
+ * explicitly unavailable until a verified account-by-ID route is added. */
+export async function confirmScheduledFollowSources(hints:FollowIntentHints,scheduled:readonly Topic[],read:NativeRead,isCurrent:()=>boolean,now=Date.now):Promise<{sources:Topic[];limited:boolean}|null>{
+  const current=()=>isCurrent()&&Number.isSafeInteger(hints.expiresAt)&&hints.expiresAt>now();
+  if(!current()||!Array.isArray(scheduled)||scheduled.length>FOLLOWED_WINDOW_SOURCES||hints.sources.length>128||hints.instances.length>128||hints.tags.length>128)return null;
+  const known=new Set(hints.sources.map(discoverySelectionKey)),keys=new Set<string>();
+  const tags=new Set(hints.tags.map(discoverySelectionKey)),instances=new Map(hints.instances.map(x=>[discoverySelectionKey(x.selection),x.identity]));
+  // Snapshot and validate the entire scheduled intent before native work.
+  // An asynchronous caller cannot mutate the admitted selection mid-read.
+  const selected:Topic[]=[];
+  for(const raw of scheduled){
+    const source=canonicalDiscoverySelection(raw);if(!source||source.kind==='recent')return null;
+    const key=discoverySelectionKey(source);
+    if(keys.has(key)||!known.has(key))return null;keys.add(key);selected.push(source);
+  }
+  const verified: {source:Instance;id:string}[]=[],allowed:Topic[]=[];
+  let limited=hints.limited;
+  try{
+    for(const source of selected){
+      if(!current())return null;
+      const key=discoverySelectionKey(source);
+      if(source.kind==='tag'){if(!tags.has(key))return null;allowed.push(source);continue;}
+      const identity=instances.get(key),actor=discoverySelectionRelay(source),local='instance-'+source.host;
+      if(!identity||identity.actor!==actor||!ID.test(identity.nativeId))return null;
+      if(local.length>64){limited=true;continue;}
+      const acct=local+'@'+FEDIBUZZ_HOST;
+      const answer=await read('/api/v1/accounts/lookup?acct='+encodeURIComponent(acct));
+      if(!current()||answer.status===401||answer.status===403)return null;
+      if(answer.status===404){limited=true;continue;}
+      if(answer.status!==200)return null;
+      const id=answer.data.length===1?verifiedRelayAccountId(answer.data[0],{key:source.host,acct,actor:identity.actor}):null;
+      if(id!==identity.nativeId){limited=true;continue;}
+      verified.push({source,id});
+    }
+    if(verified.length){
+      const rows=await relationRead(read,verified.map(x=>x.id),current);if(!rows)return null;
+      const positives=new Set(rows.filter(x=>x.positive).map(x=>x.id));
+      for(const x of verified){if(positives.has(x.id))allowed.push(x.source);else limited=true;}
+    }
+    const admitted=new Set(allowed.map(discoverySelectionKey));
+    return current()?{sources:selected.filter(x=>admitted.has(discoverySelectionKey(x))),limited}:null;
+  }catch{return null;}
+}
+/** Live adapter stays inside the existing original owner read dispatch.
+ * The returned evidence and functions cannot be reused after the request
+ * scope retires. No activation or caller-facing endpoint in this phase. */
+export async function openFollowedSourceVerification(config:string,subscriptions:ReadonlySet<string>,grant:OwnerConnection,evidence:DiscoveryOwnerPolicy){
+  const scope=currentOwnerReadDispatch();
+  if(!scope?.active()||!ingestionRelayCatalogEnabled()||evidence.policy.domainCoverage!=='complete'||!evidence.isCurrent())return null;
+  const {accountKey}=await import('./fedizen-rate-limit');
+  if(await accountKey(grant.access_token)!==scope.account)return null;
+  const current=()=>scope.active()&&currentOwnerReadDispatch()===scope&&ingestionRelayCatalogEnabled()&&evidence.isCurrent();
+  if(!current())return null;
+  const catalog=await readIngestionRelayCatalog(config,subscriptions);
+  if(!catalog||!current())return null;
+  const {fedizenGet}=await import('./fedizen.server');
+  const read:NativeRead=path=>fedizenGet(grant.access_token,path,{freshProvider:true,background:true});
+  const hints=await collectFollowIntentHints(catalog,subscriptions,read,current);
+  if(!hints||!current())return null;
+  let used=false;
+  // Expose only copied source intent and coverage, never the native IDs
+  // or the proof object captured by the single-use confirmation closure.
+  return {sources:hints.sources.map(s=>({...s})),limited:hints.limited,revision:hints.revision,expiresAt:hints.expiresAt,confirm:async(sources:readonly Topic[])=>{
+    if(used||!current())return null;used=true;
+    return confirmScheduledFollowSources(hints,sources,read,current);
+  }};
+}
