@@ -1,4 +1,5 @@
 import {describe,expect,test} from 'bun:test';
+import {readFileSync} from 'node:fs';
 import {captureFollowedOwnerJournal,completeFollowedOwnerJournal} from '../src/lib/ingestion-followed-issuance.server';
 import {verifyOwnerJournalReceipt} from '../src/lib/ingestion-owner-journal.server';
 import {ingestionConfigDigest} from '../src/lib/ingestion-snapshot.server';
@@ -41,4 +42,14 @@ describe('followed receipt issuance',()=>{
    keyCurrent=false;expect(await completeFollowedOwnerJournal(capture,ordinary,rows,evidence,deps)).toBe(ordinary);
    expect(await captureFollowedOwnerJournal(context,digest,one,evidence,deps)).toBeNull();
  });
+});
+
+test('composition verifies live catalog after optional completion and never accepts a second viewer grant',()=>{
+  const source=readFileSync('src/lib/ingestion-followed-read.server.ts','utf8');
+  const body=source.split('export async function composeFollowedIngestionRead')[1]!.split('export async function readViewerFollowedIngestion')[0]!;
+  expect(body.indexOf('const capture=')).toBeLessThan(body.indexOf('const hydrated='));
+  expect(body.indexOf('const result=await completeFollowedOwnerJournal')).toBeLessThan(body.lastIndexOf('await verification.stillCurrent()'));
+  expect(source).toContain("scope.cachePartition!==JSON.stringify([owner,grant.cache_generation??null])");
+  expect(source).toContain('grant:original');
+  expect(source).toContain('fedizenGet(original.access_token');
 });

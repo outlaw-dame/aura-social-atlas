@@ -25,20 +25,23 @@ export type FollowedIssueContext={config:Config;owner:string;session:unknown;gra
  * never switch to another source on mismatch or lost membership. */
 export async function captureFollowedOwnerJournal(context:FollowedIssueContext,digest:string,window:FollowedIngestionWindow,evidence:DiscoveryOwnerPolicy,deps:Deps=defaults):Promise<Capture|null>{
   try{
-    const key=deps.key(),current=()=>deps.enabled()&&evidence.isCurrent()&&evidence.policy.domainCoverage==='complete'&&context.expiresAt>deps.now()&&!!key&&deps.keyCurrent(key);
+    const key=deps.key(),deadline=context.expiresAt,revision=context.revision;
+    const current=()=>deps.enabled()&&evidence.isCurrent()&&evidence.policy.domainCoverage==='complete'&&Number.isSafeInteger(deadline)&&deadline>deps.now()&&!!key&&deps.keyCurrent(key);
     if(!key||!current()||context.config.subscriptions.size<1||context.config.subscriptions.size>128||window.members.length>60)return null;
     const config={...context.config,subscriptions:new Set(context.config.subscriptions)};
     const planned=eligibleIngestionHints(window.members.map(m=>m.candidate),evidence).slice(0,MAX_NEW_HYDRATIONS);
     if(!planned.length)return null;
     const [mapping,scope,catalogRaw]=await Promise.all([followedSourceSlots(config,digest),deps.scope(key,context.owner,context.session,context.grant,digest,evidence.policy,'index-followed'),deps.catalog(digest,config.subscriptions)]);
     const catalog=validateRelayCatalog(catalogRaw,config.subscriptions,deps.now());
-    if(!mapping||!scope||!catalog||catalog.revision!==context.revision||!current())return null;
+    if(!mapping||!scope||!catalog||catalog.revision!==revision||!current())return null;
     const nativeIds=new Map(catalog.relays.map(r=>[r.actor,r])),permits=followedRelayPolicy(evidence.policy);
     const groups=new Map<number,Group>(),byUri=new Map(window.members.map(m=>[m.candidate.objectId,m]));
     for(const candidate of planned){
       const member=byUri.get(candidate.objectId);if(!member||member.sources.length>3)return null;
-      const slots=member.sources.map(s=>mapping.slotFor(s)).filter((s):s is number=>s!==null).sort((a,b)=>a-b);
-      const slot=slots.length?mapping.resolve(slots[0]):null;
+      const slots=member.sources.map(s=>mapping.slotFor(s));
+      if(slots.some(s=>s===null)||new Set(slots).size!==slots.length)return null;
+      const sorted=slots.filter((s):s is number=>s!==null).sort((a,b)=>a-b);
+      const slot=sorted.length?mapping.resolve(sorted[0]):null;
       if(!slot)continue;
       const identity=nativeIds.get(slot.actor);
       if(!identity||!permits(slot.selection,identity))continue;
@@ -46,7 +49,7 @@ export async function captureFollowedOwnerJournal(context:FollowedIssueContext,d
       group.keys.push(indexedIdentity(candidate.objectId));groups.set(slot.slot,group);
     }
     if(!groups.size)return null;
-    let expiresAt=Math.min(catalog.expiresAt,context.expiresAt);
+    let expiresAt=Math.min(catalog.expiresAt,deadline);
     const candidates=new Map(planned.map(p=>[indexedIdentity(p.objectId),p]));
     const entries=[...groups.values()];
     for(const group of entries){
