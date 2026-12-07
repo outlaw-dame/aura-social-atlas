@@ -160,9 +160,15 @@ export async function openFollowedSourceVerification(config:string,subscriptions
   // Expose only copied source intent and coverage, never the native IDs
   // or the proof object captured by the single-use confirmation closure.
   return {sources:allowedSources.map(s=>({...s})),limited:hints.limited||allowedSources.length!==hints.sources.length,revision:hints.revision,expiresAt:hints.expiresAt,stillCurrent,confirm:async(sources:readonly Topic[])=>{
-    if(used||!current()||!Array.isArray(sources)||sources.length>FOLLOWED_WINDOW_SOURCES||sources.some(s=>!allowedKeys.has(discoverySelectionKey(s))))return null;
+    if(used||!current()||!Array.isArray(sources)||sources.length>FOLLOWED_WINDOW_SOURCES)return null;
+    const selected:Topic[]=[];const seen=new Set<string>();
+    for(const raw of sources){
+      const source=canonicalDiscoverySelection(raw);if(!source||source.kind==='recent')return null;
+      const key=discoverySelectionKey(source);if(!allowedKeys.has(key)||seen.has(key))return null;
+      seen.add(key);selected.push(source);
+    }
     used=true;
     if(!await stillCurrent())return null;
-    return confirmScheduledFollowSources(hints,sources,read,current);
+    return confirmScheduledFollowSources(hints,selected,read,current);
   }};
 }
