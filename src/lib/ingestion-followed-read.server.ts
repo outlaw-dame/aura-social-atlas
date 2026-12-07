@@ -7,26 +7,31 @@ import {hydrateIngestionCandidates} from './ingestion-hydration.server';
 import {ingestionSpotlightEntries,type IngestionSpotlightResult} from './ingestion-spotlight';
 import {ingestionRelayCatalogEnabled,readIngestionIndex} from './ingestion-snapshot.server';
 import {currentOwnerReadDispatch} from './owner-read-dispatch.server';
+import {captureFollowedOwnerJournal,completeFollowedOwnerJournal,type FollowedIssueContext} from './ingestion-followed-issuance.server';
 import type {DiscoveryOwnerPolicy} from './discovery-owner-policy.server';
 import type {OwnerConnection} from './fedizen-owner-batch-witness.server';
-type VerifiedWindow=FollowedPlan&{expiresAt:number;stillCurrent:()=>Promise<boolean>;confirm:(scheduled:readonly FollowedPlan['sources'][number][])=>Promise<FollowedPlan|null>};
+type VerifiedWindow=FollowedPlan&{revision?:string;expiresAt:number;stillCurrent:()=>Promise<boolean>;confirm:(scheduled:readonly FollowedPlan['sources'][number][])=>Promise<FollowedPlan|null>};
 type NativeRead=Parameters<typeof hydrateIngestionCandidates>[3];
 export type FollowedReadResult={result:IngestionSpotlightResult;knownSources:number;sampledSources:number};
 /** All work is bounded and ordered: confirm only original scheduled sources,
  * read their pages, hydrate at most three current viewer rows, match each
  * exact source and finally recheck the catalog revision and policy. */
-export async function composeFollowedIngestionRead(config:string,subscriptions:ReadonlySet<string>,owner:string,verification:VerifiedWindow,evidence:DiscoveryOwnerPolicy,read:NativeRead,now=Date.now,deps:Pick<FollowedWindowDependencies,'enabled'|'index'>={enabled:ingestionRelayCatalogEnabled,index:readIngestionIndex}):Promise<FollowedReadResult|null>{
+export async function composeFollowedIngestionRead(config:string,subscriptions:ReadonlySet<string>,owner:string,verification:VerifiedWindow,evidence:DiscoveryOwnerPolicy,read:NativeRead,now=Date.now,deps:Pick<FollowedWindowDependencies,'enabled'|'index'>={enabled:ingestionRelayCatalogEnabled,index:readIngestionIndex},issue?:Omit<FollowedIssueContext,'revision'|'expiresAt'>):Promise<FollowedReadResult|null>{
   const current=()=>deps.enabled()&&evidence.policy.domainCoverage==='complete'&&evidence.isCurrent()&&verification.expiresAt>now();
   if(!current())return null;
   try{
     const window=await readFollowedIngestionWindow(config,subscriptions,verification,owner,now(),current,{...deps,confirm:verification.confirm});
     if(!window||!current())return null;
     if(!await verification.stillCurrent()||!current())return null;
+    const capture=issue&&verification.revision?await captureFollowedOwnerJournal({...issue,revision:verification.revision,expiresAt:verification.expiresAt},config,window,{policy:evidence.policy,isCurrent:current}):null;
+    if(!current())return null;
     const hydrated=await hydrateIngestionCandidates(window.members.map(m=>m.candidate),[],{policy:evidence.policy,isCurrent:current},read);
     const byUri=new Map(window.members.map(m=>[m.candidate.objectId,m]));
     const rows=hydrated.rows.filter(row=>typeof row.uri==='string'&&byUri.has(row.uri)&&matchesFollowedIngestionMember(row,byUri.get(row.uri)!));
     if(!current()||!await verification.stillCurrent()||!current())return null;
-    return {result:{items:ingestionSpotlightEntries(rows),moderation:true,sourceUnavailable:hydrated.unavailable,coverageLimited:window.limited||hydrated.limited||rows.length!==hydrated.rows.length},knownSources:window.knownSources,sampledSources:window.sampledSources};
+    const ordinary:IngestionSpotlightResult={items:ingestionSpotlightEntries(rows),moderation:true,sourceUnavailable:hydrated.unavailable,coverageLimited:window.limited||hydrated.limited||rows.length!==hydrated.rows.length};
+    const result=await completeFollowedOwnerJournal(capture,ordinary,rows,{policy:evidence.policy,isCurrent:current});
+    return current()?{result,knownSources:window.knownSources,sampledSources:window.sampledSources}:null;
   }catch{return null;}
 }
 /** Must be called under ownerPersonalRead; never use an ingestion grant for
