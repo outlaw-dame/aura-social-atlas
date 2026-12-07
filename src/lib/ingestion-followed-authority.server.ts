@@ -125,15 +125,44 @@ export async function openFollowedSourceVerification(config:string,subscriptions
   if(!current())return null;
   const catalog=await readIngestionRelayCatalog(config,subscriptions);
   if(!catalog||!current())return null;
+  const {compileDiscoveryModeration,domainBlocked}=await import('./spotlight-curation');
+  const {relayFromAcct,tagRelay}=await import('./fedibuzz');
+  const policy=compileDiscoveryModeration(evidence.policy);
+  const allowedIdentity=(identity:RelayIdentityObservation)=>{
+    const tail=identity.actor.slice(('https://'+FEDIBUZZ_HOST+'/').length),[kind,value]=tail.split('/');
+    const handle=kind==='tag'?tagRelay(value)?.acct:kind==='instance'?'instance-'+value+'@'+FEDIBUZZ_HOST:null;
+    return !!handle&&!!relayFromAcct(handle)&&policy.allowsSources([{id:identity.nativeId,handle,actorUrl:identity.actor}],true)&&
+      (kind!=='instance'||!domainBlocked(value,evidence.policy.blockedDomains));
+  };
+  const allowedCatalog={...catalog,relays:catalog.relays.filter(allowedIdentity)};
   const {fedizenGet}=await import('./fedizen.server');
   const read:NativeRead=path=>fedizenGet(grant.access_token,path,{freshProvider:true,background:true});
-  const hints=await collectFollowIntentHints(catalog,subscriptions,read,current);
+  const hints=await collectFollowIntentHints(allowedCatalog,subscriptions,read,current);
   if(!hints||!current())return null;
+  // Catalog revision is rechecked against the live transactional head.
+  // A missing, expired, changed or downgraded writer cannot carry the
+  // previous proof into publication. This is a bounded DB read, not a
+  // provider call or a cached positive authorization decision.
+  const stillCurrent=async()=>{
+    if(!current()||hints.expiresAt<=Date.now())return false;
+    const latest=await readIngestionRelayCatalog(config,subscriptions);
+    return !!latest&&latest.revision===hints.revision&&latest.expiresAt>Date.now()&&current();
+  };
+  // Native hashtag follows also respect an explicit block of their relay.
+  const deniedActors=new Set(catalog.relays.filter(x=>!allowedIdentity(x)).map(x=>x.actor));
+  const allowedSources=hints.sources.filter(s=>{
+    const actor=discoverySelectionRelay(s);if(!actor||deniedActors.has(actor))return false;
+    if(s.kind==='tag'){const relay=tagRelay(s.tag);return !!relay&&policy.allowsSources([{handle:relay.acct,actorUrl:relay.actor}],true);}
+    return !domainBlocked(s.host,evidence.policy.blockedDomains);
+  });
+  const allowedKeys=new Set(allowedSources.map(discoverySelectionKey));
   let used=false;
   // Expose only copied source intent and coverage, never the native IDs
   // or the proof object captured by the single-use confirmation closure.
-  return {sources:hints.sources.map(s=>({...s})),limited:hints.limited,revision:hints.revision,expiresAt:hints.expiresAt,confirm:async(sources:readonly Topic[])=>{
-    if(used||!current())return null;used=true;
+  return {sources:allowedSources.map(s=>({...s})),limited:hints.limited||allowedSources.length!==hints.sources.length,revision:hints.revision,expiresAt:hints.expiresAt,stillCurrent,confirm:async(sources:readonly Topic[])=>{
+    if(used||!current()||!Array.isArray(sources)||sources.length>FOLLOWED_WINDOW_SOURCES||sources.some(s=>!allowedKeys.has(discoverySelectionKey(s))))return null;
+    used=true;
+    if(!await stillCurrent())return null;
     return confirmScheduledFollowSources(hints,sources,read,current);
   }};
 }
