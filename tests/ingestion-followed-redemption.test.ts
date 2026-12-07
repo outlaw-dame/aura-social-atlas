@@ -22,6 +22,22 @@ describe('targeted followed receipt authority',()=>{
    expect(await revalidateFollowedSources(catalog,config.subscriptions,[instance],policy,async p=>{paths.push(p);return answer(p,false);},()=>true,()=>now)).toEqual([]);
    expect(paths).toHaveLength(2);expect(paths.every(p=>!p.includes('followed_tags'))).toBe(true);
  });
+ test('three signed instances cost exactly three lookups plus one relationship batch',async()=>{
+   const selected=[instance,{kind:'instance' as const,host:'host0.example'},{kind:'instance' as const,host:'host1.example'}];
+   const paths:string[]=[];
+   const result=await revalidateFollowedSources(catalog,config.subscriptions,selected,policy,async path=>{
+     paths.push(path);
+     const url=new URL('https://fedizen.net'+path);
+     if(path.includes('/lookup?')){
+       const acct=url.searchParams.get('acct')!,host=acct.slice('instance-'.length,-'@relay.fedi.buzz'.length);
+       const r=relays.find(x=>x.actor===relay+'instance/'+host)!;
+       return {status:200,data:[{id:r.nativeId,acct,uri:r.actor}]};
+     }
+     return {status:200,data:url.searchParams.getAll('id[]').map(id=>({id,following:true}))};
+   },()=>true,()=>now);
+   expect(result).toEqual(selected);expect(paths).toHaveLength(4);expect(paths.filter(x=>x.includes('/relationships?'))).toHaveLength(1);
+   expect(new URL('https://fedizen.net'+paths[3]).searchParams.getAll('id[]')).toEqual(['instance1','i0','i1']);
+ });
  test('missing or truncated evidence, blocked relay IDs and retired authority fail closed',async()=>{
    let calls=0;const read=async(p:string)=>{calls++;return answer(p);};
    expect(await revalidateFollowedSources(catalog,config.subscriptions,[tag,tag],policy,read,()=>true,()=>now)).toBeNull();
@@ -36,14 +52,18 @@ describe('targeted followed receipt authority',()=>{
    const sorted=[...config.subscriptions].sort(),candidate={objectId:'https://example.org/posts/1',actorId:'https://example.org/users/a',handle:'a@example.org',statusId:'p1',observedAt:'2026-12-07T00:00:00Z'};
    const member={identity:indexedIdentity(candidate.objectId),continuity:h('e'),candidate};
    const receipt=mintFollowedOwnerJournalReceipt(key,scope,h('c'),[{identity:member.identity,continuity:member.continuity,sourceSlot:sorted.indexOf(ia)}],now+90000,now)!;
-   const events:string[]=[];let change=false,reads=0;
-   const deps={now:()=>now,catalog:async()=>{events.push('catalog');reads++;return change&&reads===2?{...catalog,revision:h('f')}:catalog;},membership:async(_c:string,keys:readonly string[],selector?:{relay?:string})=>{events.push('membership');expect(keys).toEqual([member.identity]);expect(selector).toEqual({relay:ia});return {revision:catalog.revision,expiresAt:catalog.expiresAt,members:[member]};}};
+   const events:string[]=[];let change:'none'|'revision'|'identity'|'expiry'='none',reads=0;
+   const deps={now:()=>now,catalog:async()=>{events.push('catalog');reads++;return reads!==2?catalog:change==='revision'?{...catalog,revision:h('f')}:change==='identity'?{...catalog,relays:catalog.relays.map(x=>x.actor===ia?{...x,nativeId:'rebound'}:x)}:change==='expiry'?{...catalog,expiresAt:now+1000}:catalog;},membership:async(_c:string,keys:readonly string[],selector?:{relay?:string})=>{events.push('membership');expect(keys).toEqual([member.identity]);expect(selector).toEqual({relay:ia});return {revision:catalog.revision,expiresAt:catalog.expiresAt,members:[member]};}};
    const read=async(p:string)=>{events.push(p);return answer(p);};
    expect(await redeemFollowedReceipt(key,receipt,h('b'),config,digest,{policy,isCurrent:()=>true},read,deps)).toEqual({state:'reset'});expect(events).toEqual([]);
    expect((await redeemFollowedReceipt(key,receipt,scope,config,digest,{policy,isCurrent:()=>true},read,deps)).state).toBe('delta');
    expect(events).toEqual(['catalog','/api/v1/accounts/lookup?acct=instance-example.org%40relay.fedi.buzz','/api/v1/accounts/relationships?id%5B%5D=instance1','membership','catalog']);
-   events.length=0;reads=0;change=true;
-   expect(await redeemFollowedReceipt(key,receipt,scope,config,digest,{policy,isCurrent:()=>true},read,deps)).toEqual({state:'reset'});
+   for(const mode of ['revision','identity','expiry'] as const){
+     events.length=0;reads=0;change=mode;
+     expect(await redeemFollowedReceipt(key,receipt,scope,config,digest,{policy,isCurrent:()=>true},read,deps)).toEqual({state:'reset'});
+   }
+   events.length=0;reads=0;
+   expect(await redeemFollowedReceipt(key,receipt,scope,{...config,subscriptions:new Set([ta])},digest,{policy,isCurrent:()=>true},read,deps)).toEqual({state:'reset'});expect(events).toEqual([]);
    expect(await redeemViewerFollowedReceipt(receipt,uid(1),uid(2),{access_token:'fixture'} as never,config,digest,{policy,isCurrent:()=>true})).toEqual({state:'reset'});
  });
 });

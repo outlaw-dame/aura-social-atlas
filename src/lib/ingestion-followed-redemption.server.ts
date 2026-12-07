@@ -24,6 +24,9 @@ export async function redeemFollowedReceipt(key:Uint8Array,receipt:string,scope:
   if(!proof||proof.v!==3||proof.scope!==scope||!proof.identities.length||!evidence.isCurrent()||evidence.policy.domainCoverage!=='complete')return reset;
   const current=()=>evidence.isCurrent()&&proof.expiresAt>deps.now();
   try{
+    // Bound before copying; only an operator-owned canonical config may
+    // enter this internal adapter.
+    if(config.subscriptions.size<1||config.subscriptions.size>128)return reset;
     const captured={owner:config.owner,handle:config.handle,subscriptions:new Set(config.subscriptions)};
     const mapping=await followedSourceSlots(captured,digest);
     if(!mapping||!current())return reset;
@@ -49,7 +52,10 @@ export async function redeemFollowedReceipt(key:Uint8Array,receipt:string,scope:
     const latest=validateRelayCatalog(await deps.catalog(digest,captured.subscriptions),captured.subscriptions,deps.now());
     // Equal revision is necessary but not sufficient if identity freshness
     // expired naturally; compare the exact targeted mapping as well.
-    const sameTarget=(a:RelayCatalog,b:RelayCatalog)=>requested.every(x=>a.relays.find(y=>y.actor===x.actor)?.nativeId===b.relays.find(y=>y.actor===x.actor)?.nativeId);
+    const sameTarget=(a:RelayCatalog,b:RelayCatalog)=>{
+      const before=new Map(a.relays.map(y=>[y.actor,y.nativeId])),after=new Map(b.relays.map(y=>[y.actor,y.nativeId]));
+      return requested.every(x=>before.has(x.actor)&&before.get(x.actor)===after.get(x.actor));
+    };
     return latest&&latest.revision===catalog.revision&&latest.revision===result.revision&&latest.expiresAt>=proof.expiresAt&&sameTarget(catalog,latest)&&live()?result:reset;
   }catch{return reset;}
 }
@@ -61,12 +67,15 @@ export async function redeemViewerFollowedReceipt(receipt:string,owner:string,se
   if(!scope?.active()||!key||!ingestionRelayCatalogEnabled()||scope.cachePartition!==JSON.stringify([owner,grant.cache_generation??null])||config.owner===owner)return reset;
   const proof=verifyOwnerJournalReceipt(key,receipt);
   if(!proof||proof.v!==3||!proof.identities.length)return reset;
+  // Capture the original bearer and generation, not a mutable grant object
+  // shared with a later asynchronous request.
+  const original={access_token:grant.access_token,cache_generation:grant.cache_generation};
   const {accountKey}=await import('./fedizen-rate-limit');
-  if(await accountKey(grant.access_token)!==scope.account)return reset;
-  const current=()=>scope.active()&&currentOwnerReadDispatch()===scope&&ownerJournalKeyMatches(key)&&ingestionRelayCatalogEnabled()&&evidence.isCurrent();
+  if(await accountKey(original.access_token)!==scope.account)return reset;
+  const current=()=>scope.active()&&currentOwnerReadDispatch()===scope&&grant.access_token===original.access_token&&grant.cache_generation===original.cache_generation&&ownerJournalKeyMatches(key)&&ingestionRelayCatalogEnabled()&&evidence.isCurrent();
   if(!current()||evidence.policy.domainCoverage!=='complete')return reset;
-  const signedScope=await scopeForOwnerJournal(key,owner,session,grant,digest,evidence.policy,'index-followed');
+  const signedScope=await scopeForOwnerJournal(key,owner,session,original,digest,evidence.policy,'index-followed');
   if(!signedScope||signedScope!==proof.scope||!current())return reset;
   const {fedizenGet}=await import('./fedizen.server');
-  return redeemFollowedReceipt(key,receipt,signedScope,config,digest,{policy:evidence.policy,isCurrent:current},path=>fedizenGet(grant.access_token,path,{freshProvider:true,background:true}));
+  return redeemFollowedReceipt(key,receipt,signedScope,config,digest,{policy:evidence.policy,isCurrent:current},path=>fedizenGet(original.access_token,path,{freshProvider:true,background:true}));
 }
