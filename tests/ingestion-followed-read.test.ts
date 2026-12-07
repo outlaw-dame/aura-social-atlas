@@ -19,7 +19,7 @@ describe('verified followed-source read composition',()=>{
    const native={id:c.statusId,uri:c.objectId,url:c.objectId,visibility:'public',content:'<p>Original garden discussion.</p>',created_at:'2026-12-06T00:00:00Z',
      account:{id:'author1',acct:c.handle,username:'a',display_name:'A',uri:c.actorId},
      tags:[{name:'Gardening'}],media_attachments:[{type:'image',url:'https://example.org/media/1.png',description:'Filter this description'}],
-     card:{url:'https://news.example/story',title:'A garden story',description:'A sufficiently detailed preview description for the story.'}};
+     card:{url:'https://example.net/story',title:'A garden story',description:'A sufficiently detailed preview description for the story.'}};
    const verification={sources:[tag],limited:false,expiresAt:now+120000,confirm:async()=>({sources:[tag],limited:false}),stillCurrent:async()=>true};
    const deps={enabled:()=>true,index:async()=>({candidates:[c],limited:false,next:null})};
    const run=(row:unknown,p=policy)=>composeFollowedIngestionRead(cfg,subs,owner,verification,{policy:p,isCurrent:()=>true},async()=>({status:200,data:[row]}),()=>now,deps);
@@ -27,6 +27,7 @@ describe('verified followed-source read composition',()=>{
    expect(positive?.result.items[0]?.subject).toMatchObject({statusId:'p1',authorId:'author1',visibility:'public',tags:['Gardening'],alt:['Filter this description']});
    expect(positive?.result.sync).toBeUndefined();
    for(const row of [{...native,tags:[{name:'GardeningTips'}]},{...native,visibility:'private'},{...native,id:'other'}])expect((await run(row))?.result.items).toEqual([]);
+   expect((await run({...native,card:{...native.card,url:'https://news.example/story'}}))?.result.items).toEqual([]);
    expect((await run(native,{...policy,blockedIds:['author1']}))?.result.items).toEqual([]);
    expect((await run(native,{...policy,blockedDomains:['example.org']}))?.result.items).toEqual([]);
  });
