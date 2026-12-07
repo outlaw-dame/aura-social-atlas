@@ -18,7 +18,8 @@ const OWNER=/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f
 const sourceOrder=(a:Source,b:Source)=>{const x=discoverySelectionKey(a),y=discoverySelectionKey(b);return x<y?-1:x>y?1:0;};
 const record=(v:unknown):v is Record<string,unknown>=>!!v&&typeof v==='object'&&!Array.isArray(v);
 type CurrentFollowEvidence={tags:unknown;tagsComplete:boolean;relayAccounts:unknown;relationships:unknown;relationsComplete:boolean};
-type FollowedPlan={sources:Source[];limited:boolean};
+export type FollowedPlan={sources:Source[];limited:boolean};
+export type FollowedWindowDependencies={enabled:()=>boolean;index:typeof readIngestionIndex;confirm?:(scheduled:readonly Source[])=>Promise<FollowedPlan|null>};
 type Member={candidate:IngestionCandidate;sources:Source[]};
 export type FollowedIngestionWindow={members:Member[];knownSources:number;sampledSources:number;limited:boolean};
 const same=(a:IngestionCandidate,b:IngestionCandidate)=>a.objectId===b.objectId&&a.statusId===b.statusId&&a.actorId===b.actorId&&a.handle.toLowerCase()===b.handle.toLowerCase();
@@ -82,7 +83,7 @@ export function planFollowedIngestionSources(subscriptions:ReadonlySet<string>,e
  * selected sources have distinct candidates. No native fetch, no fallback,
  * no global scan or per-owner persistent cursor. Caller must still hydrate
  * through the viewer and match current native source membership. */
-export async function readFollowedIngestionWindow(config:string,subscriptions:ReadonlySet<string>,plan:FollowedPlan,owner:string,now:number,isCurrent:()=>boolean,deps={enabled:ingestionIndexEnabled,index:readIngestionIndex}):Promise<FollowedIngestionWindow|null>{
+export async function readFollowedIngestionWindow(config:string,subscriptions:ReadonlySet<string>,plan:FollowedPlan,owner:string,now:number,isCurrent:()=>boolean,deps:FollowedWindowDependencies={enabled:ingestionIndexEnabled,index:readIngestionIndex}):Promise<FollowedIngestionWindow|null>{
   if(!deps.enabled()||!isCurrent()||!/^[a-f0-9]{64}$/.test(config)||!OWNER.test(owner)||!Number.isSafeInteger(now)||now<0||!Array.isArray(plan.sources)||typeof plan.limited!=='boolean'||plan.sources.length>INGESTION_MAX_SUBSCRIPTIONS)return null;
   const canonical:Source[]=[];
   const keys=new Set<string>();
@@ -93,13 +94,28 @@ export async function readFollowedIngestionWindow(config:string,subscriptions:Re
   }
   canonical.sort(sourceOrder);
   const slot=Math.floor(now/120_000),count=canonical.length,start=ingestionRotationHash(owner)+slot*FOLLOWED_WINDOW_SOURCES;
-  const sources=Array.from({length:Math.min(count,FOLLOWED_WINDOW_SOURCES)},(_,i)=>canonical[(start+i)%count]!);
+  const scheduled=Array.from({length:Math.min(count,FOLLOWED_WINDOW_SOURCES)},(_,i)=>({source:canonical[(start+i)%count]!,visit:count<=FOLLOWED_WINDOW_SOURCES?slot:Math.floor((start+i)/count)}));
+  let admitted=scheduled,confirmationLimited=false;
+  if(deps.confirm&&scheduled.length){
+    let proof:FollowedPlan|null;
+    try{proof=await deps.confirm(scheduled.map(x=>({...x.source})));}catch{return null;}
+    if(!proof||!isCurrent()||!deps.enabled()||typeof proof.limited!=='boolean'||!Array.isArray(proof.sources)||proof.sources.length>scheduled.length)return null;
+    const offered=new Set(scheduled.map(x=>discoverySelectionKey(x.source))),confirmed=new Set<string>();
+    for(const raw of proof.sources){
+      const source=canonicalDiscoverySelection(raw);if(!source||source.kind==='recent')return null;
+      const key=discoverySelectionKey(source);if(!offered.has(key)||confirmed.has(key))return null;confirmed.add(key);
+    }
+    admitted=scheduled.filter(x=>confirmed.has(discoverySelectionKey(x.source)));
+    confirmationLimited=proof.limited||admitted.length!==scheduled.length;
+  }
+  const sources=admitted.map(x=>x.source);
+  if(!isCurrent()||!deps.enabled())return null;
   const pages=await Promise.all(sources.map(async s=>{
     try{return await deps.index(config,{relay:selectionRelay(s)!,limit:FOLLOWED_WINDOW_PAGE});}catch{return null;}
   }));
   if(!isCurrent()||!deps.enabled()||pages.some(p=>!p))return null;
   const members=new Map<string,Member>(),conflicts=new Set<string>(),queues:IngestionCandidate[][]=[];
-  let limited=plan.limited||sources.length<canonical.length;
+  let limited=plan.limited||confirmationLimited||sources.length<canonical.length;
   for(let i=0;i<pages.length;i++){
     const page=pages[i]!;
     if(page.candidates.length>FOLLOWED_WINDOW_PAGE)return null;
@@ -107,7 +123,7 @@ export async function readFollowedIngestionWindow(config:string,subscriptions:Re
     const s=sources[i];
     // Advance by one on each visit to this source, rather than aliasing
     // candidate rotation with the source-ring stride.
-    const visit=count<=FOLLOWED_WINDOW_SOURCES?slot:Math.floor((start+i)/count);
+    const visit=admitted[i]!.visit;
     const at=page.candidates.length?(ingestionRotationHash(owner+'|'+discoverySelectionKey(s))+visit)%page.candidates.length:0;
     const queue=[...page.candidates.slice(at),...page.candidates.slice(0,at)];
     queues.push(queue);
