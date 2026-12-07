@@ -1,0 +1,80 @@
+import {describe,expect,test} from 'bun:test';
+import {readFileSync} from 'node:fs';
+import {followedSourceSlots} from '../src/lib/ingestion-followed-source-slots.server';
+import {ingestionConfigDigest} from '../src/lib/ingestion-snapshot.server';
+import {ownerJournalScope,mintFollowedOwnerJournalReceipt,verifyOwnerJournalReceipt,projectFollowedOwnerJournal,projectIndexedOwnerJournal} from '../src/lib/ingestion-owner-journal.server';
+import {indexedIdentity,type IndexedMembershipEvidence} from '../src/lib/ingestion-index-membership.server';
+import type {SpotlightModeration} from '../src/lib/spotlight-curation';
+const key=new Uint8Array(32).fill(11),now=1800000000000,h=(c:string)=>c.repeat(64),uid=(n:number)=>'00000000-0000-4000-8000-'+String(n).padStart(12,'0');
+const policy:SpotlightModeration={domainCoverage:'complete',blockedHandles:[],mutedHandles:[],blockedIds:[],mutedIds:[],blockedDomains:[]};
+const ctx={owner:uid(1),session:uid(2),generation:uid(3),grantHash:h('a'),config:h('b'),policy};
+const scope=ownerJournalScope(key,{...ctx,mode:'index-followed'})!,expiry=now+90000,revision=h('c'),next=h('d');
+const candidate=(n:number)=>({objectId:'https://example.org/posts/'+n,actorId:'https://example.org/users/a',handle:'a@example.org',statusId:'p'+n,observedAt:'2026-12-07T00:00:00Z'});
+const members=[1,2,3].map(n=>({identity:indexedIdentity(candidate(n).objectId),continuity:h('e'),candidate:candidate(n)}));
+const proof=members.map((m,i)=>({identity:m.identity,continuity:m.continuity,sourceSlot:i===2?127:0}));
+const token=()=>mintFollowedOwnerJournalReceipt(key,scope,revision,proof,expiry,now)!;
+const evidence=(slot:number,rev=next):IndexedMembershipEvidence=>({revision:rev,expiresAt:expiry,members:slot===0?members.slice(0,2):members.slice(2)});
+describe('followed-only compact withdrawal receipt',()=>{
+ test('maximal three-object proof fits current envelope, isolated mode/owner/config and malformed slots rejected',()=>{
+   const receipt=token();expect(receipt.length).toBeLessThanOrEqual(1024);
+   const parsed=verifyOwnerJournalReceipt(key,receipt,now);expect(parsed?.v).toBe(3);
+   if(parsed?.v!==3)throw Error('proof version');expect(parsed.sourceSlots).toEqual([0,0,127]);
+   expect(scope).not.toBe(ownerJournalScope(key,{...ctx,mode:'index-recent'}));
+   expect(scope).not.toBe(ownerJournalScope(key,{...ctx,owner:uid(9),mode:'index-followed'}));
+   expect(scope).not.toBe(ownerJournalScope(key,{...ctx,config:h('f'),mode:'index-followed'}));
+   expect(ownerJournalScope(key,{...ctx,mode:'index-followed',selection:{kind:'tag',tag:'test'}})).toBeNull();
+   for(const slot of [-1,128,0.5,'1'])expect(mintFollowedOwnerJournalReceipt(key,scope,revision,[{...proof[0],sourceSlot:slot as number}],expiry,now)).toBeNull();
+   expect(verifyOwnerJournalReceipt(key,receipt.slice(0,-1)+(receipt.endsWith('a')?'b':'a'),now)).toBeNull();
+ });
+ test('verify exact original sources before grouped targeted membership reads; no cross-mode replay',async()=>{
+   const calls:{slot:number;keys:readonly string[]}[]=[];let confirms=0;
+   const read=async(slot:number,keys:readonly string[])=>{calls.push({slot,keys});return evidence(slot);};
+   const confirm=async(slots:readonly number[])=>{confirms++;expect(slots).toEqual([0,127]);return [127];};
+   const wrong=ownerJournalScope(key,{...ctx,mode:'index-recent'})!;
+   expect(await projectFollowedOwnerJournal(key,token(),wrong,()=>true,confirm,read,()=>now)).toEqual({state:'reset'});
+   expect(await projectIndexedOwnerJournal(key,token(),scope,()=>true,async()=>{throw Error('wrong mode');},()=>now)).toEqual({state:'reset'});
+   expect(confirms).toBe(0);expect(calls).toEqual([]);
+   const result=await projectFollowedOwnerJournal(key,token(),scope,()=>true,confirm,read,()=>now);
+   expect(result.state).toBe('delta');if(result.state!=='delta')throw Error('delta missing');
+   expect(result.withdraw).toEqual(members.slice(0,2).map(m=>m.identity));expect(result.revision).toBe(next);
+   expect(calls).toEqual([{slot:127,keys:[members[2].identity]}]);expect(confirms).toBe(1);
+   const after=verifyOwnerJournalReceipt(key,result.receipt,now);
+   expect(after?.expiresAt).toBe(expiry);if(after?.v!==3)throw Error('proof');expect(after.sourceSlots).toEqual([127]);expect(after.identities).toEqual([members[2].identity]);
+ });
+ test('unavailable, unexpected, duplicate source, inconsistent revision or lost authority fail closed',async()=>{
+   let reads=0;
+   const read=async(slot:number)=>{reads++;return evidence(slot);};
+   for(const allowed of [null,[],[1],[0,0]])expect(await projectFollowedOwnerJournal(key,token(),scope,()=>true,async()=>allowed,read,()=>now)).toEqual({state:'reset'});
+   expect(reads).toBe(0);
+   expect(await projectFollowedOwnerJournal(key,token(),scope,()=>true,async()=>[0,127],async slot=>evidence(slot,slot===0?next:h('f')),()=>now)).toEqual({state:'reset'});
+   expect(await projectFollowedOwnerJournal(key,token(),scope,()=>true,async()=>[127],async slot=>evidence(slot,revision),()=>now)).toEqual({state:'reset'});
+   let current=true;
+   expect(await projectFollowedOwnerJournal(key,token(),scope,()=>current,async()=>{current=false;return [0,127];},read,()=>now)).toEqual({state:'reset'});expect(reads).toBe(0);
+   expect(await projectFollowedOwnerJournal(key,token(),scope,()=>true,async()=>[0,127],async slot=>({...evidence(slot),expiresAt:expiry-1}),()=>now)).toEqual({state:'reset'});
+ });
+});
+
+test('slot mapping recomputes exact config digest, is canonical, copied and bounded',async()=>{
+  const actors=['https://relay.fedi.buzz/tag/z','https://relay.fedi.buzz/instance/example.org','https://relay.fedi.buzz/tag/a'];
+  const config={owner:uid(1),handle:'ingestion@fedizen.net',subscriptions:new Set(actors)};
+  const digest=await ingestionConfigDigest(config);
+  const mapping=await followedSourceSlots(config,digest);
+  expect(mapping?.resolve(0)).toEqual({slot:0,actor:actors[1],selection:{kind:'instance',host:'example.org'}});
+  expect(mapping?.slotFor({kind:'tag',tag:'z'})).toBe(2);
+  expect(mapping?.slotFor({kind:'recent'})).toBeNull();expect(mapping?.slotFor({kind:'tag',tag:'unknown'})).toBeNull();
+  for(const bad of [-1,3,128,0.5,'0',null])expect(mapping?.resolve(bad)).toBeNull();
+  const reordered=await followedSourceSlots({...config,subscriptions:new Set([...actors].reverse())},digest);
+  expect(reordered?.resolve(0)).toEqual(mapping?.resolve(0));
+  const returned=mapping!.resolve(0)!;if(returned.selection.kind==='instance')returned.selection.host='evil.example';
+  expect(mapping?.resolve(0)?.selection).toEqual({kind:'instance',host:'example.org'});
+  config.subscriptions.add('https://relay.fedi.buzz/tag/new');
+  expect(await followedSourceSlots(config,digest)).toBeNull();expect(mapping?.resolve(0)?.actor).toBe(actors[1]);
+  expect(await followedSourceSlots({...config,owner:uid(8)},digest)).toBeNull();
+  const bad={...config,subscriptions:new Set(['https://evil.example/tag/a'])};
+  expect(await followedSourceSlots(bad,await ingestionConfigDigest(bad))).toBeNull();
+});
+test('existing journal route rejects followed proof before any provider or owner lookup',()=>{
+  const s=readFileSync('src/lib/spotlight.functions.ts','utf8').split('export const getViewerIngestionJournal')[1]!;
+  expect(s).toContain('if(!proof||proof.v===3||(proof.v===2)!==indexed||!proof.identities.length)return reset;');
+  expect(s.indexOf('proof.v===3')).toBeLessThan(s.indexOf('const connected=await tokenFor('));
+});

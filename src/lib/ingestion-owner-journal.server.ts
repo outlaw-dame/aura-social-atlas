@@ -16,8 +16,11 @@ export const OWNER_JOURNAL_RECEIPT_MS=120_000;
 const MAX_RECEIPT_IDS=3,MAX_POLICY_ITEMS=8192,MAX_POLICY_CHARS=262144;
 type RollingProof={v:1;scope:string;revision:string;identities:string[];expiresAt:number};
 type IndexedProof=Omit<RollingProof,'v'>&{v:2;continuities:string[]};
-type Proof=RollingProof|IndexedProof;
-export type OwnerJournalMode='rolling'|'index-recent'|'index-selection';
+type FollowedProof=Omit<IndexedProof,'v'>&{v:3;sourceSlots:number[]};
+type Proof=RollingProof|IndexedProof|FollowedProof;
+export type OwnerJournalMode='rolling'|'index-recent'|'index-selection'|'index-followed';
+export type ProvenFollowedIdentity=ProvenIndexIdentity&{sourceSlot:number};
+const validSourceSlot=(v:unknown):v is number=>typeof v==='number'&&Number.isInteger(v)&&v>=0&&v<128;
 export type OwnerJournalResponse=
   |{state:'reset'}
   |{state:'current';revision:string}
@@ -42,13 +45,15 @@ export function ownerJournalScope(key:Uint8Array,input:{owner:unknown;session:un
     if(!selected||selected.kind==='recent')return null;
     return mac(key,'atlas-owner-journal-scope-index-selection-v2',JSON.stringify([...base,discoverySelectionKey(selected)]));
   }
+  if(mode==='index-followed')return input.selection===undefined?mac(key,'atlas-owner-journal-scope-index-followed-v3',JSON.stringify(base)):null;
   if((mode!=='rolling'&&mode!=='index-recent')||input.selection!==undefined)return null;
   return mac(key,mode==='rolling'?'atlas-owner-journal-scope-v1':'atlas-owner-journal-scope-index-recent-v2',JSON.stringify(base));
 }
 function validProof(value:unknown,now:number):value is Proof{
   return record(value)&&((value.v===1&&Object.keys(value).length===5&&!('continuities' in value))||
-    (value.v===2&&Object.keys(value).length===6&&Array.isArray(value.identities)&&Array.isArray(value.continuities)&&
-      value.continuities.length===value.identities.length&&value.continuities.length<=MAX_RECEIPT_IDS&&value.continuities.every(hash)))&&hash(value.scope)&&hash(value.revision)&&
+    (((value.v===2&&Object.keys(value).length===6&&!('sourceSlots' in value))||
+      (value.v===3&&Object.keys(value).length===7&&Array.isArray(value.sourceSlots)&&Array.isArray(value.identities)&&value.sourceSlots.length===value.identities.length&&value.sourceSlots.length<=MAX_RECEIPT_IDS&&value.sourceSlots.every(validSourceSlot)))&&
+      Array.isArray(value.identities)&&Array.isArray(value.continuities)&&value.continuities.length===value.identities.length&&value.continuities.length<=MAX_RECEIPT_IDS&&value.continuities.every(hash)))&&hash(value.scope)&&hash(value.revision)&&
     Array.isArray(value.identities)&&value.identities.length<=MAX_RECEIPT_IDS&&value.identities.every(hash)&&new Set(value.identities).size===value.identities.length&&
     typeof value.expiresAt==='number'&&Number.isSafeInteger(value.expiresAt)&&value.expiresAt>now&&value.expiresAt<=now+OWNER_JOURNAL_RECEIPT_MS;
 }
@@ -69,6 +74,15 @@ export function mintIndexedOwnerJournalReceipt(key:Uint8Array,scope:string,revis
   if(!validKey(key)||!Array.isArray(proven)||!proven.length||proven.length>MAX_RECEIPT_IDS||
     !proven.every(p=>record(p)&&Object.keys(p).length===2&&hash(p.identity)&&hash(p.continuity)))return null;
   const proof:IndexedProof={v:2,scope,revision,identities:proven.map(p=>p.identity),continuities:proven.map(p=>p.continuity),expiresAt};
+  if(!validProof(proof,now))return null;
+  const sealed=seal(key,proof);return sealed.length<=1024?sealed:null;
+}
+/** Source slot is an index in the code-unit-sorted exact configured relay
+ * set, bound by the config digest in the followed-only scope. Exactly one
+ * verified contributing source per identity; no alternate on withdrawal. */
+export function mintFollowedOwnerJournalReceipt(key:Uint8Array,scope:string,revision:string,proven:readonly ProvenFollowedIdentity[],expiresAt:number,now=Date.now()):string|null{
+  if(!validKey(key)||!Array.isArray(proven)||!proven.length||proven.length>MAX_RECEIPT_IDS||!proven.every(p=>record(p)&&Object.keys(p).length===3&&hash(p.identity)&&hash(p.continuity)&&validSourceSlot(p.sourceSlot)))return null;
+  const proof:FollowedProof={v:3,scope,revision,identities:proven.map(p=>p.identity),continuities:proven.map(p=>p.continuity),sourceSlots:proven.map(p=>p.sourceSlot),expiresAt};
   if(!validProof(proof,now))return null;
   const sealed=seal(key,proof);return sealed.length<=1024?sealed:null;
 }
@@ -140,5 +154,54 @@ export async function projectIndexedOwnerJournal(key:Uint8Array,receipt:string,s
     if(!current()||!validProof(next,now()))return reset;
     const sealed=seal(key,next);if(sealed.length>1024)return reset;
     return {state:'delta',previous:proof.revision,revision:projection.revision,withdraw:projection.withdraw,needsRead:true,receipt:sealed};
+  }catch{return reset;}
+}
+
+/** Internal withdrawal projection for a followed-only proof. Current owner
+ * grant, complete policy, matching config and exact signed source slots are
+ * mandatory at the caller. The revalidator must read current native follow
+ * intent and exact account identity, not the durable catalog alone. Its
+ * answer is an exact subset (explicit unfollow may subtract); an unavailable
+ * or ambiguous answer resets. The index read resolves each slot from the
+ * same canonical configured set, never a browser nomination. */
+export async function projectFollowedOwnerJournal(key:Uint8Array,receipt:string,scope:string,isCurrent:()=>boolean,
+  confirm:(slots:readonly number[])=>Promise<readonly number[]|null>,
+  read:(slot:number,keys:readonly string[])=>Promise<IndexedMembershipEvidence|null>,now=Date.now):Promise<OwnerJournalResponse>{
+  const reset:OwnerJournalResponse={state:'reset'};
+  const proof=verifyOwnerJournalReceipt(key,receipt,now());
+  if(!proof||proof.v!==3||proof.scope!==scope||!proof.identities.length||!isCurrent())return reset;
+  const current=()=>isCurrent()&&proof.expiresAt>now();
+  const groups=new Map<number,ProvenIndexIdentity[]>();
+  for(let i=0;i<proof.identities.length;i++){
+    const slot=proof.sourceSlots[i]!,group=groups.get(slot)??[];
+    group.push({identity:proof.identities[i]!,continuity:proof.continuities[i]!});groups.set(slot,group);
+  }
+  try{
+    const allowed=await confirm([...groups.keys()]);
+    if(!current()||!Array.isArray(allowed)||allowed.length>groups.size||new Set(allowed).size!==allowed.length||!allowed.every(slot=>validSourceSlot(slot)&&groups.has(slot)))return reset;
+    const confirmed=new Set(allowed);
+    // Without any current source, no membership query or synthetic revision.
+    if(!confirmed.size)return reset;
+    const survivors=new Set<string>();
+    let revision:string|undefined;
+    for(const [slot,proven] of groups){
+      if(!confirmed.has(slot))continue;
+      if(!current())return reset;
+      const evidence=await read(slot,proven.map(p=>p.identity));
+      if(!current()||!evidence||evidence.expiresAt<proof.expiresAt)return reset;
+      const projection=projectIndexedWithdrawals(proof.revision,proven,evidence,now());
+      if(projection.state==='reset'||(revision!==undefined&&revision!==projection.revision))return reset;
+      revision=projection.revision;
+      for(const p of projection.state==='current'?proven:projection.survivors)survivors.add(p.identity);
+    }
+    if(!current()||!revision)return reset;
+    const withdraw=proof.identities.filter(id=>!survivors.has(id));
+    if(revision===proof.revision)return withdraw.length?reset:{state:'current',revision};
+    const kept=proof.identities.flatMap((identity,i)=>survivors.has(identity)?[{identity,continuity:proof.continuities[i]!,sourceSlot:proof.sourceSlots[i]!}]:[]);
+    // An empty next proof is not useful for further redemption. Reset and
+    // let the existing caller withdraw the whole prior result.
+    if(!kept.length)return reset;
+    const sealed=mintFollowedOwnerJournalReceipt(key,scope,revision,kept,proof.expiresAt,now());
+    return sealed&&current()?{state:'delta',previous:proof.revision,revision,withdraw,needsRead:true,receipt:sealed}:reset;
   }catch{return reset;}
 }
