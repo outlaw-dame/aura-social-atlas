@@ -230,6 +230,9 @@ export const getViewerIngestionSpotlight = createServerFn({method:'POST'})
     const connected=await tokenFor(context.userId);
     if(!connected)return {items:[],moderation:null};
     const {ownerPersonalRead}=await import('./owner-personal-read.server');
+    // Load metadata finalizer before the owner batch; no new await after
+    // the outer witness check to verify optional receipt state.
+    const finalize=followed?(await import('./ingestion-followed-issuance.server')).finalizeFollowedReceipt:null;
     const authorized=await ownerPersonalRead<IngestionSpotlightResult>(context.userId, connected, async ()=>{
       const {readDiscoveryOwnerPolicy}=await import('./discovery-owner-policy.server');
       const evidence=await readDiscoveryOwnerPolicy(context.userId,connected);
@@ -272,7 +275,7 @@ export const getViewerIngestionSpotlight = createServerFn({method:'POST'})
     });
     // Recheck followed gate after the outer SQL witness postflight as well.
     if(followed&&(!ingestionFollowedFeedEnabled()||!ownerWitnessEnabled()||!sharedFedizenBudgetEnabled()))return empty;
-    return authorized.ok ? authorized.value : {items:[],moderation:null};
+    return authorized.ok?(finalize?finalize(authorized.value):authorized.value):empty;
   });
 
 /** A short-lived receipt proves only that these identities were previously

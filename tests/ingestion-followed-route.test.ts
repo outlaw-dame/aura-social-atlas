@@ -3,6 +3,9 @@ import {readFileSync} from 'node:fs';
 import {ingestionFeedIntentSchema,ingestionJournalIntentSchema} from '../src/lib/ingestion-feed-intent';
 import {ingestionFollowedFeedEnabled} from '../src/lib/ingestion-snapshot.server';
 import {sameFollowedCatalog} from '../src/lib/ingestion-followed-authority.server';
+import {finalizeFollowedReceipt} from '../src/lib/ingestion-followed-issuance.server';
+import {mintFollowedOwnerJournalReceipt} from '../src/lib/ingestion-owner-journal.server';
+import type {IngestionSpotlightResult} from '../src/lib/ingestion-spotlight';
 const owner='00000000-0000-4000-8000-000000000001';
 describe('authenticated followed feed intent',()=>{
  test('strict explicit followed mode is exclusive and cannot nominate source proof',()=>{
@@ -47,4 +50,19 @@ describe('authenticated followed feed intent',()=>{
    expect(journal).toContain('proof.v!==3');
    expect(journal).toContain('redeemViewerFollowedReceipt(data.receipt,context.userId,context.claims.session_id,connected,config,configDigest');
  });
+});
+
+test('postflight retirement strips receipt and all identity hashes without altering ordinary content',()=>{
+ const key=new Uint8Array(32).fill(7),now=1800000000000,h=(c:string)=>c.repeat(64),scope=h('a'),revision=h('b'),identity=h('c'),expiresAt=now+1000;
+ const receipt=mintFollowedOwnerJournalReceipt(key,scope,revision,[{identity,continuity:h('d'),sourceSlot:0}],expiresAt,now)!;
+ const item={item:{id:'story',source:'Bonfire' as const,title:'Story',description:'Text',url:'https://example.net/story',provider:'example.net'},subject:{id:'subject',statusId:'p1',paragraphs:['Text']}};
+ const result:IngestionSpotlightResult={items:[{...item,identityHash:identity}],moderation:true,sync:{scope,revision,expiresAt,receipt}};
+ const ordinary={items:[item],moderation:true};
+ expect(finalizeFollowedReceipt(result,key,now)).toBe(result);
+ expect(finalizeFollowedReceipt(result,key,expiresAt)).toEqual(ordinary);
+ expect(finalizeFollowedReceipt(result,new Uint8Array(32).fill(8),now)).toEqual(ordinary);
+ expect(finalizeFollowedReceipt(result,null,now)).toEqual(ordinary);
+ expect(finalizeFollowedReceipt({...result,sync:{...result.sync!,revision:h('f')}},key,now)).toEqual(ordinary);
+ expect(finalizeFollowedReceipt({...result,items:[{...item,identityHash:h('f')}]},key,now)).toEqual(ordinary);
+ expect(finalizeFollowedReceipt({...result,sync:undefined},key,now)).toEqual(ordinary);
 });

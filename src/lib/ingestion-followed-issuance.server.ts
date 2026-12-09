@@ -2,7 +2,7 @@
  * authority to hydrate or display content. Only the exact pre-hydration
  * plan, one confirmed source per identity, can contribute signed proof. */
 import {bindVerifiedEntries,exactCandidate,ownerJournalKey,scopeForOwnerJournal,ownerJournalKeyMatches} from './ingestion-owner-journal-runtime.server';
-import {mintFollowedOwnerJournalReceipt,OWNER_JOURNAL_RECEIPT_MS,type ProvenFollowedIdentity} from './ingestion-owner-journal.server';
+import {mintFollowedOwnerJournalReceipt,verifyOwnerJournalReceipt,OWNER_JOURNAL_RECEIPT_MS,type ProvenFollowedIdentity} from './ingestion-owner-journal.server';
 import {followedSourceSlots} from './ingestion-followed-source-slots.server';
 import {followedRelayPolicy} from './ingestion-followed-authority.server';
 import {eligibleIngestionHints,MAX_NEW_HYDRATIONS} from './ingestion-hydration.server';
@@ -100,4 +100,19 @@ export async function completeFollowedOwnerJournal(capture:Capture|null,ordinary
     const receipt=mintFollowedOwnerJournalReceipt(capture.key,capture.scope,capture.revision,identities.map(id=>proven.get(id)!),expiresAt,now);
     return receipt&&current()?{...ordinary,items,sync:{scope:capture.scope,revision:capture.revision,expiresAt,receipt}}:ordinary;
   }catch{return ordinary;}
+}
+
+/** Last synchronous metadata check after the owner SQL postflight. Receipt
+ * expiry/key retirement must not leave identity hashes behind. The ordinary
+ * response has its own authorization fence, independent of this proof. */
+export function finalizeFollowedReceipt(result:IngestionSpotlightResult,key:Uint8Array|null=ownerJournalKey(),now=Date.now()):IngestionSpotlightResult{
+  const sync=result.sync;
+  if(!sync&&!result.items.some(x=>x.identityHash!==undefined))return result;
+  const proof=key&&sync?verifyOwnerJournalReceipt(key,sync.receipt,now):null;
+  if(proof?.v===3&&sync&&proof.scope===sync.scope&&proof.revision===sync.revision&&proof.expiresAt===sync.expiresAt){
+    const actual=new Set(result.items.flatMap(x=>x.identityHash===undefined?[]:[x.identityHash]));
+    if(actual.size===proof.identities.length&&proof.identities.every(id=>actual.has(id)))return result;
+  }
+  const {sync: _retired,...ordinary}=result;
+  return {...ordinary,items:ordinary.items.map(({identityHash:_identity,...entry})=>entry)};
 }
