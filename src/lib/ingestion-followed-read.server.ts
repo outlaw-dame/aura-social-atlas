@@ -1,6 +1,5 @@
-/** Internal composition of verified follows, fair index windows and native
- * viewer hydration. No route or receipt is added here: follow intent must
- * be revalidated at redemption before multi-source receipts can be issued. */
+/** Composition of verified follows, fair index windows and native viewer
+ * hydration. The authenticated route supplies optional receipt context. */
 import {openFollowedSourceVerification} from './ingestion-followed-authority.server';
 import {readFollowedIngestionWindow,matchesFollowedIngestionMember,type FollowedWindowDependencies,type FollowedPlan} from './ingestion-followed-window.server';
 import {hydrateIngestionCandidates} from './ingestion-hydration.server';
@@ -32,7 +31,12 @@ export async function composeFollowedIngestionRead(config:string,subscriptions:R
     const ordinary:IngestionSpotlightResult={items:ingestionSpotlightEntries(rows),moderation:true,sourceUnavailable:hydrated.unavailable,coverageLimited:window.limited||hydrated.limited||rows.length!==hydrated.rows.length};
     const result=await completeFollowedOwnerJournal(capture,ordinary,rows,{policy:evidence.policy,isCurrent:current});
     if(!current()||!await verification.stillCurrent()||!current())return null;
-    return {result,knownSources:window.knownSources,sampledSources:window.sampledSources};
+    // The final authority await may cross receipt expiry or key rotation.
+    // Strip optional metadata rather than return a retired receipt.
+    const {ownerJournalKeyMatches}=await import('./ingestion-owner-journal-runtime.server');
+    if(!current())return null;
+    const published=result.sync&&(!capture||result.sync.expiresAt<=now()||!ownerJournalKeyMatches(capture.key))?ordinary:result;
+    return {result:published,knownSources:window.knownSources,sampledSources:window.sampledSources};
   }catch{return null;}
 }
 /** Must be called under ownerPersonalRead; never use an ingestion grant for
