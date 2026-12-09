@@ -36,7 +36,7 @@ export function bindOwnerJournalReceipt(key:Uint8Array,scope:string,ordinary:Ing
 }
 /** Exact native row and source checks shared by rolling and indexed issue.
  * Duplicate native IDs are ambiguous even if one row has no membership. */
-function bindVerifiedEntries(ordinary:IngestionSpotlightResult,rows:readonly Record<string,unknown>[],candidates:readonly IngestionCandidate[],policy:SpotlightModeration){
+export function bindVerifiedEntries(ordinary:IngestionSpotlightResult,rows:readonly Record<string,unknown>[],candidates:readonly IngestionCandidate[],policy:SpotlightModeration){
   const byUri=new Map(candidates.map(c=>[c.objectId,c]));
   const counts=new Map<string,number>();
   for(const row of rows)if(typeof row.id==='string')counts.set(row.id,(counts.get(row.id)??0)+1);
@@ -93,7 +93,7 @@ export async function completeRollingOwnerJournal(capture:RollingJournalCapture|
 type IndexedCapture={key:Uint8Array;config:string;scope:string;keys:string[];evidence:IndexedMembershipEvidence;selection:DiscoverySelection};
 type IndexedDeps={key:()=>Uint8Array|null;enabled:()=>boolean;read:typeof readIndexedMembership;scope:typeof scopeForOwnerJournal;now:()=>number};
 const indexedDeps:IndexedDeps={key:ownerJournalKey,enabled:ingestionIndexJournalEnabled,read:readIndexedMembership,scope:scopeForOwnerJournal,now:Date.now};
-const exactCandidate=(a:IngestionCandidate,b:IngestionCandidate)=>a.objectId===b.objectId&&a.actorId===b.actorId&&a.statusId===b.statusId&&a.handle===b.handle;
+export const exactCandidate=(a:IngestionCandidate,b:IngestionCandidate)=>a.objectId===b.objectId&&a.actorId===b.actorId&&a.statusId===b.statusId&&a.handle===b.handle;
 /** Capture the bounded moderated plan; selected topics bind their own
  * exact relay and HMAC scope. The route admits approved sources first. */
 export async function captureIndexedOwnerJournal(config:string,owner:string,session:unknown,grant:{access_token:string;cache_generation?:string|null},
