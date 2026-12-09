@@ -7,6 +7,7 @@ import {ingestionSpotlightEntries,type IngestionSpotlightResult} from './ingesti
 import {ingestionRelayCatalogEnabled,readIngestionIndex} from './ingestion-snapshot.server';
 import {currentOwnerReadDispatch} from './owner-read-dispatch.server';
 import {captureFollowedOwnerJournal,completeFollowedOwnerJournal,type FollowedIssueContext} from './ingestion-followed-issuance.server';
+import {ownerJournalKeyMatches} from './ingestion-owner-journal-runtime.server';
 import type {DiscoveryOwnerPolicy} from './discovery-owner-policy.server';
 import type {OwnerConnection} from './fedizen-owner-batch-witness.server';
 type VerifiedWindow=FollowedPlan&{revision?:string;expiresAt:number;stillCurrent:()=>Promise<boolean>;confirm:(scheduled:readonly FollowedPlan['sources'][number][])=>Promise<FollowedPlan|null>};
@@ -33,7 +34,6 @@ export async function composeFollowedIngestionRead(config:string,subscriptions:R
     if(!current()||!await verification.stillCurrent()||!current())return null;
     // The final authority await may cross receipt expiry or key rotation.
     // Strip optional metadata rather than return a retired receipt.
-    const {ownerJournalKeyMatches}=await import('./ingestion-owner-journal-runtime.server');
     if(!current())return null;
     const published=result.sync&&(!capture||result.sync.expiresAt<=now()||!ownerJournalKeyMatches(capture.key))?ordinary:result;
     return {result:published,knownSources:window.knownSources,sampledSources:window.sampledSources};

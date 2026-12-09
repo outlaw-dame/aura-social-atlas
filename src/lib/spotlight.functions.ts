@@ -220,7 +220,7 @@ export const getViewerIngestionSpotlight = createServerFn({method:'POST'})
     if(!config || config.owner===context.userId)return {...empty,items:[]};
     const {ingestionConfigDigest,ingestionIndexJournalEnabled,ingestionFollowedFeedEnabled}=await import('./ingestion-snapshot.server');
     const followed=data.followed===true;
-    if(followed&&!ingestionFollowedFeedEnabled())return empty;
+    if(followed&&(!ingestionFollowedFeedEnabled()||!z.string().uuid().safeParse(context.claims.session_id).success))return empty;
     const {selectIngestionCandidates,approvedDiscoverySelection,matchesCurrentDiscoverySelection}=await import('./ingestion-selection.server');
     const selection=data.selection??{kind:'recent'} as const;
     const indexed=ingestionIndexJournalEnabled();
@@ -270,6 +270,8 @@ export const getViewerIngestionSpotlight = createServerFn({method:'POST'})
       if(ingestionIndexJournalEnabled()!==indexed)return selection.kind==='recent'?ordinary:empty;
       return result;
     });
+    // Recheck followed gate after the outer SQL witness postflight as well.
+    if(followed&&(!ingestionFollowedFeedEnabled()||!ownerWitnessEnabled()||!sharedFedizenBudgetEnabled()))return empty;
     return authorized.ok ? authorized.value : {items:[],moderation:null};
   });
 
@@ -292,7 +294,7 @@ export const getViewerIngestionJournal = createServerFn({method:'POST'})
     const proof=verifyOwnerJournalReceipt(key,data.receipt);
     const indexed=ingestionIndexJournalEnabled();
     if(followed){
-      if(!proof||proof.v!==3||!proof.identities.length||!ingestionFollowedFeedEnabled())return reset;
+      if(!proof||proof.v!==3||!proof.identities.length||!ingestionFollowedFeedEnabled()||!z.string().uuid().safeParse(context.claims.session_id).success)return reset;
       const [{ownerWitnessEnabled},{sharedFedizenBudgetEnabled}]=await Promise.all([import('./fedizen-owner-batch-witness.server'),import('./fedizen-shared-budget.server')]);
       if(!ownerWitnessEnabled()||!sharedFedizenBudgetEnabled())return reset;
     }else if(!proof||proof.v===3||(proof.v===2)!==indexed||!proof.identities.length)return reset;
@@ -331,5 +333,9 @@ export const getViewerIngestionJournal = createServerFn({method:'POST'})
       const {readIngestionJournalAfter}=await import('./ingestion-live-revision.server');
       return projectOwnerJournal(key,data.receipt,scope,current,after=>readIngestionJournalAfter(configDigest,after));
     });
+    if(followed){
+      const [{ownerWitnessEnabled},{sharedFedizenBudgetEnabled}]=await Promise.all([import('./fedizen-owner-batch-witness.server'),import('./fedizen-shared-budget.server')]);
+      if(!ingestionFollowedFeedEnabled()||!ownerWitnessEnabled()||!sharedFedizenBudgetEnabled()||!ownerJournalKeyMatches(key)||proof.expiresAt<=Date.now())return reset;
+    }
     return authorized.ok?authorized.value:reset;
   });

@@ -39,6 +39,7 @@ describe('authenticated followed feed intent',()=>{
      expect(route).toContain('.middleware([requireSupabaseAuth])');
      expect(route.indexOf('assertFedizenSessionIntent')).toBeLessThan(route.indexOf('await tokenFor('));
      expect(route.indexOf('ingestionFollowedFeedEnabled()')).toBeLessThan(route.indexOf('await tokenFor('));
+     expect(route.indexOf('safeParse(context.claims.session_id)')).toBeLessThan(route.indexOf('await tokenFor('));
      expect(route.indexOf('await readDiscoveryOwnerPolicy')).toBeGreaterThan(route.indexOf('await ownerPersonalRead'));
    }
    expect(feed).toContain('readViewerFollowedIngestion(configDigest,config.subscriptions,context.userId,connected');
