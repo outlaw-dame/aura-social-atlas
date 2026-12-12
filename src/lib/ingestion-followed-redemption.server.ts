@@ -38,7 +38,7 @@ const batchReset:FollowedJournalBatchResponse={state:'reset'};
 /** One coherent catalog, one targeted native confirmation, independently
  * projected receipts. At most six signed identities/three source slots,
  * at most six existing three-key membership RPCs. No hydration or additions. */
-export async function prepareFollowedReceiptBatch(key:Uint8Array,receipts:readonly string[],scope:string,config:Config,digest:string,evidence:DiscoveryOwnerPolicy,read:NativeRead,deps:Dependencies={catalog:readIngestionRelayCatalog,membership:readIndexedMembership,now:Date.now}){
+export async function prepareFollowedReceiptBatch(key:Uint8Array,receipts:readonly string[],scope:string,config:Config,digest:string,evidence:DiscoveryOwnerPolicy,read:NativeRead,deps:Dependencies={catalog:readIngestionRelayCatalog,membership:readIndexedMembership,now:Date.now},requireChanged=false){
   const proofs=inspectFollowedReceipts(key,receipts,deps.now());
   if(!proofs||proofs.some(p=>p.scope!==scope)||!evidence.isCurrent()||evidence.policy.domainCoverage!=='complete')return null;
   const capturedReceipts=[...receipts],minExpiry=Math.min(...proofs.map(p=>p.expiresAt)),maxExpiry=Math.max(...proofs.map(p=>p.expiresAt));
@@ -52,7 +52,7 @@ export async function prepareFollowedReceiptBatch(key:Uint8Array,receipts:readon
     if(entries.some(x=>!x))return null;
     const requested=entries.map(x=>x!);
     const catalog=validateRelayCatalog(await deps.catalog(digest,captured.subscriptions),captured.subscriptions,deps.now());
-    if(!catalog||!current()||catalog.expiresAt<maxExpiry)return null;
+    if(!catalog||!current()||catalog.expiresAt<maxExpiry||(requireChanged&&catalog.revision===proofs[0]!.revision))return null;
     const live=()=>current()&&catalog.expiresAt>deps.now();
     const allowed=await revalidateFollowedSources(catalog,captured.subscriptions,requested.map(x=>x.selection),evidence.policy,read,live,deps.now);
     if(!allowed||!live())return null;

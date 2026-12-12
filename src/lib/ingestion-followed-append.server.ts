@@ -42,7 +42,7 @@ export async function readViewerFollowedAppend(prior:Prior,digest:string,config:
   if(!scope||scope!==prior.proof.scope||!current())return reset;
   const {fedizenGet}=await import('./fedizen.server');
   const read:Parameters<typeof prepareFollowedReceiptBatch>[6]=path=>fedizenGet(original.access_token,path,{freshProvider:true,background:true});
-  const prepared=await prepareFollowedReceiptBatch(prior.key,[prior.receipt],scope,captured,digest,{policy:evidence.policy,isCurrent:current},read);
+  const prepared=await prepareFollowedReceiptBatch(prior.key,[prior.receipt],scope,captured,digest,{policy:evidence.policy,isCurrent:current},read,undefined,true);
   const withdrawal=prepared?.result.windows[0];
   if(!prepared||withdrawal?.state!=='delta'||!prepared.live())return reset;
   // One source confirmation, then existing <=3 hydration plan. The plan's

@@ -5,6 +5,8 @@ import {canonicalSpotlightSource,spotlightSourceIntent,spotlightSourceKey,follow
 import {selectedDiscoveryQueryKey,registerSelectedDiscovery,receiveSelectedDiscovery} from '../src/components/social/selected-discovery-reconciliation';
 import {createIngestionReconciler} from '../src/components/social/ingestion-reconciliation';
 import {startFollowedRefresh} from '../src/components/social/followed-refresh';
+import {projectFollowedIncrement} from '../src/lib/ingestion-journal-client';
+import {admitFollowedRead,type FollowedReadLocks} from '../src/components/social/followed-tab-admission';
 import type {IngestionSpotlightResult} from '../src/lib/ingestion-spotlight';
 const owner='00000000-0000-4000-8000-000000000001',hub='00000000-0000-4000-8000-000000000002',now=100000,h=(c:string)=>c.repeat(64);
 const followed={kind:'followed'} as const,tag={kind:'tag',tag:'followed'} as const;
@@ -147,4 +149,100 @@ test('expiry before the initial read completes retains a recovery deadline',asyn
     expect(timer?.at).toBe(now+120000);
     time=now+120000;timer!.run();expect(reads).toBe(2);
   }finally{r.stop();stop();unsubscribe();qc.clear();}
+});
+
+const replacement:IngestionSpotlightResult={moderation:true,coverageLimited:true,items:[{...data.items[0]!,identityHash:h('d'),item:{...data.items[0]!.item,id:'new'},subject:{...data.items[0]!.subject,id:'new'}}],sync:{scope:h('a'),revision:h('f'),expiresAt:now+110000,receipt:'newproof.'+h('e')}};
+test('incremental replacement must match exact revision and scope and exclude old identities',()=>{
+  const projected=projectFollowedIncrement(data,replacement,h('f'),now)!;
+  expect(projected).toEqual(replacement);expect(projected).not.toBe(replacement);
+  expect(followedReadDeadline(projected,now-1000,now)).toBe(data.sync!.expiresAt);
+  for(const bad of [{...replacement,sync:{...replacement.sync!,scope:h('d')}},{...replacement,sync:{...replacement.sync!,revision:h('a')}},{...replacement,sync:{...replacement.sync!,receipt:data.sync!.receipt}},{...replacement,items:[{...replacement.items[0]!,identityHash:h('c')}]},{...replacement,items:[{...replacement.items[0]!,identityHash:undefined}]},{...replacement,items:[replacement.items[0]!,replacement.items[0]!]},{...replacement,moderation:null},{...replacement,sourceUnavailable:true}]){
+    expect(projectFollowedIncrement(data,bad,h('f'),now)).toBeNull();
+  }
+  expect(projectFollowedIncrement(data,replacement,h('f'),data.sync!.expiresAt)).toBeNull();
+});
+test('incremental replacement uses one request, drops old window synchronously and preserves full refresh deadline',async()=>{
+  const qc=new QueryClient();qc.setQueryData(followKey,data,{updatedAt:now-1000});qc.setQueryData(tagKey,data);
+  let release!:(value:unknown)=>void,reads=0,journals=0,full=0;
+  const observer=new QueryObserver(qc,{queryKey:followKey,queryFn:async()=>{full++;return data;},staleTime:Infinity,structuralSharing:false}),unsubscribe=observer.subscribe(()=>{});
+  const r=createIngestionReconciler(qc,owner,()=>now,{queryKey:followKey,checkpointSlot:'selected',memoryOnly:true,withdrawUnproven:true,current:()=>true,positionCurrent:(rev,pos)=>rev===h('f')&&pos.offset==='batch2',read:async()=>{journals++;return {state:'reset'};},incrementalRead:receipt=>{reads++;expect(receipt).toBe(data.sync!.receipt);return new Promise(resolve=>{release=resolve;});}});
+  try{
+    const task=r.receive(h('f'),{hub,offset:'batch2'});
+    expect(qc.getQueryData<IngestionSpotlightResult>(followKey)?.items).toEqual([]);
+    expect(reads).toBe(1);release(replacement);await task;
+    expect(qc.getQueryData(followKey)).toEqual(replacement);expect(qc.getQueryData(tagKey)).toBe(data);
+    expect(followedReadDeadline(qc.getQueryData(followKey),now-1000,now)).toBe(data.sync!.expiresAt);
+    expect(qc.getQueryState(followKey)?.dataUpdatedAt).toBe(now-1000);
+    expect(journals).toBe(0);expect(full).toBe(0);
+    await r.receive(h('f'),{hub,offset:'batch2'});expect(reads).toBe(1);
+  }finally{r.stop();unsubscribe();qc.clear();}
+});
+test('newer hint, retired owner or full read fences late incremental completion',async()=>{
+  for(const cause of ['hint','retire','full','expiry'] as const){
+    const qc=new QueryClient();qc.setQueryData(followKey,data,{updatedAt:now-1000});
+    const observer=new QueryObserver(qc,{queryKey:followKey,queryFn:async()=>data,staleTime:Infinity,structuralSharing:false}),unsubscribe=observer.subscribe(()=>{});
+    let release!:(value:unknown)=>void,active=true,revision=h('f'),clock=now;
+    const r=createIngestionReconciler(qc,owner,()=>clock,{queryKey:followKey,checkpointSlot:'selected',memoryOnly:true,withdrawUnproven:true,current:()=>active,positionCurrent:rev=>rev===revision,read:async()=>{throw Error('unexpected journal');},incrementalRead:()=>new Promise(resolve=>{release=resolve;})});
+    try{
+      const task=r.receive(h('f'),{hub,offset:'batch2'});
+      if(cause==='hint'){revision=h('e');await r.receive(revision,{hub,offset:'batch3'});}
+      else if(cause==='retire'){active=false;r.stop();}
+      else if(cause==='full')qc.setQueryData(followKey,data,{updatedAt:now});
+      else clock=data.sync!.expiresAt;
+      release(replacement);await task;
+      expect(qc.getQueryData(followKey)).not.toEqual(replacement);
+      if(cause==='full')expect(qc.getQueryData(followKey)).toBe(data);
+      else expect(qc.getQueryData<IngestionSpotlightResult>(followKey)?.items).toEqual([]);
+    }finally{r.stop();unsubscribe();qc.clear();}
+  }
+});
+
+test('chained incremental replacements cannot renew the earliest receipt deadline',()=>{
+  const short={...data,sync:{...data.sync!,expiresAt:now+40000}};
+  const first=projectFollowedIncrement(short,replacement,h('f'),now)!;
+  expect(first.sync!.expiresAt).toBe(replacement.sync!.expiresAt);
+  expect(followedReadDeadline(first,now-1000,now)).toBe(now+40000);
+  const third:IngestionSpotlightResult={...replacement,items:[{...replacement.items[0]!,identityHash:h('a'),item:{...replacement.items[0]!.item,id:'third'},subject:{...replacement.items[0]!.subject,id:'third'}}],sync:{...replacement.sync!,revision:h('e'),receipt:'third.'+h('e'),expiresAt:now+120000}};
+  const second=projectFollowedIncrement(first,third,h('e'),now+30000)!;
+  expect(second).not.toBeNull();expect(followedReadDeadline(second,now-1000,now+30000)).toBe(now+40000);
+  expect(followedReadDeadline(second,now-1000,now+40000)).toBe(now+40000);
+  expect(projectFollowedIncrement(first,third,h('e'),now+40000)).toBeNull();
+});
+
+function peerLocks():FollowedReadLocks{
+  const held=new Set<string>();
+  return {request:async(name,options,callback)=>{
+    expect(options).toEqual({mode:'exclusive',ifAvailable:true});
+    if(held.has(name))return callback(null);
+    held.add(name);try{return await callback({name});}finally{held.delete(name);}
+  }};
+}
+test('cross-tab admission is nonqueued, owner isolated, and does not retry after failure',async()=>{
+  const locks=peerLocks();let release!:(value:string)=>void,reads=0;
+  const first=admitFollowedRead(owner,()=>true,()=>{reads++;return new Promise<string>(resolve=>{release=resolve;});},locks);
+  expect(await admitFollowedRead(owner,()=>true,async()=>{reads++;return 'peer';},locks)).toEqual({admitted:false});
+  expect(await admitFollowedRead(hub,()=>true,async()=>{reads++;return 'other';},locks)).toEqual({admitted:true,value:'other'});
+  release('first');expect(await first).toEqual({admitted:true,value:'first'});
+  expect(await admitFollowedRead(owner,()=>true,async()=>{reads++;throw Error('provider failure');},locks)).toEqual({admitted:true,value:null});
+  expect(reads).toBe(3);
+  const broken:FollowedReadLocks={request:async(_name,_options,callback)=>{await callback({});throw Error('lock transport failed');}};
+  expect(await admitFollowedRead(owner,()=>true,async()=>{reads++;return 'once';},broken)).toEqual({admitted:false});
+  expect(reads).toBe(4);
+  expect(await admitFollowedRead(owner,()=>true,async()=>{reads++;return 'unsupported';},null)).toEqual({admitted:true,value:'unsupported'});
+  expect(reads).toBe(5);
+});
+test('two live Followed controllers share optional admission without copying bodies or scheduling a fallback',async()=>{
+  const locks=peerLocks(),first=new QueryClient(),second=new QueryClient();let release!:(value:unknown)=>void,reads=0,full=0,disk=0;
+  const observers=[first,second].map(qc=>{qc.setQueryData(followKey,data,{updatedAt:now-1000});const o=new QueryObserver(qc,{queryKey:followKey,queryFn:async()=>{full++;return data;},staleTime:Infinity,structuralSharing:false});return o.subscribe(()=>{});});
+  const controllers=[first,second].map(qc=>createIngestionReconciler(qc,owner,()=>now,{queryKey:followKey,checkpointSlot:'selected',withdrawUnproven:true,current:()=>true,positionCurrent:()=>true,locks,storage:{read:async()=>{disk++;return {generation:null,checkpoint:null};},withdraw:async()=>{disk++;return true;},commit:async()=>{disk++;return true;},clear:async()=>{disk++;}},read:async()=>{throw Error('unexpected journal');},incrementalRead:()=>{reads++;return new Promise(resolve=>{release=resolve;});}}));
+  try{
+    const task=controllers[0]!.receive(h('f'),{hub,offset:'batch2'});
+    await controllers[1]!.receive(h('f'),{hub,offset:'batch2'});
+    expect(second.getQueryData<IngestionSpotlightResult>(followKey)?.items).toEqual([]);
+    expect(reads).toBe(1);expect(disk).toBe(1);
+    release(replacement);await task;
+    expect(first.getQueryData(followKey)).toEqual(replacement);
+    expect(second.getQueryData<IngestionSpotlightResult>(followKey)?.moderation).toBeNull();
+    expect(second.getQueryState(followKey)?.dataUpdatedAt).toBe(now-1000);expect(full).toBe(0);
+  }finally{controllers.forEach(r=>r.stop());observers.forEach(stop=>stop());first.clear();second.clear();}
 });

@@ -1,10 +1,12 @@
 import type {QueryClient} from '@tanstack/react-query';
+import {followedReadDeadline} from '@/lib/spotlight-source';
 import type {IngestionSpotlightResult} from '@/lib/ingestion-spotlight';
-import {advanceJournalCheckpoint,journalIdentities,projectBrowserJournal,validDiscoveryPosition,validJournalReceipt,type DiscoveryStreamPosition} from '@/lib/ingestion-journal-client';
+import {advanceJournalCheckpoint,journalIdentities,projectBrowserJournal,projectFollowedIncrement,validDiscoveryPosition,validJournalReceipt,type DiscoveryStreamPosition} from '@/lib/ingestion-journal-client';
 import type {DiscoveryCheckpointSlot} from '@/lib/semantic/index-store';
 import type {DiscoveryCheckpointRead} from '@/lib/semantic/discovery-checkpoint-store';
 import type {DiscoveryCheckpoint} from '@/lib/semantic/discovery-checkpoint';
 import {beginDiscoveryJournal,retireDiscoveryJournal} from './discovery-journal-fence';
+import {admitFollowedRead,type FollowedReadLocks} from './followed-tab-admission';
 const REVISION=/^[a-f0-9]{64}$/;
 export const INGESTION_REFRESH_MS=120_000;
 export const INGESTION_JOURNAL_MIN_MS=30_000;
@@ -34,7 +36,7 @@ type CheckpointStorage={
   withdraw:(owner:string,expected:DiscoveryCheckpointRead,current:()=>boolean)=>Promise<boolean>;
   clear:(owner:string)=>Promise<void>;
 };
-type JournalOptions={read:(receipt:string)=>Promise<unknown>;current:()=>boolean;positionCurrent?:(revision:string,position:DiscoveryStreamPosition)=>boolean;storage?:CheckpointStorage;queryKey?:readonly unknown[];memoryOnly?:boolean;checkpointSlot?:DiscoveryCheckpointSlot;withdrawUnproven?:boolean};
+type JournalOptions={read:(receipt:string)=>Promise<unknown>;locks?:FollowedReadLocks|null;incrementalRead?:(receipt:string)=>Promise<unknown>;current:()=>boolean;positionCurrent?:(revision:string,position:DiscoveryStreamPosition)=>boolean;storage?:CheckpointStorage;queryKey?:readonly unknown[];memoryOnly?:boolean;checkpointSlot?:DiscoveryCheckpointSlot;withdrawUnproven?:boolean};
 const browserStorage=(slot:DiscoveryCheckpointSlot):CheckpointStorage=>({
   read:async(owner,scope)=>(await import('@/lib/semantic/discovery-checkpoint-store')).readDiscoveryCheckpointState(owner,scope,slot),
   commit:async(owner,expected,next,current)=>(await import('@/lib/semantic/discovery-checkpoint-store')).commitDiscoveryCheckpoint(owner,expected,next,current,slot),
@@ -77,7 +79,17 @@ export function createIngestionReconciler(qc:QueryClient,owner:string,now=Date.n
       }
       if(!current())return true;
       let answer:unknown;
-      try{answer=await options.read(sync.receipt);}catch{answer=null;}
+      if(options.withdrawUnproven){
+        const admitted=await admitFollowedRead(owner,current,()=>options.read(sync.receipt),options.locks);
+        if(!current())return true;
+        if(!admitted.admitted){
+          // A peer owns optional admission. Do not delete its shared disk
+          // checkpoint, wait for it, copy its body, or start a fallback read.
+          qc.setQueryData<IngestionSpotlightResult>(queryKey,{items:[],moderation:null,coverageLimited:true},{updatedAt:state.dataUpdatedAt});
+          return true;
+        }
+        answer=admitted.value;
+      }else try{answer=await options.read(sync.receipt);}catch{answer=null;}
       if(!current())return true;
       const projection=projectBrowserJournal(prior,answer,now());
       if(projection.state==='current')return false;
@@ -95,6 +107,51 @@ export function createIngestionReconciler(qc:QueryClient,owner:string,now=Date.n
       // authorization or postpone the ordinary refresh cadence.
       qc.setQueryData<IngestionSpotlightResult>(queryKey,projection.state==='delta'?projection.result:{items:[],moderation:null},{updatedAt:state.dataUpdatedAt});
       await invalidate();
+      return true;
+    }finally{pending=false;read.finish();}
+  }
+  /** New-only mode replaces rather than appends. Use the existing one-flight
+   * and minimum interval; never dispatch both journal and incremental reads.
+   * The old receipt is an exclusion cursor, not authority to retain its cards. */
+  async function replaceIncrementally(hint:string,position?:DiscoveryStreamPosition){
+    const state=qc.getQueryState<IngestionSpotlightResult>(queryKey),prior=state?.data,sync=prior?.sync;
+    if(!options?.incrementalRead||!options.withdrawUnproven||slot!=='selected'||pending||!active()||!prior||!state||
+      !validJournalReceipt(sync,now())||!journalIdentities(prior)?.size||followedReadDeadline(prior,state.dataUpdatedAt,now())<=now()||
+      state.fetchStatus!=='idle'||state.status!=='success'||
+      !qc.getQueryCache().find(exact)?.isActive()||now()<nextJournalAt||!validDiscoveryPosition(position)||
+      !options.positionCurrent?.(hint,position))return false;
+    pending=true;nextJournalAt=now()+INGESTION_JOURNAL_MIN_MS;
+    const read=beginDiscoveryJournal(qc,owner);
+    const updatedAt=state.dataUpdatedAt;
+    // Synchronously remove the old visible window. Preserve its deadline.
+    qc.setQueryData<IngestionSpotlightResult>(queryKey,{items:[],moderation:null,coverageLimited:true},{updatedAt});
+    const marker=qc.getQueryData(queryKey),count=qc.getQueryState(queryKey)?.dataUpdateCount;
+    const current=()=>active()&&read.current()&&last===hint&&options.positionCurrent?.(hint,position)===true&&
+      qc.getQueryCache().find(exact)?.isActive()===true&&qc.getQueryData(queryKey)===marker&&
+      qc.getQueryState(queryKey)?.dataUpdateCount===count&&qc.getQueryState(queryKey)?.dataUpdatedAt===updatedAt&&
+      qc.getQueryState(queryKey)?.fetchStatus==='idle'&&qc.getQueryState(queryKey)?.status==='success'&&
+      followedReadDeadline(prior,updatedAt,now())>now();
+    try{
+      const admitted=await admitFollowedRead(owner,current,async()=>{
+      // Old disk metadata is non-renderable. Compare-and-delete only its
+      // captured exact scope/revision; never overwrite another tab's work.
+      // Optional storage cannot hold the network path indefinitely.
+      if(storage){
+        let timer:ReturnType<typeof setTimeout>|undefined;
+        try{
+          const expected=await Promise.race([storage.read(owner,sync.scope),new Promise<undefined>(resolve=>{timer=setTimeout(()=>resolve(undefined),200);})]);
+          if(current()&&expected?.checkpoint?.revision===sync.revision){
+            void storage.withdraw(owner,expected,current).catch(()=>undefined);
+          }
+        }catch{/* no positive checkpoint from incremental results */}finally{clearTimeout(timer);}
+      }
+      if(!current())return null;
+      return options.incrementalRead!(sync.receipt);
+      },options.locks);
+      if(!current()||!admitted.admitted)return true;
+      const replacement=projectFollowedIncrement(prior,admitted.value,hint,now());
+      if(replacement)qc.setQueryData<IngestionSpotlightResult>(queryKey,replacement,{updatedAt});
+      // No fallback network burst: the unchanged full-read deadline recovers.
       return true;
     }finally{pending=false;read.finish();}
   }
@@ -127,7 +184,10 @@ export function createIngestionReconciler(qc:QueryClient,owner:string,now=Date.n
         return;
       }
       const data=qc.getQueryData<IngestionSpotlightResult>(queryKey);
-      if(data?.sync&&data.sync.revision!==revision&&await applyJournal(revision,position))return;
+      if(data?.sync&&data.sync.revision!==revision){
+        if(options?.incrementalRead){if(await replaceIncrementally(revision,position))return;}
+        else if(await applyJournal(revision,position))return;
+      }
       // Followed authority can change independently of the ordinary index.
       // On a changed hint, no usable proof (including a throttled/pending
       // journal) means withdrawal, not stale display until the next fetch.

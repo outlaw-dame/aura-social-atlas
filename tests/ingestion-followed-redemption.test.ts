@@ -117,3 +117,11 @@ test('prepared withdrawal shares exactly the confirmed source subset with one ap
   expect(await prepared?.verification.confirm([instance])).toBeNull();expect(calls).toBe(2);
   current=false;expect(await prepared?.stillCurrent()).toBe(false);
 });
+
+test('append preparation on same revision skips native and membership work',async()=>{
+  const digest=await ingestionConfigDigest(config),scope=ownerJournalScope(key,{owner:uid(1),session:uid(2),generation:uid(3),grantHash:h('a'),config:digest,policy,mode:'index-followed'})!;
+  const receipt=mintFollowedOwnerJournalReceipt(key,scope,catalog.revision,[{identity:h('1'),continuity:h('2'),sourceSlot:[...config.subscriptions].sort().indexOf(ia)}],now+90000,now)!;
+  let calls=0,membership=0;
+  const result=await prepareFollowedReceiptBatch(key,[receipt],scope,config,digest,{policy,isCurrent:()=>true},async path=>{calls++;return answer(path);},{now:()=>now,catalog:async()=>catalog,membership:async()=>{membership++;return null;}},true);
+  expect(result).toBeNull();expect(calls).toBe(0);expect(membership).toBe(0);
+});
