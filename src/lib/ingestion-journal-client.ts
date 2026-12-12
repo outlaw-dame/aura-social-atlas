@@ -53,3 +53,23 @@ export function advanceJournalCheckpoint(prior:DiscoveryCheckpoint,scope:Ingesti
   const next=applyDiscoveryDelta(prior,projection.delta,position.hub,position.offset,now);
   return next?{...next,needsRead:true}:null;
 }
+
+/** A new-only replacement is not a journal delta and cannot renew the old
+ * window. Do not accept a different scope/revision, reused identity, or
+ * unbound card. This validates transport shape, not device moderation. */
+export function projectFollowedIncrement(prior:IngestionSpotlightResult,answer:unknown,hint:string,now=Date.now()):IngestionSpotlightResult|null{
+  const old=prior.sync,known=journalIdentities(prior);
+  if(!validJournalReceipt(old,now)||!known?.size||!hash(hint)||hint===old.revision||!record(answer)||
+    answer.moderation!==true||answer.sourceUnavailable===true||answer.coverageLimited!==true||
+    !Array.isArray(answer.items)||!answer.items.length||answer.items.length>40||!validJournalReceipt(answer.sync,now)||
+    answer.sync.scope!==old.scope||answer.sync.revision!==hint||answer.sync.receipt===old.receipt)return null;
+  const result=answer as unknown as IngestionSpotlightResult;
+  const ids=journalIdentities(result),cards=new Set<string>(),subjects=new Set<string>();
+  if(!ids?.size||[...ids].some(id=>known.has(id)))return null;
+  for(const entry of result.items){
+    if(!entry.identityHash||!record(entry.item)||!record(entry.subject)||typeof entry.item.id!=='string'||!entry.item.id||
+      typeof entry.subject.id!=='string'||!entry.subject.id||cards.has(entry.item.id)||subjects.has(entry.subject.id))return null;
+    cards.add(entry.item.id);subjects.add(entry.subject.id);
+  }
+  return result;
+}

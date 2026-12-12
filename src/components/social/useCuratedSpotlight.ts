@@ -12,7 +12,7 @@ import type { SpotlightItem } from '@/lib/spotlight';
 import type {IngestionSpotlightResult} from '@/lib/ingestion-spotlight';
 import {spotlightSourceKey,spotlightSourceIntent,followedReadDeadline,type SpotlightSource} from '@/lib/spotlight-source';
 import {semanticJournalSessionEpoch,semanticSessionCurrent} from '@/lib/semantic/session-fence';
-import {spotlightSelectionEnabled,spotlightFollowedEnabled} from './SpotlightSourceControl';
+import {spotlightSelectionEnabled,spotlightFollowedEnabled,spotlightFollowedIncrementEnabled} from './SpotlightSourceControl';
 import {createIngestionReconciler} from './ingestion-reconciliation';
 import {startFollowedRefresh} from './followed-refresh';
 import {registerSelectedDiscovery,selectedDiscoveryQueryKey} from './selected-discovery-reconciliation';
@@ -41,6 +41,7 @@ export function useCuratedSpotlight(selection:SpotlightSource={kind:'recent'}): 
   const journalFn=useServerFn(getViewerIngestionJournal);
   const identity = user?.id;
   const selected=selection.kind!=='recent',followed=selection.kind==='followed';
+  const incremental=followed&&spotlightFollowedIncrementEnabled();
   const epoch=identity?semanticJournalSessionEpoch(identity):null;
   const selectedKey=useMemo(()=>selectedDiscoveryQueryKey(identity,selection,epoch),[identity,spotlightSourceKey(selection),epoch]);
   const {order,setOrder}=useSpotlightOrder(identity);
@@ -116,9 +117,10 @@ export function useCuratedSpotlight(selection:SpotlightSource={kind:'recent'}): 
       queryKey:selectedKey,checkpointSlot:'selected',current,withdrawUnproven:followed,
       positionCurrent:(revision,position)=>{const v=observedDiscoveryPosition(qc,identity);return v?.revision===revision&&v.position.hub===position.hub&&v.position.offset===position.offset;},
       read:receipt=>journalFn({data:{expectedAtlasUserId:identity,receipt,...spotlightSourceIntent(selection)}}),
+      incrementalRead:incremental?receipt=>ingestionFn({data:{expectedAtlasUserId:identity,followed:true,incrementalReceipt:receipt}}):undefined,
     });
     return registerSelectedDiscovery(qc,identity,current,controller);
-  },[qc,identity,epoch,selected,followed,selectedKey,selection,ingestionEnabled,journalFn]);
+  },[qc,identity,epoch,selected,followed,selectedKey,selection,ingestionEnabled,journalFn,incremental,ingestionFn]);
   // Replace (not supplement) the observer interval for Followed. Cache-only
   // journal/expiry writes cannot restart this absolute network-read deadline.
   useEffect(()=>{

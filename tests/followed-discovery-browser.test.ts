@@ -5,6 +5,7 @@ import {canonicalSpotlightSource,spotlightSourceIntent,spotlightSourceKey,follow
 import {selectedDiscoveryQueryKey,registerSelectedDiscovery,receiveSelectedDiscovery} from '../src/components/social/selected-discovery-reconciliation';
 import {createIngestionReconciler} from '../src/components/social/ingestion-reconciliation';
 import {startFollowedRefresh} from '../src/components/social/followed-refresh';
+import {projectFollowedIncrement} from '../src/lib/ingestion-journal-client';
 import type {IngestionSpotlightResult} from '../src/lib/ingestion-spotlight';
 const owner='00000000-0000-4000-8000-000000000001',hub='00000000-0000-4000-8000-000000000002',now=100000,h=(c:string)=>c.repeat(64);
 const followed={kind:'followed'} as const,tag={kind:'tag',tag:'followed'} as const;
@@ -147,4 +148,47 @@ test('expiry before the initial read completes retains a recovery deadline',asyn
     expect(timer?.at).toBe(now+120000);
     time=now+120000;timer!.run();expect(reads).toBe(2);
   }finally{r.stop();stop();unsubscribe();qc.clear();}
+});
+
+const replacement:IngestionSpotlightResult={moderation:true,coverageLimited:true,items:[{...data.items[0]!,identityHash:h('d'),item:{...data.items[0]!.item,id:'new'},subject:{...data.items[0]!.subject,id:'new'}}],sync:{scope:h('a'),revision:h('f'),expiresAt:now+110000,receipt:'newproof.'+h('e')}};
+test('incremental replacement must match exact revision and scope and exclude old identities',()=>{
+  expect(projectFollowedIncrement(data,replacement,h('f'),now)).toBe(replacement);
+  for(const bad of [{...replacement,sync:{...replacement.sync!,scope:h('d')}},{...replacement,sync:{...replacement.sync!,revision:h('a')}},{...replacement,sync:{...replacement.sync!,receipt:data.sync!.receipt}},{...replacement,items:[{...replacement.items[0]!,identityHash:h('c')}]},{...replacement,items:[{...replacement.items[0]!,identityHash:undefined}]},{...replacement,items:[replacement.items[0]!,replacement.items[0]!]},{...replacement,moderation:null},{...replacement,sourceUnavailable:true}]){
+    expect(projectFollowedIncrement(data,bad,h('f'),now)).toBeNull();
+  }
+  expect(projectFollowedIncrement(data,replacement,h('f'),data.sync!.expiresAt)).toBeNull();
+});
+test('incremental replacement uses one request, drops old window synchronously and preserves full refresh deadline',async()=>{
+  const qc=new QueryClient();qc.setQueryData(followKey,data,{updatedAt:now-1000});qc.setQueryData(tagKey,data);
+  let release!:(value:unknown)=>void,reads=0,journals=0,full=0;
+  const observer=new QueryObserver(qc,{queryKey:followKey,queryFn:async()=>{full++;return data;},staleTime:Infinity,structuralSharing:false}),unsubscribe=observer.subscribe(()=>{});
+  const r=createIngestionReconciler(qc,owner,()=>now,{queryKey:followKey,checkpointSlot:'selected',memoryOnly:true,withdrawUnproven:true,current:()=>true,positionCurrent:(rev,pos)=>rev===h('f')&&pos.offset==='batch2',read:async()=>{journals++;return {state:'reset'};},incrementalRead:receipt=>{reads++;expect(receipt).toBe(data.sync!.receipt);return new Promise(resolve=>{release=resolve;});}});
+  try{
+    const task=r.receive(h('f'),{hub,offset:'batch2'});
+    expect(qc.getQueryData<IngestionSpotlightResult>(followKey)?.items).toEqual([]);
+    expect(reads).toBe(1);release(replacement);await task;
+    expect(qc.getQueryData(followKey)).toBe(replacement);expect(qc.getQueryData(tagKey)).toBe(data);
+    expect(qc.getQueryState(followKey)?.dataUpdatedAt).toBe(now-1000);
+    expect(journals).toBe(0);expect(full).toBe(0);
+    await r.receive(h('f'),{hub,offset:'batch2'});expect(reads).toBe(1);
+  }finally{r.stop();unsubscribe();qc.clear();}
+});
+test('newer hint, retired owner or full read fences late incremental completion',async()=>{
+  for(const cause of ['hint','retire','full','expiry'] as const){
+    const qc=new QueryClient();qc.setQueryData(followKey,data,{updatedAt:now-1000});
+    const observer=new QueryObserver(qc,{queryKey:followKey,queryFn:async()=>data,staleTime:Infinity,structuralSharing:false}),unsubscribe=observer.subscribe(()=>{});
+    let release!:(value:unknown)=>void,active=true,revision=h('f'),clock=now;
+    const r=createIngestionReconciler(qc,owner,()=>clock,{queryKey:followKey,checkpointSlot:'selected',memoryOnly:true,withdrawUnproven:true,current:()=>active,positionCurrent:rev=>rev===revision,read:async()=>{throw Error('unexpected journal');},incrementalRead:()=>new Promise(resolve=>{release=resolve;})});
+    try{
+      const task=r.receive(h('f'),{hub,offset:'batch2'});
+      if(cause==='hint'){revision=h('e');await r.receive(revision,{hub,offset:'batch3'});}
+      else if(cause==='retire'){active=false;r.stop();}
+      else if(cause==='full')qc.setQueryData(followKey,data,{updatedAt:now});
+      else clock=data.sync!.expiresAt;
+      release(replacement);await task;
+      expect(qc.getQueryData(followKey)).not.toBe(replacement);
+      if(cause==='full')expect(qc.getQueryData(followKey)).toBe(data);
+      else expect(qc.getQueryData<IngestionSpotlightResult>(followKey)?.items).toEqual([]);
+    }finally{r.stop();unsubscribe();qc.clear();}
+  }
 });
