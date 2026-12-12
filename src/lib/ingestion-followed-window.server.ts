@@ -9,6 +9,7 @@ import {ingestionIndexEnabled,readIngestionIndex} from './ingestion-snapshot.ser
 import {INGESTION_MAX_SUBSCRIPTIONS} from './ingestion-progress';
 import {ingestionRotationHash} from './ingestion-spotlight';
 import type {IngestionCandidate} from './ingestion-candidates';
+import {indexedIdentity,validIndexedKeys} from './ingestion-index-membership.server';
 type Source=Exclude<DiscoverySelection,{kind:'recent'}>;
 export const FOLLOWED_WINDOW_SOURCES=3;
 export const FOLLOWED_WINDOW_PAGE=20;
@@ -146,4 +147,13 @@ export async function readFollowedIngestionWindow(config:string,subscriptions:Re
  * must already have validated public visibility and author/local status ID. */
 export function matchesFollowedIngestionMember(row:Record<string,unknown>,member:Member):boolean{
   return row.uri===member.candidate.objectId&&row.id===member.candidate.statusId&&member.sources.some(s=>matchesCurrentDiscoverySelection(row,s));
+}
+
+/** Negative selection only: omit exact previously signed identities before
+ * receipt capture and native hydration. The remaining fair ordering and
+ * current source membership are unchanged. No client-provided hashes. */
+export function excludePriorFollowedMembers(window:FollowedIngestionWindow,identities:readonly string[]):FollowedIngestionWindow|null{
+  if(!validIndexedKeys(identities)||window.members.length>FOLLOWED_WINDOW_SOURCES*FOLLOWED_WINDOW_PAGE)return null;
+  const excluded=new Set(identities);
+  return {...window,members:window.members.filter(member=>!excluded.has(indexedIdentity(member.candidate.objectId)))};
 }

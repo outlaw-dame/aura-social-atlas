@@ -218,8 +218,13 @@ export const getViewerIngestionSpotlight = createServerFn({method:'POST'})
     const {ingestionConfig}=await import('./ingestion-sampler.server');
     const config=ingestionConfig(process.env);
     if(!config || config.owner===context.userId)return {...empty,items:[]};
-    const {ingestionConfigDigest,ingestionIndexJournalEnabled,ingestionFollowedFeedEnabled}=await import('./ingestion-snapshot.server');
-    const followed=data.followed===true;
+    const {ingestionConfigDigest,ingestionIndexJournalEnabled,ingestionFollowedFeedEnabled,ingestionFollowedIncrementEnabled}=await import('./ingestion-snapshot.server');
+    const followed=data.followed===true,incremental=data.incrementalReceipt!==undefined;
+    if(incremental&&!ingestionFollowedIncrementEnabled())return empty;
+    const increment=incremental?await import('./ingestion-followed-increment.server'):null;
+    const prior=increment?.captureIncrementReceipt(data.incrementalReceipt);
+    if(incremental&&!prior)return empty;
+    const incrementCurrent=()=>!incremental||!!(increment&&prior&&ingestionFollowedIncrementEnabled()&&increment.incrementReceiptCurrent(prior));
     if(followed&&(!ingestionFollowedFeedEnabled()||!z.string().uuid().safeParse(context.claims.session_id).success))return empty;
     const {selectIngestionCandidates,approvedDiscoverySelection,matchesCurrentDiscoverySelection}=await import('./ingestion-selection.server');
     const selection=data.selection??{kind:'recent'} as const;
@@ -241,8 +246,9 @@ export const getViewerIngestionSpotlight = createServerFn({method:'POST'})
       if(followed){
         if(!ingestionFollowedFeedEnabled()||!ownerWitnessEnabled()||!sharedFedizenBudgetEnabled())return empty;
         const {readViewerFollowedIngestion}=await import('./ingestion-followed-read.server');
-        const current=()=>evidence.isCurrent()&&ingestionFollowedFeedEnabled()&&ownerWitnessEnabled()&&sharedFedizenBudgetEnabled();
-        const result=await readViewerFollowedIngestion(configDigest,config.subscriptions,context.userId,connected,{policy:evidence.policy,isCurrent:current},{config,session:context.claims.session_id});
+        const current=()=>evidence.isCurrent()&&ingestionFollowedFeedEnabled()&&ownerWitnessEnabled()&&sharedFedizenBudgetEnabled()&&incrementCurrent();
+        const result=increment&&prior?await increment.readViewerFollowedIncrement(prior,configDigest,config,context.userId,context.claims.session_id,connected,{policy:evidence.policy,isCurrent:current}):
+          await readViewerFollowedIngestion(configDigest,config.subscriptions,context.userId,connected,{policy:evidence.policy,isCurrent:current},{config,session:context.claims.session_id});
         return result&&current()?result.result:{...empty,sourceUnavailable:true};
       }
       const snapshot=await selectIngestionCandidates(configDigest,config.subscriptions,selection);
@@ -275,7 +281,9 @@ export const getViewerIngestionSpotlight = createServerFn({method:'POST'})
     });
     // Recheck followed gate after the outer SQL witness postflight as well.
     if(followed&&(!ingestionFollowedFeedEnabled()||!ownerWitnessEnabled()||!sharedFedizenBudgetEnabled()))return empty;
-    return authorized.ok?(finalize?finalize(authorized.value):authorized.value):empty;
+    if(!incrementCurrent()||!authorized.ok)return empty;
+    const value=finalize?finalize(authorized.value):authorized.value;
+    return incremental&&increment&&prior?increment.finalizeIncrementPage(value,prior):value;
   });
 
 /** A short-lived receipt proves only that these identities were previously
