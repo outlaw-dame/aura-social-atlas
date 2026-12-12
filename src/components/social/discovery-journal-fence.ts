@@ -39,3 +39,20 @@ export function observedDiscoveryPosition(qc:QueryClient,owner:string):ObservedD
 export function clearDiscoveryPosition(qc:QueryClient,owner:string){
   if(positions.get(qc)?.owner===owner)positions.delete(qc);
 }
+
+/** A peer notification may withdraw memory but must not re-delete the
+ * shared IndexedDB checkpoint. QueryCache notifies synchronously during
+ * cancellation/setData. Scope the suppression to that synchronous call
+ * stack only, not its promises or any later genuine policy update. */
+const peerWithdrawals=new WeakMap<QueryClient,Map<string,number>>();
+export function memoryOnlyDiscoveryWithdrawal(qc:QueryClient,owner:string):boolean{
+  return (peerWithdrawals.get(qc)?.get(owner)??0)>0;
+}
+export function withMemoryOnlyDiscoveryWithdrawal<T>(qc:QueryClient,owner:string,run:()=>T):T{
+  let owners=peerWithdrawals.get(qc);if(!owners){owners=new Map();peerWithdrawals.set(qc,owners);}
+  const depth=owners.get(owner)??0;owners.set(owner,depth+1);
+  try{return run();}finally{
+    if(depth)owners.set(owner,depth);else owners.delete(owner);
+    if(!owners.size)peerWithdrawals.delete(qc);
+  }
+}

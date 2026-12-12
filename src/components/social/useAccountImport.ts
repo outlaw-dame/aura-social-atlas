@@ -92,7 +92,7 @@ export function useAccountImport() {
     }
     const end = { done: stop.current ? failed.length + doneOk : steps.length, total: steps.length, failed, running: false, finished: true };
     setProgress(end);
-    void revokeOriginReplies(qc, user.id);
+    void revokeOriginReplies(qc, user.id, true);
     void Promise.all(['fedizen-blocks', 'fedizen-mutes', 'fedizen-circles', 'fedizen-home', 'fedizen-foryou'].map(k => qc.invalidateQueries({ queryKey: [k] })));
     return end;
   };

@@ -45,7 +45,7 @@ export function useBlockedServers(enabled = true) {
   const changed = async () => {
     if (!user) return;
     // Withdraw discovery in parallel with the settings list refresh.
-    await Promise.all([qc.invalidateQueries({ queryKey: [KEY, user.id] }), revokeOriginReplies(qc, user.id)]);
+    await Promise.all([qc.invalidateQueries({ queryKey: [KEY, user.id] }), revokeOriginReplies(qc, user.id, true)]);
   };
   const m = useMutation({
     mutationFn: async (run: () => Promise<{ text: string; problem: boolean }>) => run(),

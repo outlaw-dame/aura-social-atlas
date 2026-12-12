@@ -11,7 +11,7 @@ import {validDiscoveryCheckpoint} from '@/lib/semantic/discovery-checkpoint';
 import {journalIdentities,validJournalReceipt} from '@/lib/ingestion-journal-client';
 import {semanticJournalSessionEpoch,semanticSessionCurrent} from '@/lib/semantic/session-fence';
 import {compileDiscoveryModeration,spotlightFilterPost,type SpotlightModeration} from '@/lib/spotlight-curation';
-import {observedDiscoveryPosition,retireDiscoveryJournal,type ObservedDiscoveryPosition} from './discovery-journal-fence';
+import {observedDiscoveryPosition,retireDiscoveryJournal,memoryOnlyDiscoveryWithdrawal,type ObservedDiscoveryPosition} from './discovery-journal-fence';
 
 type Storage={
   read:(owner:string,slot:DiscoveryCheckpointSlot)=>Promise<DiscoveryCheckpointRead>;
@@ -110,6 +110,6 @@ export function watchDiscoveryCheckpointPolicy(qc:QueryClient,owner:string,clear
     const changed=!!prior&&(prior.data!==next?.data||(prior.status!==next?.status&&(next?.status==='error'||next===null)));
     if(!changed)return;
     retireDiscoveryJournal(qc,owner);
-    void clear(owner).catch(()=>undefined);
+    if(!memoryOnlyDiscoveryWithdrawal(qc,owner))void clear(owner).catch(()=>undefined);
   });
 }

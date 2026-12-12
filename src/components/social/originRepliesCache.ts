@@ -1,12 +1,14 @@
 import type { QueryClient } from '@tanstack/react-query';
-import {retireDiscoveryJournal} from './discovery-journal-fence';
+import {retireDiscoveryJournal,withMemoryOnlyDiscoveryWithdrawal} from './discovery-journal-fence';
+import {publishDiscoveryPeerWithdrawal} from './discovery-peer-retirement';
 
 /**
  * After the reader blocks or mutes someone (or a server), the replies read from other servers in an open conversation
  * (useThread: 'origin-replies') were filtered by the old moderation: drop them and read them again, cancelling any
  * read already on its way so an old answer can't bring them back. Only this reader's; other accounts are unaffected.
  */
-export async function revokeOriginReplies(qc: QueryClient, userId: string): Promise<void> {
+export async function revokeOriginReplies(qc: QueryClient, userId: string, localMutation=false): Promise<void> {
+  if(localMutation)publishDiscoveryPeerWithdrawal(qc,userId);
   const queryKey = ['origin-replies', userId];
   const replies = qc.cancelQueries({ queryKey }).then(() => qc.resetQueries({ queryKey }));
   // Start discovery invalidation immediately, not after a conversation refetch.
@@ -46,6 +48,7 @@ export async function revokeDiscoveryModeration(qc: QueryClient, userId: string)
  * Withdraw every owner discovery target, including future subqueries, without
  * starting new provider reads. Other Atlas owners remain untouched. */
 export async function withdrawDiscoveryGrant(qc: QueryClient, userId: string): Promise<void> {
+  publishDiscoveryPeerWithdrawal(qc,userId);
   retireDiscoveryJournal(qc,userId);
   const viewerKey = ['spotlight-viewer', userId] as const;
   const targetKey = ['relay-action-target', userId] as const;
@@ -61,4 +64,35 @@ async function withdrawDiscoveryCheckpoint(userId:string){
   if(typeof indexedDB==='undefined')return;
   try{const {clearDiscoveryCheckpoint}=await import('@/lib/semantic/discovery-checkpoint-store');await clearDiscoveryCheckpoint(userId);}
   catch{/* Persistent storage is optional; never restore unchecked metadata. */}
+}
+
+/** Same-origin tab notifications are withdrawal hints, not provider evidence.
+ * Retire only existing owner queries and preserve original read timestamps.
+ * No refetch, positive grant state, disk write or rebroadcast on receipt.
+ * The initiating mutation already owns shared checkpoint withdrawal. */
+export async function withdrawDiscoveryPeer(qc:QueryClient,userId:string,current:()=>boolean):Promise<void>{
+  if(!current())return;
+  retireDiscoveryJournal(qc,userId);
+  const targets=[
+    {key:['spotlight-viewer',userId],value:{items:[],moderation:null}},
+    {key:['origin-replies',userId],value:{replies:[]}},
+    {key:['relay-action-target',userId],value:{post:null,error:'unavailable'}},
+    {key:hiddenAccountsKey(userId),value:{state:'unavailable'}},
+  ] as const;
+  const pending:Promise<unknown>[]=[];
+  withMemoryOnlyDiscoveryWithdrawal(qc,userId,()=>{
+  for(const target of targets){
+    if(!current())break;
+    const queryKey=target.key;
+    const existing=qc.getQueryCache().findAll({queryKey}).map(q=>({key:q.queryKey,at:q.state.dataUpdatedAt}));
+    // Cancellation without revert prevents the old body from resurfacing.
+    pending.push(qc.cancelQueries({queryKey},{revert:false}));
+    for(const q of existing){
+      if(!current())break;
+      if(qc.getQueryState(q.key))qc.setQueryData(q.key,target.value,{updatedAt:q.at||Date.now()});
+    }
+    if(current())pending.push(qc.invalidateQueries({queryKey,refetchType:'none'},{cancelRefetch:false}));
+  }
+  });
+  await Promise.allSettled(pending);
 }

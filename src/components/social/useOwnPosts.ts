@@ -197,7 +197,7 @@ export function useMutes(enabled = true) {
     onSuccess: async r => { if (r.ok) {
       setError(null);
       if (user) {
-        await revokeOriginReplies(qc, user.id);
+        await revokeOriginReplies(qc, user.id, true);
       }
       void qc.invalidateQueries({ queryKey: ['fedizen-mutes'] });
       refreshFeeds(qc);

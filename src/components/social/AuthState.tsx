@@ -6,8 +6,10 @@ import { clearHomeCache } from '@/lib/home-timeline';
 import { supabase } from '@/integrations/supabase/client';
 import { readOAuthError } from '@/lib/bonfire-auth';
 import { observeSession } from '@/lib/auth-session';
-import { setSemanticSessionOwner,semanticSessionEpoch,semanticSessionMarker } from '@/lib/semantic/session-fence';
+import { setSemanticSessionOwner,semanticSessionEpoch,semanticSessionMarker,semanticSessionCurrent } from '@/lib/semantic/session-fence';
 import {retireDiscoveryJournal} from './discovery-journal-fence';
+import {startDiscoveryPeerRetirement} from './discovery-peer-retirement';
+import {withdrawDiscoveryPeer} from './originRepliesCache';
 import type { Session, User } from '@supabase/supabase-js';
 
 export type AtlasProfile = {
@@ -83,6 +85,12 @@ export function AtlasAuthProvider({ children }: { children: ReactNode }) {
   }, [queryClient]);
 
   const userId = session?.user?.id;
+  const peerEpoch=userId?semanticSessionEpoch(userId):null;
+  useEffect(()=>{
+    if(!userId||peerEpoch===null)return;
+    const current=()=>semanticSessionCurrent(userId,peerEpoch);
+    return startDiscoveryPeerRetirement(queryClient,userId,current,()=>withdrawDiscoveryPeer(queryClient,userId,current));
+  },[queryClient,userId,peerEpoch]);
 
   useEffect(() => {
     const priorId = previousUser.current;

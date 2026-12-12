@@ -120,7 +120,7 @@ describe("replies from the post's own server", () => {
     const cache = readFileSync('src/components/social/originRepliesCache.ts', 'utf8');
     expect(cache).toMatch(/cancelQueries\(\{ queryKey \}\);\s*await qc\.resetQueries\(\{ queryKey \}\)/);
     for (const f of ['useFedizenLibrary', 'useServerBlock', 'useOwnPosts', 'useAccountImport']) {
-      expect(readFileSync(`src/components/social/${f}.ts`, 'utf8')).toMatch(/revokeOriginReplies\(qc, (user\.id|accountId)\)/);
+      expect(readFileSync(`src/components/social/${f}.ts`, 'utf8')).toMatch(/revokeOriginReplies\(qc, (user\.id|accountId), true\)/);
     }
   });
 });
