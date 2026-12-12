@@ -2,7 +2,8 @@ import {describe,expect,test} from 'bun:test';
 import {QueryClient,QueryObserver} from '@tanstack/react-query';
 import {startDiscoveryPeerRetirement,publishDiscoveryPeerWithdrawal} from '../src/components/social/discovery-peer-retirement';
 import {withdrawDiscoveryPeer} from '../src/components/social/originRepliesCache';
-import {beginDiscoveryJournal,observeDiscoveryPosition,observedDiscoveryPosition} from '../src/components/social/discovery-journal-fence';
+import {beginDiscoveryJournal,observeDiscoveryPosition,observedDiscoveryPosition,memoryOnlyDiscoveryWithdrawal} from '../src/components/social/discovery-journal-fence';
+import {watchDiscoveryCheckpointPolicy} from '../src/components/social/discovery-checkpoint-seed';
 const a='00000000-0000-4000-8000-000000000001',b='00000000-0000-4000-8000-000000000002';
 const hint={v:1,kind:'withdraw'},h=(c:string)=>c.repeat(64);
 function bus(){
@@ -66,4 +67,19 @@ describe('cross-tab discovery withdrawal',()=>{
       expect(qc.getQueryData(key)).toEqual({items:[],moderation:null});
     }finally{unsubscribe();qc.clear();}
   });
+});
+
+test('real policy watcher retires memory on peer withdrawal without deleting shared checkpoint',async()=>{
+  const qc=new QueryClient(),key=['fedizen-hidden-accounts',a];
+  const ready={state:'ready',accounts:[]};qc.setQueryData(key,ready);
+  let clears=0;
+  const stop=watchDiscoveryCheckpointPolicy(qc,a,async()=>{clears++;});
+  const flight=beginDiscoveryJournal(qc,a);
+  try{
+    await withdrawDiscoveryPeer(qc,a,()=>true);
+    expect(flight.current()).toBe(false);expect(qc.getQueryData(key)).toEqual({state:'unavailable'});expect(clears).toBe(0);
+    expect(memoryOnlyDiscoveryWithdrawal(qc,a)).toBe(false);
+    qc.setQueryData(key,{state:'ready',accounts:['new']});
+    expect(clears).toBe(1);
+  }finally{stop();qc.clear();}
 });

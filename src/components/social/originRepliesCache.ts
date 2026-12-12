@@ -1,5 +1,5 @@
 import type { QueryClient } from '@tanstack/react-query';
-import {retireDiscoveryJournal} from './discovery-journal-fence';
+import {retireDiscoveryJournal,withMemoryOnlyDiscoveryWithdrawal} from './discovery-journal-fence';
 import {publishDiscoveryPeerWithdrawal} from './discovery-peer-retirement';
 
 /**
@@ -80,6 +80,7 @@ export async function withdrawDiscoveryPeer(qc:QueryClient,userId:string,current
     {key:hiddenAccountsKey(userId),value:{state:'unavailable'}},
   ] as const;
   const pending:Promise<unknown>[]=[];
+  withMemoryOnlyDiscoveryWithdrawal(qc,userId,()=>{
   for(const target of targets){
     if(!current())break;
     const queryKey=target.key;
@@ -92,5 +93,6 @@ export async function withdrawDiscoveryPeer(qc:QueryClient,userId:string,current
     }
     if(current())pending.push(qc.invalidateQueries({queryKey,refetchType:'none'},{cancelRefetch:false}));
   }
+  });
   await Promise.allSettled(pending);
 }
