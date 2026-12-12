@@ -58,9 +58,8 @@ async function hydratedHome(
   }
   const budgetMs = Math.max(HYDRATION_MIN_MS, HYDRATION_MS - (Date.now() - started));
   const posts = await native.hydrateNativeBonfireHome(page, async statusId => {
-    const known = fromHome.get(statusId);
-    if (known) return known;
     const r = await fedizenGet(accessToken, `/api/v1/statuses/${statusId}`, { freshProvider: true }).catch(() => null);
+    if (r?.status === 429) return native.NATIVE_STATUS_THROTTLED;
     if (r && (r.status === 401 || r.status === 403 || r.status === 404)) return native.NATIVE_STATUS_DENIED;
     return r?.status === 200 ? fromStatuses(r.data as never)[0] : undefined;
   }, budgetMs, undefined, async missing => {
@@ -77,7 +76,7 @@ async function hydratedHome(
       }
     }
     return out;
-  });
+  }, fromHome);
   return withArticleAuthors(posts, 2000, accessToken);
 }
 
@@ -231,6 +230,7 @@ export const getNativeHomeDetails = createServerFn({ method: 'POST' })
       const denied = new Set<string>();
       const found = await connection.read(() => native.readStatuses(data.statusIds, async id => {
         const r = await fedizenGet(connection.accessToken, `/api/v1/statuses/${id}`, { freshProvider: true }).catch(() => null);
+        if (r?.status === 429) return native.NATIVE_STATUS_THROTTLED;
         if (r && (r.status === 401 || r.status === 403 || r.status === 404)) denied.add(id);
         return r?.status === 200 ? fromStatuses(r.data as never)[0] : undefined;
       }, 8000));
