@@ -33,7 +33,7 @@ const SAID = {
 /** Never retain owner-specific Spotlight content across a server moderation
  * change while the new policy is pending. Other Atlas accounts are unaffected. */
 export async function revokeSpotlightAfterServerBlock(qc: QueryClient, accountId: string): Promise<void> {
-  await revokeOriginReplies(qc, accountId);
+  await revokeOriginReplies(qc, accountId, true);
   void Promise.allSettled(['fedizen-home', 'fedizen-foryou', 'fedizen-notifications']
     .map(k => qc.invalidateQueries({ queryKey: [k] })));
 }

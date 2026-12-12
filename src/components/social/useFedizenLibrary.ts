@@ -184,7 +184,7 @@ export function useBlockActions() {
         if (!r.ok) return LIBRARY_PROBLEM[r.error];
         // Invalidate Spotlight immediately rather than flashing a newly blocked actor
         // while a stale moderation snapshot is being refreshed.
-        await revokeOriginReplies(qc, user.id);
+        await revokeOriginReplies(qc, user.id, true);
         await Promise.all(['fedizen-blocks', 'fedizen-home', 'bonfire-native-home', 'fedizen-messages', 'fedizen-saved', 'fedizen-foryou', 'fedizen-circle-feed', 'fedizen-tag-feed']
           .map(k => qc.invalidateQueries({ queryKey: [k] })));
         return null;
