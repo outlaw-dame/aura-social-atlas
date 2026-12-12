@@ -3,6 +3,8 @@ import {
   hydrateNativeBonfireHome,
   nativeLatestPreview,
   readStatuses,
+  NATIVE_STATUS_THROTTLED,
+  NATIVE_STATUS_DENIED,
   type NativeBonfirePage,
 } from "../src/lib/bonfire-private.server";
 import {
@@ -188,5 +190,46 @@ describe("new posts on native Home", () => {
     );
     expect(card).toMatchObject({ id: "act-9", statusRef: "01NEW", boostedBy: "Relay" });
     expect(card.booster?.avatar).toBe("https://bsky.brid.gy/r.png");
+  });
+});
+
+describe("native Home detail admission",()=>{
+  test("first throttle stops new REST reads while retaining already admitted successes",async()=>{
+    const ids=Array.from({length:20},(_,i)=>"P"+i),asked:string[]=[];
+    let release!:(v:FedizenPost)=>void,release2!:(v:FedizenPost)=>void;
+    const result=readStatuses(ids,async id=>{
+      asked.push(id);
+      if(id==="P0")return NATIVE_STATUS_THROTTLED;
+      if(id==="P1")return new Promise<FedizenPost>(resolve=>{release=resolve;});
+      if(id==="P2")return new Promise<FedizenPost>(resolve=>{release2=resolve;});
+      throw Error("unexpected new request");
+    },1000,3);
+    await Promise.resolve();await Promise.resolve();
+    release(rest("P1"));release2(rest("P2"));
+    const found=await result;
+    expect(asked).toEqual(["P0","P1","P2"]);
+    expect([...found.keys()].sort()).toEqual(["P1","P2"]);
+  });
+  test("throttled batch still uses current viewer timeline rows and existing independent GraphQL fill",async()=>{
+    const asked:string[]=[],filled:string[][]=[];
+    const p=page([node("act-denied","deny"),node("act-limit","limit"),node("act-new","new"),node("act-known","known")]);
+    const posts=await hydrateNativeBonfireHome(p,async id=>{
+      asked.push(id);
+      if(id==="deny")return NATIVE_STATUS_DENIED;
+      if(id==="limit")return NATIVE_STATUS_THROTTLED;
+      throw Error("unexpected detail request");
+    },1000,1,async ids=>{filled.push(ids);return new Map([["new",rest("new")],["deny",rest("deny")]]);},new Map([["known",rest("known")]]));
+    expect(asked).toEqual(["deny","limit"]);
+    expect(filled).toEqual([["limit","new"]]);
+    expect(posts.map(x=>x.id)).toEqual(["act-limit","act-new","act-known"]);
+    expect(posts.find(x=>x.id==="act-known")?.statusId).toBe("known");
+    expect(posts.find(x=>x.id==="act-known")?.statusRef).toBeUndefined();
+    expect(posts.find(x=>x.id==="act-new")?.statusRef).toBe("new");
+    expect(posts.some(x=>x.id==="act-denied")).toBe(false);
+  });
+  test("wrong preloaded status ID cannot substitute for fresh detail",async()=>{
+    const asked:string[]=[];
+    const posts=await hydrateNativeBonfireHome(page([node("act-x","x")]),async id=>{asked.push(id);return rest(id);},1000,1,undefined,new Map([["x",rest("other")]]));
+    expect(asked).toEqual(["x"]);expect(posts[0].statusId).toBe("x");
   });
 });
