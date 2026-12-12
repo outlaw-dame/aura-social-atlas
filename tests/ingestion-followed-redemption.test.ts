@@ -1,7 +1,7 @@
 import {describe,expect,test} from 'bun:test';
 import {revalidateFollowedSources} from '../src/lib/ingestion-followed-authority.server';
-import {redeemFollowedReceipt,redeemViewerFollowedReceipt} from '../src/lib/ingestion-followed-redemption.server';
-import {ownerJournalScope,mintFollowedOwnerJournalReceipt} from '../src/lib/ingestion-owner-journal.server';
+import {redeemFollowedReceipt,redeemViewerFollowedReceipt,redeemFollowedReceipts,inspectFollowedReceipts} from '../src/lib/ingestion-followed-redemption.server';
+import {ownerJournalScope,mintFollowedOwnerJournalReceipt,verifyOwnerJournalReceipt} from '../src/lib/ingestion-owner-journal.server';
 import {ingestionConfigDigest} from '../src/lib/ingestion-snapshot.server';
 import {indexedIdentity} from '../src/lib/ingestion-index-membership.server';
 import type {DiscoveryOwnerPolicy} from '../src/lib/discovery-owner-policy.server';
@@ -66,4 +66,39 @@ describe('targeted followed receipt authority',()=>{
    expect(await redeemFollowedReceipt(key,receipt,scope,{...config,subscriptions:new Set([ta])},digest,{policy,isCurrent:()=>true},read,deps)).toEqual({state:'reset'});expect(events).toEqual([]);
    expect(await redeemViewerFollowedReceipt(receipt,uid(1),uid(2),{access_token:'fixture'} as never,config,digest,{policy,isCurrent:()=>true})).toEqual({state:'reset'});
  });
+});
+
+test('two receipts share one native source confirmation and retain separate expiry and continuity',async()=>{
+  const digest=await ingestionConfigDigest(config),scope=ownerJournalScope(key,{owner:uid(1),session:uid(2),generation:uid(3),grantHash:h('a'),config:digest,policy,mode:'index-followed'})!;
+  const slot=[...config.subscriptions].sort().indexOf(ia);
+  const member=(n:number)=>{const candidate={objectId:'https://example.org/posts/'+n,actorId:'https://example.org/users/a',handle:'a@example.org',statusId:'p'+n,observedAt:'2026-12-07T00:00:00Z'};return {identity:indexedIdentity(candidate.objectId),continuity:h('e'),candidate};};
+  const members=[member(1),member(2),member(3)];
+  const seal=(rows:typeof members,expiry:number,revision=h('c'),s=scope)=>mintFollowedOwnerJournalReceipt(key,s,revision,rows.map(x=>({identity:x.identity,continuity:x.continuity,sourceSlot:slot})),expiry,now)!;
+  const receipts=[seal(members.slice(0,2),now+45000),seal(members.slice(2),now+90000)];
+  const events:string[]=[];let catalogReads=0,change=false;
+  const deps={now:()=>now,catalog:async()=>{events.push('catalog');catalogReads++;return change&&catalogReads===2?{...catalog,revision:h('f')}:catalog;},membership:async(_c:string,keys:readonly string[],selector?:{relay?:string})=>{events.push('membership');expect(selector).toEqual({relay:ia});return {revision:catalog.revision,expiresAt:catalog.expiresAt,members:members.filter(x=>keys.includes(x.identity)&&x!==members[0])};}};
+  const read=async(path:string)=>{events.push(path);return answer(path);};
+  const evidence={policy,isCurrent:()=>true};
+  const result=await redeemFollowedReceipts(key,receipts,scope,config,digest,evidence,read,deps);
+  expect(result.state).toBe('batch');
+  if(result.state!=='batch')throw Error('expected batch');
+  expect(result.revision).toBe(catalog.revision);expect(result.windows).toHaveLength(2);
+  const [first,second]=result.windows;
+  if(first?.state!=='delta'||second?.state!=='delta')throw Error('expected projections');
+  expect(first.withdraw).toEqual([members[0]!.identity]);expect(second.withdraw).toEqual([]);
+  expect(verifyOwnerJournalReceipt(key,first.receipt,now)?.expiresAt).toBe(now+45000);
+  expect(verifyOwnerJournalReceipt(key,second.receipt,now)?.expiresAt).toBe(now+90000);
+  expect(events).toEqual(['catalog','/api/v1/accounts/lookup?acct=instance-example.org%40relay.fedi.buzz','/api/v1/accounts/relationships?id%5B%5D=instance1','membership','membership','catalog']);
+  events.length=0;catalogReads=0;
+  for(const bad of [[receipts[0]!,receipts[0]!],[receipts[0]!,seal(members.slice(1),now+90000)],[receipts[0]!,seal(members.slice(2),now+90000,h('b'))],[receipts[0]!,seal(members.slice(2),now+90000,h('c'),h('b'))],[...receipts,'forged']]){
+    expect(await redeemFollowedReceipts(key,bad,scope,config,digest,evidence,read,deps)).toEqual({state:'reset'});
+  }
+  expect(events).toEqual([]);expect(inspectFollowedReceipts(key,receipts,now+45000)).toBeNull();
+  change=true;expect(await redeemFollowedReceipts(key,receipts,scope,config,digest,evidence,read,deps)).toEqual({state:'reset'});
+});
+test('batch rejects source union beyond original three-source provider bound before dispatch',async()=>{
+  const digest=await ingestionConfigDigest(config),scope=ownerJournalScope(key,{owner:uid(1),session:uid(2),generation:uid(3),grantHash:h('a'),config:digest,policy,mode:'index-followed'})!;
+  const seal=(slots:number[],ids:string[])=>mintFollowedOwnerJournalReceipt(key,scope,h('c'),slots.map((sourceSlot,i)=>({sourceSlot,identity:h(ids[i]!),continuity:h('e')})),now+90000,now)!;
+  const receipts=[seal([0,1],['a','b']),seal([2,3],['c','d'])];
+  expect(inspectFollowedReceipts(key,receipts,now)).toBeNull();
 });

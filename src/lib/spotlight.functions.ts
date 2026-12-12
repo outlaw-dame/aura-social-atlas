@@ -10,7 +10,7 @@ import { collectPublicSpotlightCandidates } from './spotlight-personal.server';
 import type { IngestionSpotlightResult } from './ingestion-spotlight';
 import type { OwnerJournalResponse } from './ingestion-owner-journal.server';
 import {discoverySelectionRelay} from './ingestion-discovery-selection';
-import {ingestionFeedIntentSchema,ingestionJournalIntentSchema} from './ingestion-feed-intent';
+import {ingestionFeedIntentSchema,ingestionJournalIntentSchema,ingestionJournalBatchIntentSchema} from './ingestion-feed-intent';
 
 /** Bonfire's public, verified RECENT Article projection. It does not await
  * trends, which can be slow or empty. No individual OAuth grant is used. */
@@ -349,4 +349,39 @@ export const getViewerIngestionJournal = createServerFn({method:'POST'})
       if(!ingestionFollowedFeedEnabled()||!ownerWitnessEnabled()||!sharedFedizenBudgetEnabled()||!ownerJournalKeyMatches(key)||proof.expiresAt<=Date.now())return reset;
     }
     return authorized.ok?authorized.value:reset;
+  });
+
+/** Two independently expiring receipt windows, one original owner batch.
+ * No content, additions, client-nominated identities or provider expansion. */
+export const getViewerIngestionJournalBatch=createServerFn({method:'POST'})
+  .middleware([requireSupabaseAuth])
+  .inputValidator(data=>ingestionJournalBatchIntentSchema.parse(data))
+  .handler(async({data,context}):Promise<import('./ingestion-journal-batch').FollowedJournalBatchResponse>=>{
+    assertFedizenSessionIntent(data.expectedAtlasUserId,context.userId);
+    const reset={state:'reset'} as const;
+    const [{ownerJournalKey,ownerJournalKeyMatches},{inspectFollowedReceipts,redeemViewerFollowedReceipts},{ingestionFollowedBatchEnabled,ingestionConfigDigest},{ownerWitnessEnabled},{sharedFedizenBudgetEnabled}]=await Promise.all([
+      import('./ingestion-owner-journal-runtime.server'),import('./ingestion-followed-redemption.server'),import('./ingestion-snapshot.server'),import('./fedizen-owner-batch-witness.server'),import('./fedizen-shared-budget.server'),
+    ]);
+    const key=ownerJournalKey();
+    if(!key||!ingestionFollowedBatchEnabled()||!ownerWitnessEnabled()||!sharedFedizenBudgetEnabled()||!z.string().uuid().safeParse(context.claims.session_id).success)return reset;
+    const proofs=inspectFollowedReceipts(key,data.receipts);
+    if(!proofs||proofs.length!==2)return reset;
+    const current=()=>ingestionFollowedBatchEnabled()&&ownerWitnessEnabled()&&sharedFedizenBudgetEnabled()&&ownerJournalKeyMatches(key)&&proofs.every(p=>p.expiresAt>Date.now());
+    const {ingestionConfig}=await import('./ingestion-sampler.server');
+    const config=ingestionConfig(process.env);
+    if(!config||config.owner===context.userId||!current())return reset;
+    const digest=await ingestionConfigDigest(config);
+    const {tokenFor}=await import('./fedizen.server');
+    const grant=await tokenFor(context.userId);
+    if(!grant||!current())return reset;
+    const {ownerPersonalRead}=await import('./owner-personal-read.server');
+    const authorized=await ownerPersonalRead<import('./ingestion-journal-batch').FollowedJournalBatchResponse>(context.userId,grant,async()=>{
+      const {readDiscoveryOwnerPolicy}=await import('./discovery-owner-policy.server');
+      const evidence=await readDiscoveryOwnerPolicy(context.userId,grant);
+      if(!current()||!evidence||evidence.policy.domainCoverage!=='complete'||!evidence.isCurrent())return reset;
+      const live=()=>current()&&evidence.isCurrent();
+      const result=await redeemViewerFollowedReceipts(data.receipts,context.userId,context.claims.session_id,grant,config,digest,{policy:evidence.policy,isCurrent:live});
+      return live()?result:reset;
+    });
+    return current()&&authorized.ok?authorized.value:reset;
   });

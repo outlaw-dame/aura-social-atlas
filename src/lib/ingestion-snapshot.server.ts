@@ -213,3 +213,6 @@ export const ingestionFollowedFeedEnabled=()=>ingestionRelayCatalogEnabled()&&pr
 
 /** New-only followed retrieval is separately opt-in; existing reads unchanged. */
 export const ingestionFollowedIncrementEnabled=()=>ingestionFollowedFeedEnabled()&&process.env.ATLAS_INGESTION_FOLLOWED_INCREMENTAL==='verified';
+
+/** Separately disabled until multi-window acceptance qualifies. */
+export const ingestionFollowedBatchEnabled=()=>ingestionFollowedIncrementEnabled()&&process.env.ATLAS_INGESTION_FOLLOWED_BATCH==='verified';
