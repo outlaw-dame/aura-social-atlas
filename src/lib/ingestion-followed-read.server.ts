@@ -1,7 +1,7 @@
 /** Composition of verified follows, fair index windows and native viewer
  * hydration. The authenticated route supplies optional receipt context. */
 import {openFollowedSourceVerification} from './ingestion-followed-authority.server';
-import {readFollowedIngestionWindow,matchesFollowedIngestionMember,type FollowedWindowDependencies,type FollowedPlan} from './ingestion-followed-window.server';
+import {readFollowedIngestionWindow,matchesFollowedIngestionMember,excludePriorFollowedMembers,type FollowedWindowDependencies,type FollowedPlan} from './ingestion-followed-window.server';
 import {hydrateIngestionCandidates} from './ingestion-hydration.server';
 import {ingestionSpotlightEntries,type IngestionSpotlightResult} from './ingestion-spotlight';
 import {ingestionRelayCatalogEnabled,readIngestionIndex} from './ingestion-snapshot.server';
@@ -16,11 +16,12 @@ export type FollowedReadResult={result:IngestionSpotlightResult;knownSources:num
 /** All work is bounded and ordered: confirm only original scheduled sources,
  * read their pages, hydrate at most three current viewer rows, match each
  * exact source and finally recheck the catalog revision and policy. */
-export async function composeFollowedIngestionRead(config:string,subscriptions:ReadonlySet<string>,owner:string,verification:VerifiedWindow,evidence:DiscoveryOwnerPolicy,read:NativeRead,now=Date.now,deps:Pick<FollowedWindowDependencies,'enabled'|'index'>={enabled:ingestionRelayCatalogEnabled,index:readIngestionIndex},issue?:Omit<FollowedIssueContext,'revision'|'expiresAt'>):Promise<FollowedReadResult|null>{
+export async function composeFollowedIngestionRead(config:string,subscriptions:ReadonlySet<string>,owner:string,verification:VerifiedWindow,evidence:DiscoveryOwnerPolicy,read:NativeRead,now=Date.now,deps:Pick<FollowedWindowDependencies,'enabled'|'index'>={enabled:ingestionRelayCatalogEnabled,index:readIngestionIndex},issue?:Omit<FollowedIssueContext,'revision'|'expiresAt'>,excluded?:readonly string[]):Promise<FollowedReadResult|null>{
   const current=()=>deps.enabled()&&evidence.policy.domainCoverage==='complete'&&evidence.isCurrent()&&verification.expiresAt>now();
   if(!current())return null;
   try{
-    const window=await readFollowedIngestionWindow(config,subscriptions,verification,owner,now(),current,{...deps,confirm:verification.confirm});
+    const sampled=await readFollowedIngestionWindow(config,subscriptions,verification,owner,now(),current,{...deps,confirm:verification.confirm});
+    const window=sampled&&excluded!==undefined?excludePriorFollowedMembers(sampled,excluded):sampled;
     if(!window||!current())return null;
     if(!await verification.stillCurrent()||!current())return null;
     const capture=issue&&verification.revision?await captureFollowedOwnerJournal({...issue,revision:verification.revision,expiresAt:verification.expiresAt},config,window,{policy:evidence.policy,isCurrent:current}):null;

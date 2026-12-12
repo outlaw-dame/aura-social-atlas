@@ -28,7 +28,8 @@ export async function readDiscoveryOwnerPolicy(ownerId: string, grant: Grant): P
   }
   // Coalesce only simultaneous same-grant work, never extend policy TTL.
   // Do not evict active work and start unbounded new requests under load.
-  if (moderationCoolingDown(scope) || flights.size >= MAX_FLIGHTS) return null;
+  if (flights.size >= MAX_FLIGHTS) return null;
+  if (moderationCoolingDown(scope)) return null;
   const task = readPolicy(scope, ownerId, grant).catch(() => null);
   flights.set(scope, task);
   try {
