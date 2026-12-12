@@ -120,7 +120,8 @@ export function createIngestionReconciler(qc:QueryClient,owner:string,now=Date.n
         // A newer positive hint is not proof that the cached content was
         // reauthorized. Always finish withdrawal unless this owner retired.
         if(!active())return;
-        qc.setQueriesData(exact,{items:[],moderation:null});
+        const state=qc.getQueryState(queryKey);
+        qc.setQueriesData(exact,{items:[],moderation:null},options?.withdrawUnproven?{updatedAt:state?.dataUpdatedAt}:undefined);
         if(storage&&slot==='recent'){try{await storage.clear(owner);}catch{/* optional */}}
         await qc.invalidateQueries({...exact,refetchType:'none'});
         return;

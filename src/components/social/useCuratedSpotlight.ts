@@ -14,6 +14,7 @@ import {spotlightSourceKey,spotlightSourceIntent,followedReadDeadline,type Spotl
 import {semanticJournalSessionEpoch,semanticSessionCurrent} from '@/lib/semantic/session-fence';
 import {spotlightSelectionEnabled,spotlightFollowedEnabled} from './SpotlightSourceControl';
 import {createIngestionReconciler} from './ingestion-reconciliation';
+import {startFollowedRefresh} from './followed-refresh';
 import {registerSelectedDiscovery,selectedDiscoveryQueryKey} from './selected-discovery-reconciliation';
 import {observedDiscoveryPosition} from './discovery-journal-fence';
 import { selectModeratedSpotlight, spotlightFilterPost, spotlightInitialLoading } from '@/lib/spotlight-curation';
@@ -106,7 +107,7 @@ export function useCuratedSpotlight(selection:SpotlightSource={kind:'recent'}): 
     // object reconstructed by structural sharing or a journal projection.
     structuralSharing:false,
     enabled: ingestionEnabled, staleTime: 120_000, gcTime:selected?0:5*60_000, retry:false,
-    refetchInterval:120_000, refetchIntervalInBackground:false, refetchOnWindowFocus:false,
+    refetchInterval:followed?false:120_000, refetchIntervalInBackground:false, refetchOnWindowFocus:false,
   });
   useEffect(()=>{
     if(!selected||!identity||epoch===null||!ingestionEnabled)return;
@@ -118,6 +119,12 @@ export function useCuratedSpotlight(selection:SpotlightSource={kind:'recent'}): 
     });
     return registerSelectedDiscovery(qc,identity,current,controller);
   },[qc,identity,epoch,selected,followed,selectedKey,selection,ingestionEnabled,journalFn]);
+  // Replace (not supplement) the observer interval for Followed. Cache-only
+  // journal/expiry writes cannot restart this absolute network-read deadline.
+  useEffect(()=>{
+    if(!followed||!identity||epoch===null||!ingestionEnabled)return;
+    return startFollowedRefresh(qc,selectedKey,()=>semanticSessionCurrent(identity,epoch)&&spotlightFollowedEnabled());
+  },[qc,identity,epoch,followed,ingestionEnabled,selectedKey]);
   // Retire exactly the captured followed result at its original deadline.
   // No extra polling or fetch; normal cadence/explicit refresh can replace it.
   useEffect(()=>{

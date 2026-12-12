@@ -4,6 +4,7 @@ import {readFileSync} from 'node:fs';
 import {canonicalSpotlightSource,spotlightSourceIntent,spotlightSourceKey,followedReadDeadline} from '../src/lib/spotlight-source';
 import {selectedDiscoveryQueryKey,registerSelectedDiscovery,receiveSelectedDiscovery} from '../src/components/social/selected-discovery-reconciliation';
 import {createIngestionReconciler} from '../src/components/social/ingestion-reconciliation';
+import {startFollowedRefresh} from '../src/components/social/followed-refresh';
 import type {IngestionSpotlightResult} from '../src/lib/ingestion-spotlight';
 const owner='00000000-0000-4000-8000-000000000001',hub='00000000-0000-4000-8000-000000000002',now=100000,h=(c:string)=>c.repeat(64);
 const followed={kind:'followed'} as const,tag={kind:'tag',tag:'followed'} as const;
@@ -74,4 +75,54 @@ test('newer hint during pending followed redemption cannot leave stale content o
     release({state:'current',revision:h('b')});await pending;
     expect(qc.getQueryData<IngestionSpotlightResult>(followKey)?.items).toEqual([]);expect(reads).toBe(1);
   }finally{r.stop();unsubscribe();qc.clear();}
+});
+
+
+test('ordinary refresh uses the absolute read deadline through expiry, journal writes and visibility',async()=>{
+  const qc=new QueryClient();let time=now,visible=true,reads=0,active=true;
+  let timer:{at:number;run:()=>void}|undefined,visibility=()=>{};
+  const clock={now:()=>time,visible:()=>visible,later:(run:()=>void,delay:number)=>{
+    const job={at:time+delay,run};timer=job;return ()=>{if(timer===job)timer=undefined;};
+  },onVisibility:(run:()=>void)=>{visibility=run;return ()=>{visibility=()=>{};};}};
+  const advance=(to:number)=>{time=to;const job=timer;if(job&&job.at<=time){timer=undefined;job.run();}};
+  qc.setQueryData(followKey,data,{updatedAt:now});
+  const observer=new QueryObserver(qc,{queryKey:followKey,queryFn:async()=>{reads++;return data;},staleTime:Infinity,refetchInterval:false,retry:false});
+  const unsubscribe=observer.subscribe(()=>{});
+  const stop=startFollowedRefresh(qc,followKey,()=>active,clock);
+  const withdraw=()=>qc.setQueryData(followKey,{items:[],moderation:null},{updatedAt:now});
+  try{
+    expect(timer?.at).toBe(now+120000);
+    advance(now+30000);withdraw();
+    expect(timer?.at).toBe(now+120000);
+    advance(now+60000);withdraw();
+    await qc.invalidateQueries({queryKey:followKey,exact:true,refetchType:'none'},{cancelRefetch:false});
+    expect(timer?.at).toBe(now+120000);expect(reads).toBe(0);
+    visible=false;visibility();expect(timer).toBeUndefined();
+    advance(now+119999);expect(reads).toBe(0);
+    visible=true;visibility();expect(timer?.at).toBe(now+120000);
+    advance(now+120000);expect(reads).toBe(1);
+    await observer.getCurrentQuery().promise;
+    active=false;visibility();expect(timer).toBeUndefined();
+  }finally{stop();unsubscribe();qc.clear();}
+});
+
+test('a failed read starts a bounded retry cadence, and pending reads never create a timer',async()=>{
+  const qc=new QueryClient();const stamp=Date.now();let reads=0;
+  let timer:{at:number;run:()=>void}|undefined;
+  const clock={now:()=>stamp,visible:()=>true,later:(run:()=>void,delay:number)=>{
+    const job={at:stamp+delay,run};timer=job;return ()=>{if(timer===job)timer=undefined;};
+  },onVisibility:()=>()=>{}};
+  qc.setQueryData(followKey,data,{updatedAt:stamp-120000});
+  let reject!:(reason:Error)=>void;
+  const observer=new QueryObserver(qc,{queryKey:followKey,queryFn:()=>{reads++;return new Promise<IngestionSpotlightResult>((_,r)=>{reject=r;});},staleTime:Infinity,retry:false});
+  const unsubscribe=observer.subscribe(()=>{});
+  const stop=startFollowedRefresh(qc,followKey,()=>true,clock);
+  try{
+    expect(timer?.at).toBe(stamp);timer!.run();
+    expect(reads).toBe(1);expect(timer).toBeUndefined();
+    const pending=observer.getCurrentQuery().promise;
+    reject(Error('provider unavailable'));await pending?.catch(()=>undefined);
+    expect(qc.getQueryState(followKey)?.status).toBe('error');
+    expect(timer?.at).toBeGreaterThanOrEqual(stamp+120000);
+  }finally{stop();unsubscribe();qc.clear();}
 });
