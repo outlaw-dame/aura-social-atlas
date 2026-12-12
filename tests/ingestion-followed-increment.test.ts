@@ -1,7 +1,7 @@
 import {describe,expect,test} from 'bun:test';
 import {openFollowedIncrement,finalizeIncrementPage,readViewerFollowedIncrement} from '../src/lib/ingestion-followed-increment.server';
 import {excludePriorFollowedMembers} from '../src/lib/ingestion-followed-window.server';
-import {ownerJournalScope,mintFollowedOwnerJournalReceipt} from '../src/lib/ingestion-owner-journal.server';
+import {ownerJournalScope,mintFollowedOwnerJournalReceipt,verifyOwnerJournalReceipt} from '../src/lib/ingestion-owner-journal.server';
 import {ingestionConfigDigest} from '../src/lib/ingestion-snapshot.server';
 import {indexedIdentity} from '../src/lib/ingestion-index-membership.server';
 import {ingestionFeedIntentSchema,ingestionJournalIntentSchema} from '../src/lib/ingestion-feed-intent';
@@ -63,11 +63,16 @@ describe('new-only followed retrieval',()=>{
    expect(excludePriorFollowedMembers(window,[old,old])).toBeNull();
    expect(excludePriorFollowedMembers(window,['invalid'])).toBeNull();
  });
- test('incremental publication cannot include unbound content',()=>{
+ test('incremental publication requires exact new proof, signed slots and no old identities',async()=>{
+   const {scope,receipt}=await fixture(),proof=verifyOwnerJournalReceipt(key,receipt,now);
+   if(!proof||proof.v!==3)throw Error('invalid fixture');
+   const prior={key,receipt,proof},slot=proof.sourceSlots[0]!,newId=h('d');
    const entry={item:{id:'one',source:'Bonfire',title:'One',description:'One',url:'https://example.org/one',provider:'example.org'},subject:{id:'one',paragraphs:['one']}} as const;
-   const result={moderation:true as const,items:[{...entry,identityHash:h('b')},{...entry,item:{...entry.item,id:'two'}}],sync:{scope:h('a'),revision:h('d'),expiresAt:now+1000,receipt:'proof.'+h('e')}};
-   expect(finalizeIncrementPage(result as never).items).toHaveLength(1);
-   expect(finalizeIncrementPage({...result,sync:undefined} as never).moderation).toBeNull();
-   expect(finalizeIncrementPage({...result,sourceUnavailable:true} as never).items).toEqual([]);
+   const sync=(identity:string,revision=h('f'),sourceSlot=slot,scopeValue=scope)=>({scope:scopeValue,revision,expiresAt:now+1000,receipt:mintFollowedOwnerJournalReceipt(key,scopeValue,revision,[{identity,continuity:h('e'),sourceSlot}],now+1000,now)!});
+   const result={moderation:true as const,items:[{...entry,identityHash:newId},{...entry,item:{...entry.item,id:'two'}}],sync:sync(newId)};
+   expect(finalizeIncrementPage(result as never,prior,now).items).toHaveLength(1);
+   for(const value of [{...result,sync:undefined},{...result,sourceUnavailable:true},{...result,sync:sync(newId,proof.revision)},{...result,sync:sync(newId,h('f'),(slot+1)%128)},{...result,sync:sync(newId,h('f'),slot,h('0'))},{...result,sync:sync(old),items:[{...entry,identityHash:old}]},{...result,items:[{...entry,identityHash:h('a')}]}])
+      expect(finalizeIncrementPage(value as never,prior,now).moderation).toBeNull();
+   expect(finalizeIncrementPage(result as never,prior,proof.expiresAt).items).toEqual([]);
  });
 });

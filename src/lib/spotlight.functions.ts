@@ -220,9 +220,10 @@ export const getViewerIngestionSpotlight = createServerFn({method:'POST'})
     if(!config || config.owner===context.userId)return {...empty,items:[]};
     const {ingestionConfigDigest,ingestionIndexJournalEnabled,ingestionFollowedFeedEnabled,ingestionFollowedIncrementEnabled}=await import('./ingestion-snapshot.server');
     const followed=data.followed===true,incremental=data.incrementalReceipt!==undefined;
+    if(incremental&&!ingestionFollowedIncrementEnabled())return empty;
     const increment=incremental?await import('./ingestion-followed-increment.server'):null;
     const prior=increment?.captureIncrementReceipt(data.incrementalReceipt);
-    if(incremental&&(!ingestionFollowedIncrementEnabled()||!prior))return empty;
+    if(incremental&&!prior)return empty;
     const incrementCurrent=()=>!incremental||!!(increment&&prior&&ingestionFollowedIncrementEnabled()&&increment.incrementReceiptCurrent(prior));
     if(followed&&(!ingestionFollowedFeedEnabled()||!z.string().uuid().safeParse(context.claims.session_id).success))return empty;
     const {selectIngestionCandidates,approvedDiscoverySelection,matchesCurrentDiscoverySelection}=await import('./ingestion-selection.server');
@@ -282,7 +283,7 @@ export const getViewerIngestionSpotlight = createServerFn({method:'POST'})
     if(followed&&(!ingestionFollowedFeedEnabled()||!ownerWitnessEnabled()||!sharedFedizenBudgetEnabled()))return empty;
     if(!incrementCurrent()||!authorized.ok)return empty;
     const value=finalize?finalize(authorized.value):authorized.value;
-    return incremental&&increment?increment.finalizeIncrementPage(value):value;
+    return incremental&&increment&&prior?increment.finalizeIncrementPage(value,prior):value;
   });
 
 /** A short-lived receipt proves only that these identities were previously
