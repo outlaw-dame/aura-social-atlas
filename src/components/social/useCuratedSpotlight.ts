@@ -9,6 +9,7 @@ import { orderClearedSpotlight, type SpotlightOrder } from '@/lib/semantic/spotl
 import { useHiddenAccounts } from './useVisibleItems';
 import { getSpotlight, getSpotlightTrends, getViewerSpotlight, getViewerIngestionSpotlight,getViewerIngestionJournal } from '@/lib/spotlight.functions';
 import type { SpotlightItem } from '@/lib/spotlight';
+import type {IngestionSpotlightResult} from '@/lib/ingestion-spotlight';
 import {spotlightSourceKey,spotlightSourceIntent,followedReadDeadline,type SpotlightSource} from '@/lib/spotlight-source';
 import {semanticJournalSessionEpoch,semanticSessionCurrent} from '@/lib/semantic/session-fence';
 import {spotlightSelectionEnabled,spotlightFollowedEnabled} from './SpotlightSourceControl';
@@ -78,7 +79,7 @@ export function useCuratedSpotlight(selection:SpotlightSource={kind:'recent'}): 
   const ingestionEnabled = import.meta.env.VITE_ATLAS_INGESTION_SPOTLIGHT === 'enabled' && !!identity && policy?.domainCoverage === 'complete'&&(!selected||((followed?spotlightFollowedEnabled():spotlightSelectionEnabled())&&epoch!==null));
   const ingestion = useQuery({
     queryKey: selected?selectedKey:['spotlight-viewer', identity, 'ingestion'],
-    queryFn: async ({signal}) => {
+    queryFn: async ({signal}):Promise<IngestionSpotlightResult> => {
       if (!identity) throw new Error('No active Atlas session');
       if(selected){
         if(!ingestionEnabled||epoch===null||!semanticSessionCurrent(identity,epoch)||signal.aborted)throw Error('Discovery selection retired');
@@ -91,7 +92,7 @@ export function useCuratedSpotlight(selection:SpotlightSource={kind:'recent'}): 
           const after=observedDiscoveryPosition(qc,identity);
           // A newer observed revision during a full read cannot be used
           // to seed or publish an older/unbound followed result.
-          if(after!==before&&(!after||result.sync?.revision!==after.revision))return {items:[],moderation:null,sourceUnavailable:true} as const;
+          if(after!==before&&(!after||result.sync?.revision!==after.revision))return {items:[],moderation:null,sourceUnavailable:true};
         }
         attachFullDiscoveryRead(result,capture);
         return result;
