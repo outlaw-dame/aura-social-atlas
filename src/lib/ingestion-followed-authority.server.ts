@@ -150,6 +150,8 @@ export async function openFollowedSourceVerification(config:string,subscriptions
   const read:NativeRead=path=>fedizenGet(grant.access_token,path,{freshProvider:true,background:true});
   const hints=await collectFollowIntentHints(allowedCatalog,subscriptions,read,current);
   if(!hints||!current())return null;
+  // Capture all bounded catalog mappings, not merely the revision hash.
+  // A same-revision change or natural expiry cannot inherit follow proof.
   // Catalog revision is rechecked against the live transactional head.
   // A missing, expired, changed or downgraded writer cannot carry the
   // previous proof into publication. This is a bounded DB read, not a
@@ -157,7 +159,7 @@ export async function openFollowedSourceVerification(config:string,subscriptions
   const stillCurrent=async()=>{
     if(!current()||hints.expiresAt<=Date.now())return false;
     const latest=await readIngestionRelayCatalog(config,subscriptions);
-    return !!latest&&latest.revision===hints.revision&&latest.expiresAt>Date.now()&&current();
+    return !!latest&&sameFollowedCatalog(catalog,latest)&&latest.expiresAt>=hints.expiresAt&&latest.expiresAt>Date.now()&&current();
   };
   // Native hashtag follows also respect an explicit block of their relay.
   const deniedActors=new Set(catalog.relays.filter(x=>!allowedIdentity(x)).map(x=>x.actor));
@@ -230,4 +232,11 @@ export async function revalidateFollowedSources(catalog:RelayCatalog,subscriptio
     const keys=new Set(allowed.sources.map(discoverySelectionKey));
     return selected.filter(s=>keys.has(discoverySelectionKey(s)));
   }catch{return null;}
+}
+
+/** Order-independent exact mapping comparison, including disappearance or addition. */
+export function sameFollowedCatalog(before:RelayCatalog,after:RelayCatalog):boolean{
+  if(before.revision!==after.revision||before.relays.length!==after.relays.length||before.relays.length>128)return false;
+  const prior=new Map(before.relays.map(x=>[x.actor,x.nativeId]));
+  return prior.size===before.relays.length&&new Set(after.relays.map(x=>x.actor)).size===after.relays.length&&after.relays.every(x=>prior.get(x.actor)===x.nativeId);
 }

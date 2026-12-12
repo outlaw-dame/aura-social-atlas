@@ -38,7 +38,7 @@ describe('selected indexed receipt boundaries',()=>{
  });
  test('routes require current grant and policy before membership retrieval and exact native match',()=>{
    const s=readFileSync('src/lib/spotlight.functions.ts','utf8'),r=s.slice(s.indexOf('export const getViewerIngestionSpotlight'));
-   expect(r).toContain('selection:discoverySelectionSchema.optional()');expect(r).toContain('approvedDiscoverySelection(selection,config.subscriptions)');
+   expect(readFileSync('src/lib/ingestion-feed-intent.ts','utf8')).toContain('selection:discoverySelectionSchema.optional()');expect(r).toContain('approvedDiscoverySelection(selection,config.subscriptions)');
    expect(r.indexOf('await selectIngestionCandidates(')).toBeGreaterThan(r.indexOf('await readDiscoveryOwnerPolicy('));
    expect(r).toContain('hydrated.rows.filter(row=>matchesCurrentDiscoverySelection(row,selection))');
    expect(r).toContain("relay?'index-selection':indexed?'index-recent':'rolling'");

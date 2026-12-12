@@ -207,3 +207,6 @@ export async function readIngestionRelayCatalog(config:string,subscriptions:Read
   try{return validateRelayCatalog(await rpc('atlas_ingestion_relay_catalog',{p_config:config}),subscriptions);}
   catch{return null;}
 }
+
+/** Separate rollout gate; catalog activation alone must never expose a followed feed. */
+export const ingestionFollowedFeedEnabled=()=>ingestionRelayCatalogEnabled()&&process.env.ATLAS_INGESTION_SPOTLIGHT==='verified'&&process.env.ATLAS_INGESTION_FOLLOWED_FEED==='verified';

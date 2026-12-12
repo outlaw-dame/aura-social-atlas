@@ -1,3 +1,4 @@
+import {ingestionJournalIntentSchema} from '../src/lib/ingestion-feed-intent';
 import {describe,expect,test} from 'bun:test';
 import {createHash} from 'node:crypto';
 import {readFileSync} from 'node:fs';
@@ -116,7 +117,13 @@ describe('owner-scoped withdrawal receipts',()=>{
     const s=readFileSync('src/lib/spotlight.functions.ts','utf8');
     const route=s.slice(s.indexOf('export const getViewerIngestionJournal'));
     expect(route).toContain('.middleware([requireSupabaseAuth])');
-    expect(route).toContain('expectedAtlasUserId:z.string().uuid(),receipt:z.string().min(1).max(1024)');
+    expect(route).toContain('ingestionJournalIntentSchema.parse(data)');
+    const intent={expectedAtlasUserId:context.owner,receipt:'proof'};
+    expect(ingestionJournalIntentSchema.safeParse(intent).success).toBe(true);
+    expect(ingestionJournalIntentSchema.safeParse({...intent,receipt:''}).success).toBe(false);
+    expect(ingestionJournalIntentSchema.safeParse({...intent,receipt:'x'.repeat(1025)}).success).toBe(false);
+    expect(ingestionJournalIntentSchema.safeParse({...intent,identities:[h(1)]}).success).toBe(false);
+    expect(ingestionJournalIntentSchema.safeParse({...intent,revision:h(1)}).success).toBe(false);
     expect(route).toContain('assertFedizenSessionIntent(data.expectedAtlasUserId,context.userId)');
     expect(route.indexOf('verifyOwnerJournalReceipt(key,data.receipt)')).toBeLessThan(route.indexOf('tokenFor(context.userId)'));
     expect(route).toContain('ownerPersonalRead<OwnerJournalResponse>(context.userId,connected');
