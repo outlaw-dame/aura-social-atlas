@@ -152,7 +152,9 @@ test('expiry before the initial read completes retains a recovery deadline',asyn
 
 const replacement:IngestionSpotlightResult={moderation:true,coverageLimited:true,items:[{...data.items[0]!,identityHash:h('d'),item:{...data.items[0]!.item,id:'new'},subject:{...data.items[0]!.subject,id:'new'}}],sync:{scope:h('a'),revision:h('f'),expiresAt:now+110000,receipt:'newproof.'+h('e')}};
 test('incremental replacement must match exact revision and scope and exclude old identities',()=>{
-  expect(projectFollowedIncrement(data,replacement,h('f'),now)).toBe(replacement);
+  const projected=projectFollowedIncrement(data,replacement,h('f'),now)!;
+  expect(projected).toEqual(replacement);expect(projected).not.toBe(replacement);
+  expect(followedReadDeadline(projected,now-1000,now)).toBe(data.sync!.expiresAt);
   for(const bad of [{...replacement,sync:{...replacement.sync!,scope:h('d')}},{...replacement,sync:{...replacement.sync!,revision:h('a')}},{...replacement,sync:{...replacement.sync!,receipt:data.sync!.receipt}},{...replacement,items:[{...replacement.items[0]!,identityHash:h('c')}]},{...replacement,items:[{...replacement.items[0]!,identityHash:undefined}]},{...replacement,items:[replacement.items[0]!,replacement.items[0]!]},{...replacement,moderation:null},{...replacement,sourceUnavailable:true}]){
     expect(projectFollowedIncrement(data,bad,h('f'),now)).toBeNull();
   }
@@ -167,7 +169,8 @@ test('incremental replacement uses one request, drops old window synchronously a
     const task=r.receive(h('f'),{hub,offset:'batch2'});
     expect(qc.getQueryData<IngestionSpotlightResult>(followKey)?.items).toEqual([]);
     expect(reads).toBe(1);release(replacement);await task;
-    expect(qc.getQueryData(followKey)).toBe(replacement);expect(qc.getQueryData(tagKey)).toBe(data);
+    expect(qc.getQueryData(followKey)).toEqual(replacement);expect(qc.getQueryData(tagKey)).toBe(data);
+    expect(followedReadDeadline(qc.getQueryData(followKey),now-1000,now)).toBe(data.sync!.expiresAt);
     expect(qc.getQueryState(followKey)?.dataUpdatedAt).toBe(now-1000);
     expect(journals).toBe(0);expect(full).toBe(0);
     await r.receive(h('f'),{hub,offset:'batch2'});expect(reads).toBe(1);
@@ -186,9 +189,21 @@ test('newer hint, retired owner or full read fences late incremental completion'
       else if(cause==='full')qc.setQueryData(followKey,data,{updatedAt:now});
       else clock=data.sync!.expiresAt;
       release(replacement);await task;
-      expect(qc.getQueryData(followKey)).not.toBe(replacement);
+      expect(qc.getQueryData(followKey)).not.toEqual(replacement);
       if(cause==='full')expect(qc.getQueryData(followKey)).toBe(data);
       else expect(qc.getQueryData<IngestionSpotlightResult>(followKey)?.items).toEqual([]);
     }finally{r.stop();unsubscribe();qc.clear();}
   }
+});
+
+test('chained incremental replacements cannot renew the earliest receipt deadline',()=>{
+  const short={...data,sync:{...data.sync!,expiresAt:now+40000}};
+  const first=projectFollowedIncrement(short,replacement,h('f'),now)!;
+  expect(first.sync!.expiresAt).toBe(replacement.sync!.expiresAt);
+  expect(followedReadDeadline(first,now-1000,now)).toBe(now+40000);
+  const third:IngestionSpotlightResult={...replacement,items:[{...replacement.items[0]!,identityHash:h('a'),item:{...replacement.items[0]!.item,id:'third'},subject:{...replacement.items[0]!.subject,id:'third'}}],sync:{...replacement.sync!,revision:h('e'),receipt:'third.'+h('e'),expiresAt:now+120000}};
+  const second=projectFollowedIncrement(first,third,h('e'),now+30000)!;
+  expect(second).not.toBeNull();expect(followedReadDeadline(second,now-1000,now+30000)).toBe(now+40000);
+  expect(followedReadDeadline(second,now-1000,now+40000)).toBe(now+40000);
+  expect(projectFollowedIncrement(first,third,h('e'),now+40000)).toBeNull();
 });

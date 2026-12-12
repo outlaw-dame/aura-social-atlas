@@ -25,6 +25,12 @@ export function journalIdentities(result:IngestionSpotlightResult):Set<string>|n
   }
   return ids.size<=3?ids:null;
 }
+/** Browser-only bound on a projected response. Never alter the signed
+ * receipt, serialize the bound, or allow a later replacement to renew it. */
+const retainedDeadlines=new WeakMap<IngestionSpotlightResult,number>();
+export function journalDisplayDeadline(result:IngestionSpotlightResult):number{
+  return Math.min(result.sync?.expiresAt??Infinity,retainedDeadlines.get(result)??Infinity);
+}
 export type JournalProjection=
   |{state:'reset'}
   |{state:'current'}
@@ -32,7 +38,7 @@ export type JournalProjection=
 export function projectBrowserJournal(prior:IngestionSpotlightResult,answer:unknown,now=Date.now()):JournalProjection{
   const reset:JournalProjection={state:'reset'};
   const sync=prior.sync,known=journalIdentities(prior);
-  if(!validJournalReceipt(sync,now)||!known||!record(answer))return reset;
+  if(!validJournalReceipt(sync,now)||now>=journalDisplayDeadline(prior)||!known||!record(answer))return reset;
   if(answer.state==='current'&&Object.keys(answer).length===2&&answer.revision===sync.revision)return {state:'current'};
   if(answer.state!=='delta'||Object.keys(answer).length!==6||answer.previous!==sync.revision||!hash(answer.revision)||answer.revision===sync.revision||
     answer.needsRead!==true||!receipt(answer.receipt)||answer.receipt===sync.receipt||!Array.isArray(answer.withdraw)||answer.withdraw.length>3||
@@ -42,7 +48,9 @@ export function projectBrowserJournal(prior:IngestionSpotlightResult,answer:unkn
   // On a change, conservatively withdraw them too, never promote replacements.
   const items=prior.items.filter(e=>e.identityHash!==undefined&&!removed.has(e.identityHash));
   const delta:DiscoveryDelta={previous:sync.revision,revision:answer.revision,add:[],change:[],remove:[...removed]};
-  return {state:'delta',delta,result:{...prior,items,coverageLimited:true,sync:{...sync,revision:answer.revision,receipt:answer.receipt}}};
+  const result:IngestionSpotlightResult={...prior,items,coverageLimited:true,sync:{...sync,revision:answer.revision,receipt:answer.receipt}};
+  const bound=retainedDeadlines.get(prior);if(bound!==undefined)retainedDeadlines.set(result,bound);
+  return {state:'delta',delta,result};
 }
 /** A persisted checkpoint can be narrower than the server receipt (device
  * filters). Never seed from this projection, never add identities, never
@@ -59,7 +67,7 @@ export function advanceJournalCheckpoint(prior:DiscoveryCheckpoint,scope:Ingesti
  * unbound card. This validates transport shape, not device moderation. */
 export function projectFollowedIncrement(prior:IngestionSpotlightResult,answer:unknown,hint:string,now=Date.now()):IngestionSpotlightResult|null{
   const old=prior.sync,known=journalIdentities(prior);
-  if(!validJournalReceipt(old,now)||!known?.size||!hash(hint)||hint===old.revision||!record(answer)||
+  if(!validJournalReceipt(old,now)||now>=journalDisplayDeadline(prior)||!known?.size||!hash(hint)||hint===old.revision||!record(answer)||
     answer.moderation!==true||answer.sourceUnavailable===true||answer.coverageLimited!==true||
     !Array.isArray(answer.items)||!answer.items.length||answer.items.length>40||!validJournalReceipt(answer.sync,now)||
     answer.sync.scope!==old.scope||answer.sync.revision!==hint||answer.sync.receipt===old.receipt)return null;
@@ -71,5 +79,7 @@ export function projectFollowedIncrement(prior:IngestionSpotlightResult,answer:u
       typeof entry.subject.id!=='string'||!entry.subject.id||cards.has(entry.item.id)||subjects.has(entry.subject.id))return null;
     cards.add(entry.item.id);subjects.add(entry.subject.id);
   }
-  return result;
+  const projected={...result};
+  retainedDeadlines.set(projected,Math.min(journalDisplayDeadline(prior),answer.sync.expiresAt));
+  return projected;
 }

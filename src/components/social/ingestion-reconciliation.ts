@@ -1,4 +1,5 @@
 import type {QueryClient} from '@tanstack/react-query';
+import {followedReadDeadline} from '@/lib/spotlight-source';
 import type {IngestionSpotlightResult} from '@/lib/ingestion-spotlight';
 import {advanceJournalCheckpoint,journalIdentities,projectBrowserJournal,projectFollowedIncrement,validDiscoveryPosition,validJournalReceipt,type DiscoveryStreamPosition} from '@/lib/ingestion-journal-client';
 import type {DiscoveryCheckpointSlot} from '@/lib/semantic/index-store';
@@ -104,8 +105,8 @@ export function createIngestionReconciler(qc:QueryClient,owner:string,now=Date.n
   async function replaceIncrementally(hint:string,position?:DiscoveryStreamPosition){
     const state=qc.getQueryState<IngestionSpotlightResult>(queryKey),prior=state?.data,sync=prior?.sync;
     if(!options?.incrementalRead||!options.withdrawUnproven||slot!=='selected'||pending||!active()||!prior||!state||
-      !validJournalReceipt(sync,now())||!journalIdentities(prior)?.size||state.dataUpdatedAt<=0||state.dataUpdatedAt>now()||
-      now()-state.dataUpdatedAt>=INGESTION_REFRESH_MS||state.fetchStatus!=='idle'||state.status!=='success'||
+      !validJournalReceipt(sync,now())||!journalIdentities(prior)?.size||followedReadDeadline(prior,state.dataUpdatedAt,now())<=now()||
+      state.fetchStatus!=='idle'||state.status!=='success'||
       !qc.getQueryCache().find(exact)?.isActive()||now()<nextJournalAt||!validDiscoveryPosition(position)||
       !options.positionCurrent?.(hint,position))return false;
     pending=true;nextJournalAt=now()+INGESTION_JOURNAL_MIN_MS;
@@ -118,7 +119,7 @@ export function createIngestionReconciler(qc:QueryClient,owner:string,now=Date.n
       qc.getQueryCache().find(exact)?.isActive()===true&&qc.getQueryData(queryKey)===marker&&
       qc.getQueryState(queryKey)?.dataUpdateCount===count&&qc.getQueryState(queryKey)?.dataUpdatedAt===updatedAt&&
       qc.getQueryState(queryKey)?.fetchStatus==='idle'&&qc.getQueryState(queryKey)?.status==='success'&&
-      now()<updatedAt+INGESTION_REFRESH_MS&&validJournalReceipt(sync,now());
+      followedReadDeadline(prior,updatedAt,now())>now();
     try{
       // Old disk metadata is non-renderable. Compare-and-delete only its
       // captured exact scope/revision; never overwrite another tab's work.
