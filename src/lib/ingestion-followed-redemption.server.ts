@@ -6,58 +6,84 @@ import {ownerJournalKey,ownerJournalKeyMatches,scopeForOwnerJournal} from './ing
 import {verifyOwnerJournalReceipt,projectFollowedOwnerJournal,type OwnerJournalResponse} from './ingestion-owner-journal.server';
 import {followedSourceSlots} from './ingestion-followed-source-slots.server';
 import {revalidateFollowedSources} from './ingestion-followed-authority.server';
-import {ingestionRelayCatalogEnabled,readIngestionRelayCatalog,validateRelayCatalog,type RelayCatalog} from './ingestion-snapshot.server';
+import {ingestionRelayCatalogEnabled,ingestionFollowedBatchEnabled,readIngestionRelayCatalog,validateRelayCatalog,type RelayCatalog} from './ingestion-snapshot.server';
 import {readIndexedMembership} from './ingestion-index-membership.server';
 import {discoverySelectionKey} from './ingestion-discovery-selection';
+import {FOLLOWED_WINDOW_SOURCES} from './ingestion-followed-window.server';
+import type {FollowedJournalBatchResponse} from './ingestion-journal-batch';
 import type {OwnerConnection} from './fedizen-owner-batch-witness.server';
 import type {DiscoveryOwnerPolicy} from './discovery-owner-policy.server';
 type Config=Parameters<typeof followedSourceSlots>[0];
 type NativeRead=Parameters<typeof revalidateFollowedSources>[4];
 const reset:OwnerJournalResponse={state:'reset'};
 type Dependencies={catalog:typeof readIngestionRelayCatalog;membership:typeof readIndexedMembership;now:()=>number};
-/** Pure bounded orchestration for tests and the live owner adapter. Scope
- * must be freshly derived by the caller, not provided by a browser.
- * Catalog capture and all membership groups must share one revision; the
- * final live catalog check cannot turn stale proof into a new revision. */
-export async function redeemFollowedReceipt(key:Uint8Array,receipt:string,scope:string,config:Config,digest:string,evidence:DiscoveryOwnerPolicy,read:NativeRead,deps:Dependencies={catalog:readIngestionRelayCatalog,membership:readIndexedMembership,now:Date.now}):Promise<OwnerJournalResponse>{
-  const proof=verifyOwnerJournalReceipt(key,receipt,deps.now());
-  if(!proof||proof.v!==3||proof.scope!==scope||!proof.identities.length||!evidence.isCurrent()||evidence.policy.domainCoverage!=='complete')return reset;
-  const current=()=>evidence.isCurrent()&&proof.expiresAt>deps.now();
+type FollowedProof=Extract<NonNullable<ReturnType<typeof verifyOwnerJournalReceipt>>,{v:3}>;
+/** Verify the complete receipt envelope before native work. Separate proofs
+ * retain separate expiries; no caller-provided identities or source slots.
+ * The union of sources cannot exceed the existing single-window budget. */
+export function inspectFollowedReceipts(key:Uint8Array,receipts:unknown,now=Date.now()):FollowedProof[]|null{
+  if(!Array.isArray(receipts)||receipts.length<1||receipts.length>2||new Set(receipts).size!==receipts.length)return null;
+  const proofs:FollowedProof[]=[],ids=new Set<string>(),slots=new Set<number>();
+  for(const receipt of receipts){
+    const proof=verifyOwnerJournalReceipt(key,receipt,now);
+    if(!proof||proof.v!==3||!proof.identities.length||
+      (proofs.length>0&&(proof.scope!==proofs[0]!.scope||proof.revision!==proofs[0]!.revision)))return null;
+    for(const id of proof.identities){if(ids.has(id))return null;ids.add(id);}
+    for(const slot of proof.sourceSlots)slots.add(slot);
+    proofs.push(proof);
+  }
+  return slots.size<=FOLLOWED_WINDOW_SOURCES?proofs:null;
+}
+const batchReset:FollowedJournalBatchResponse={state:'reset'};
+/** One coherent catalog, one targeted native confirmation, independently
+ * projected receipts. At most six signed identities/three source slots,
+ * at most six existing three-key membership RPCs. No hydration or additions. */
+export async function redeemFollowedReceipts(key:Uint8Array,receipts:readonly string[],scope:string,config:Config,digest:string,evidence:DiscoveryOwnerPolicy,read:NativeRead,deps:Dependencies={catalog:readIngestionRelayCatalog,membership:readIndexedMembership,now:Date.now}):Promise<FollowedJournalBatchResponse>{
+  const proofs=inspectFollowedReceipts(key,receipts,deps.now());
+  if(!proofs||proofs.some(p=>p.scope!==scope)||!evidence.isCurrent()||evidence.policy.domainCoverage!=='complete')return batchReset;
+  const capturedReceipts=[...receipts],minExpiry=Math.min(...proofs.map(p=>p.expiresAt)),maxExpiry=Math.max(...proofs.map(p=>p.expiresAt));
+  const current=()=>evidence.isCurrent()&&minExpiry>deps.now();
   try{
-    // Bound before copying; only an operator-owned canonical config may
-    // enter this internal adapter.
-    if(config.subscriptions.size<1||config.subscriptions.size>128)return reset;
+    if(config.subscriptions.size<1||config.subscriptions.size>128)return batchReset;
     const captured={owner:config.owner,handle:config.handle,subscriptions:new Set(config.subscriptions)};
     const mapping=await followedSourceSlots(captured,digest);
-    if(!mapping||!current())return reset;
-    const signedSlots=[...new Set(proof.sourceSlots)],entries=signedSlots.map(slot=>mapping.resolve(slot));
-    if(entries.some(x=>!x))return reset;
+    if(!mapping||!current())return batchReset;
+    const signedSlots=[...new Set(proofs.flatMap(p=>p.sourceSlots))],entries=signedSlots.map(slot=>mapping.resolve(slot));
+    if(entries.some(x=>!x))return batchReset;
     const requested=entries.map(x=>x!);
     const catalog=validateRelayCatalog(await deps.catalog(digest,captured.subscriptions),captured.subscriptions,deps.now());
-    if(!catalog||!current()||catalog.expiresAt<proof.expiresAt)return reset;
+    if(!catalog||!current()||catalog.expiresAt<maxExpiry)return batchReset;
     const live=()=>current()&&catalog.expiresAt>deps.now();
-    const result=await projectFollowedOwnerJournal(key,receipt,scope,live,async slots=>{
-      if(slots.length!==signedSlots.length||slots.some((slot,i)=>slot!==signedSlots[i]))return null;
-      const allowed=await revalidateFollowedSources(catalog,captured.subscriptions,requested.map(x=>x.selection),evidence.policy,read,live,deps.now);
-      if(!allowed||!live())return null;
-      const keys=new Set(allowed.map(discoverySelectionKey));
-      return requested.filter(x=>keys.has(discoverySelectionKey(x.selection))).map(x=>x.slot);
-    },async(slot,keys)=>{
-      if(!live())return null;
-      const source=requested.find(x=>x.slot===slot);if(!source)return null;
-      const membership=await deps.membership(digest,keys,{relay:source.actor});
-      return membership?.revision===catalog.revision&&live()?membership:null;
-    },deps.now);
-    if(result.state==='reset'||!live())return reset;
+    const allowed=await revalidateFollowedSources(catalog,captured.subscriptions,requested.map(x=>x.selection),evidence.policy,read,live,deps.now);
+    if(!allowed||!live())return batchReset;
+    const keys=new Set(allowed.map(discoverySelectionKey)),confirmed=new Set(requested.filter(x=>keys.has(discoverySelectionKey(x.selection))).map(x=>x.slot));
+    const windows:Exclude<OwnerJournalResponse,{state:'reset'}>[]=[];
+    for(let i=0;i<proofs.length;i++){
+      const signed=[...new Set(proofs[i]!.sourceSlots)];
+      const result=await projectFollowedOwnerJournal(key,capturedReceipts[i]!,scope,live,async slots=>{
+        if(!live()||slots.length!==signed.length||slots.some((slot,j)=>slot!==signed[j]))return null;
+        return slots.filter(slot=>confirmed.has(slot));
+      },async(slot,ids)=>{
+        if(!live()||!confirmed.has(slot))return null;
+        const source=requested.find(x=>x.slot===slot);if(!source)return null;
+        const membership=await deps.membership(digest,ids,{relay:source.actor});
+        return membership?.revision===catalog.revision&&live()?membership:null;
+      },deps.now);
+      if(result.state==='reset'||result.revision!==catalog.revision||!live())return batchReset;
+      windows.push(result);
+    }
     const latest=validateRelayCatalog(await deps.catalog(digest,captured.subscriptions),captured.subscriptions,deps.now());
-    // Equal revision is necessary but not sufficient if identity freshness
-    // expired naturally; compare the exact targeted mapping as well.
     const sameTarget=(a:RelayCatalog,b:RelayCatalog)=>{
       const before=new Map(a.relays.map(y=>[y.actor,y.nativeId])),after=new Map(b.relays.map(y=>[y.actor,y.nativeId]));
       return requested.every(x=>before.has(x.actor)&&before.get(x.actor)===after.get(x.actor));
     };
-    return latest&&latest.revision===catalog.revision&&latest.revision===result.revision&&latest.expiresAt>=proof.expiresAt&&sameTarget(catalog,latest)&&live()?result:reset;
-  }catch{return reset;}
+    return latest&&latest.revision===catalog.revision&&latest.expiresAt>=maxExpiry&&sameTarget(catalog,latest)&&live()?{state:'batch',revision:catalog.revision,windows}:batchReset;
+  }catch{return batchReset;}
+}
+/** The existing one-receipt path uses the same bounded orchestration. */
+export async function redeemFollowedReceipt(key:Uint8Array,receipt:string,scope:string,config:Config,digest:string,evidence:DiscoveryOwnerPolicy,read:NativeRead,deps:Dependencies={catalog:readIngestionRelayCatalog,membership:readIndexedMembership,now:Date.now}):Promise<OwnerJournalResponse>{
+  const result=await redeemFollowedReceipts(key,[receipt],scope,config,digest,evidence,read,deps);
+  return result.state==='batch'?result.windows[0]??reset:reset;
 }
 /** No native work outside the exact captured owner scope, and no separate
  * service bearer or cached positive decision. Outer ownerPersonalRead
@@ -78,4 +104,22 @@ export async function redeemViewerFollowedReceipt(receipt:string,owner:string,se
   if(!signedScope||signedScope!==proof.scope||!current())return reset;
   const {fedizenGet}=await import('./fedizen.server');
   return redeemFollowedReceipt(key,receipt,signedScope,config,digest,{policy:evidence.policy,isCurrent:current},path=>fedizenGet(original.access_token,path,{freshProvider:true,background:true}));
+}
+
+/** Batch route only. The captured key and original grant are checked again
+ * inside the same owner dispatch before any targeted native confirmation. */
+export async function redeemViewerFollowedReceipts(receipts:readonly string[],owner:string,session:unknown,grant:OwnerConnection,config:Config,digest:string,evidence:DiscoveryOwnerPolicy):Promise<FollowedJournalBatchResponse>{
+  const dispatch=currentOwnerReadDispatch(),key=ownerJournalKey();
+  if(!dispatch?.active()||!key||!ingestionFollowedBatchEnabled()||dispatch.cachePartition!==JSON.stringify([owner,grant.cache_generation??null])||config.owner===owner)return batchReset;
+  const proofs=inspectFollowedReceipts(key,receipts);
+  if(!proofs||proofs.length!==2)return batchReset;
+  const captured=[...receipts],original={access_token:grant.access_token,cache_generation:grant.cache_generation};
+  const {accountKey}=await import('./fedizen-rate-limit');
+  if(await accountKey(original.access_token)!==dispatch.account)return batchReset;
+  const current=()=>dispatch.active()&&currentOwnerReadDispatch()===dispatch&&grant.access_token===original.access_token&&grant.cache_generation===original.cache_generation&&ownerJournalKeyMatches(key)&&ingestionFollowedBatchEnabled()&&evidence.isCurrent()&&proofs.every(p=>p.expiresAt>Date.now());
+  if(!current()||evidence.policy.domainCoverage!=='complete')return batchReset;
+  const scope=await scopeForOwnerJournal(key,owner,session,original,digest,evidence.policy,'index-followed');
+  if(!scope||scope!==proofs[0]!.scope||!current())return batchReset;
+  const {fedizenGet}=await import('./fedizen.server');
+  return redeemFollowedReceipts(key,captured,scope,config,digest,{policy:evidence.policy,isCurrent:current},path=>fedizenGet(original.access_token,path,{freshProvider:true,background:true}));
 }
