@@ -1,5 +1,5 @@
 import {canonicalDiscoverySelection,discoverySelectionKey,type DiscoverySelection} from './ingestion-discovery-selection';
-import {validJournalReceipt} from './ingestion-journal-client';
+import {validJournalReceipt,journalDisplayDeadline} from './ingestion-journal-client';
 import type {IngestionSpotlightResult} from './ingestion-spotlight';
 /** Browser intent only: followed is not an individual configured relay. */
 export type SpotlightSource=DiscoverySelection|{kind:'followed'};
@@ -19,6 +19,6 @@ export const FOLLOWED_READ_MAX_AGE_MS=120_000;
 export function followedReadDeadline(result:IngestionSpotlightResult|undefined,updatedAt:number,now=Date.now()):number{
   if(result?.moderation!==true||!Number.isSafeInteger(updatedAt)||updatedAt<=0||updatedAt>now)return 0;
   const deadline=updatedAt+FOLLOWED_READ_MAX_AGE_MS;
-  if(result.sync!==undefined)return validJournalReceipt(result.sync,now)?Math.min(deadline,result.sync.expiresAt):0;
+  if(result.sync!==undefined)return validJournalReceipt(result.sync,now)?Math.min(deadline,journalDisplayDeadline(result)):0;
   return deadline;
 }
