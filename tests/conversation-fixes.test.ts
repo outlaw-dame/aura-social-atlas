@@ -80,8 +80,9 @@ describe('moderation read once a while, not per conversation', () => {
     expect(reads).toBe(3);
     let failing = 0;
     const bad = async () => { failing++; return null; };
-    await cachedModeration('v|t', bad, 0); await new Promise(r => setTimeout(r, 0)); await cachedModeration('v|t', bad, 1);
-    expect(failing).toBe(2);
+    await cachedModeration('v|t', bad, 0); await cachedModeration('v|t', bad, 1);
+    expect(failing).toBe(1);
+    await cachedModeration('v|t', bad, 5_000); expect(failing).toBe(2);
   });
   test('authors kept 30 minutes (definite answers only); relationships 3 minutes, forgotten after a block', () => {
     _resetModerationCache();

@@ -383,3 +383,24 @@ describe('Spotlight loading honors independent source readiness', () => {
     expect(spotlightInitialLoading({ ...base, signedIn: false, viewerPending: true, articlesPending: true })).toBe(false);
   });
 });
+
+
+describe('strict moderation failed traversal isolation',()=>{
+  it('stops the sibling walk before its next page if the other list fails',async()=>{
+    let finish!:(value:{status:number;data:unknown[];next:string})=>void;
+    const held=new Promise<{status:number;data:unknown[];next:string}>(resolve=>{finish=resolve;});
+    const asked:string[]=[];
+    const pending=readSpotlightModeration(async path=>{asked.push(path);if(path.includes('/blocks?'))return {status:429,data:[]};return held;});
+    await Promise.resolve();await Promise.resolve();await Promise.resolve();
+    finish({status:200,data:[{id:'m1',acct:'muted'}],next:'older'});
+    expect(await pending).toBeNull();expect(asked).toEqual(['/api/v1/blocks?limit=80','/api/v1/mutes?limit=80']);
+  });
+  it('rejects repeated account IDs even with advancing cursors',async()=>{
+    const asked:string[]=[];
+    const snapshot=await readSpotlightModeration(async path=>{
+      asked.push(path);if(path.includes('/mutes?'))return {status:200,data:[]};
+      return {status:200,data:[{id:'duplicate',acct:'blocked'}],next:path.includes('max_id=')?'next2':'next1'};
+    });
+    expect(snapshot).toBeNull();expect(asked.filter(p=>p.includes('/blocks?'))).toHaveLength(2);
+  });
+});
