@@ -184,7 +184,10 @@ export function normalizeNativeBonfireNotifications(page: NativeBonfirePage): {
 }
 
 /** Reads one post as the REST feeds show it (Mastodon `GET /api/v1/statuses/:id`, normalized by fromStatuses). */
-export type NativeStatusRead = (statusId: string) => Promise<FedizenPost | undefined>;
+/** A 429 (local admission or upstream) closes this detail batch to new REST
+ * work. It is not a visibility denial, nor permission to reuse an old body. */
+export const NATIVE_STATUS_THROTTLED = 'throttled' as const;
+export type NativeStatusRead = (statusId: string) => Promise<FedizenPost | undefined | typeof NATIVE_STATUS_THROTTLED>;
 
 const STATUS_ID = /^[A-Za-z0-9_-]{1,64}$/;
 const http = (u?: string | null) => (u && /^https?:\/\//i.test(u) ? u : undefined);
@@ -225,11 +228,14 @@ export async function readStatuses(
   const todo = [...new Set(ids)].filter(id => STATUS_ID.test(id));
   const found = new Map<string, FedizenPost>();
   let next = 0;
-  let stopped = false;
+  let stopped = false, admissionClosed = false;
   const worker = async () => {
-    while (!stopped && next < todo.length) {
+    while (!stopped && !admissionClosed && next < todo.length) {
       const id = todo[next++];
       const post = await read(id).catch(() => undefined);
+      if (post === NATIVE_STATUS_THROTTLED) { admissionClosed = true; return; }
+      // Already admitted sibling reads may still succeed. Only the deadline
+      // discards their late results, not another status's transient throttle.
       if (post && !stopped) found.set(id, post);
     }
   };
@@ -295,7 +301,7 @@ export function withRestDetails(native: Pick<FedizenPost, 'id' | 'boostedBy' | '
  */
 /** A conclusive REST denial is not a transient read failure. */
 export const NATIVE_STATUS_DENIED = 'denied' as const;
-export type NativeHydrationRead = (id: string) => Promise<FedizenPost | undefined | typeof NATIVE_STATUS_DENIED>;
+export type NativeHydrationRead = (id: string) => Promise<FedizenPost | undefined | typeof NATIVE_STATUS_DENIED | typeof NATIVE_STATUS_THROTTLED>;
 
 export async function hydrateNativeBonfireHome(
   page: NativeBonfirePage,
@@ -303,11 +309,20 @@ export async function hydrateNativeBonfireHome(
   budgetMs = 2500,
   concurrency = PER_ACCOUNT_READS,
   fill?: (missing: string[]) => Promise<Map<string, FedizenPost | null>>,
+  currentViewerRows?: ReadonlyMap<string, FedizenPost>,
 ): Promise<FedizenPost[]> {
   const nodes = distinctNodes(page.nodes);
   const ids = nodes.flatMap(n => (n.object?.id ? [n.object.id] : []));
   const pending = new Set<string>(), denied = new Set<string>();
-  const found = await readStatuses(ids, async id => {
+  // Consume exact current-viewer timeline rows before the REST detail queue.
+  // A throttle cannot strand already available rows behind missing ones.
+  const found = new Map<string,FedizenPost>();
+  for(const id of ids){
+    if(!STATUS_ID.test(id))continue;
+    const post=currentViewerRows?.get(id);
+    if(post?.statusId===id)found.set(id,post);
+  }
+  const hydrated = await readStatuses(ids.filter(id=>!found.has(id)), async id => {
     pending.add(id);
     try {
       const result = await read(id);
@@ -315,6 +330,7 @@ export async function hydrateNativeBonfireHome(
       return result;
     } finally { pending.delete(id); }
   }, budgetMs, concurrency);
+  for(const [id,post] of hydrated)found.set(id,post);
   // Never race a still-running REST decision with a fallback request.
   // Snapshot unresolved IDs at the budget boundary: a late success must not
   // change the output of this page, and a late denial must not leak a card.
