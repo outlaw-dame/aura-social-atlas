@@ -10,7 +10,7 @@ import { collectPublicSpotlightCandidates } from './spotlight-personal.server';
 import type { IngestionSpotlightResult } from './ingestion-spotlight';
 import type { OwnerJournalResponse } from './ingestion-owner-journal.server';
 import {discoverySelectionRelay} from './ingestion-discovery-selection';
-import {ingestionFeedIntentSchema,ingestionJournalIntentSchema,ingestionJournalBatchIntentSchema} from './ingestion-feed-intent';
+import {ingestionFeedIntentSchema,ingestionJournalIntentSchema,ingestionJournalBatchIntentSchema,ingestionFollowedAppendIntentSchema} from './ingestion-feed-intent';
 
 /** Bonfire's public, verified RECENT Article projection. It does not await
  * trends, which can be slow or empty. No individual OAuth grant is used. */
@@ -384,4 +384,38 @@ export const getViewerIngestionJournalBatch=createServerFn({method:'POST'})
       return live()?result:reset;
     });
     return current()&&authorized.ok?authorized.value:reset;
+  });
+
+/** First atomic append: one old receipt, one new independently signed page.
+ * Both parts must survive the same owner SQL witness before publication. */
+export const getViewerIngestionFollowedAppend=createServerFn({method:'POST'})
+  .middleware([requireSupabaseAuth])
+  .inputValidator(data=>ingestionFollowedAppendIntentSchema.parse(data))
+  .handler(async({data,context}):Promise<import('./ingestion-journal-batch').FollowedAppendResponse>=>{
+    assertFedizenSessionIntent(data.expectedAtlasUserId,context.userId);
+    const reset={state:'reset'} as const;
+    const [{captureIncrementReceipt,incrementReceiptCurrent},{readViewerFollowedAppend,finalizeFollowedAppend},{ingestionFollowedAppendEnabled,ingestionConfigDigest},{ownerWitnessEnabled},{sharedFedizenBudgetEnabled}]=await Promise.all([
+      import('./ingestion-followed-increment.server'),import('./ingestion-followed-append.server'),import('./ingestion-snapshot.server'),import('./fedizen-owner-batch-witness.server'),import('./fedizen-shared-budget.server'),
+    ]);
+    if(!ingestionFollowedAppendEnabled()||!ownerWitnessEnabled()||!sharedFedizenBudgetEnabled()||!z.string().uuid().safeParse(context.claims.session_id).success)return reset;
+    const prior=captureIncrementReceipt(data.receipt);
+    if(!prior)return reset;
+    const current=()=>ingestionFollowedAppendEnabled()&&ownerWitnessEnabled()&&sharedFedizenBudgetEnabled()&&incrementReceiptCurrent(prior);
+    const {ingestionConfig}=await import('./ingestion-sampler.server');
+    const config=ingestionConfig(process.env);
+    if(!config||config.owner===context.userId||!current())return reset;
+    const digest=await ingestionConfigDigest(config);
+    const {tokenFor}=await import('./fedizen.server');
+    const grant=await tokenFor(context.userId);
+    if(!grant||!current())return reset;
+    const {ownerPersonalRead}=await import('./owner-personal-read.server');
+    const authorized=await ownerPersonalRead<import('./ingestion-journal-batch').FollowedAppendResponse>(context.userId,grant,async()=>{
+      const {readDiscoveryOwnerPolicy}=await import('./discovery-owner-policy.server');
+      const evidence=await readDiscoveryOwnerPolicy(context.userId,grant);
+      if(!current()||!evidence||evidence.policy.domainCoverage!=='complete'||!evidence.isCurrent())return reset;
+      const live=()=>current()&&evidence.isCurrent();
+      const result=await readViewerFollowedAppend(prior,digest,config,context.userId,context.claims.session_id,grant,{policy:evidence.policy,isCurrent:live});
+      return live()?result:reset;
+    });
+    return current()&&authorized.ok?finalizeFollowedAppend(prior,authorized.value):reset;
   });

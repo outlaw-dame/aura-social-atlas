@@ -216,3 +216,5 @@ export const ingestionFollowedIncrementEnabled=()=>ingestionFollowedFeedEnabled(
 
 /** Separately disabled until multi-window acceptance qualifies. */
 export const ingestionFollowedBatchEnabled=()=>ingestionFollowedIncrementEnabled()&&process.env.ATLAS_INGESTION_FOLLOWED_BATCH==='verified';
+
+export const ingestionFollowedAppendEnabled=()=>ingestionFollowedBatchEnabled()&&process.env.ATLAS_INGESTION_FOLLOWED_APPEND==='verified';
