@@ -6,6 +6,7 @@ import type {DiscoveryCheckpointSlot} from '@/lib/semantic/index-store';
 import type {DiscoveryCheckpointRead} from '@/lib/semantic/discovery-checkpoint-store';
 import type {DiscoveryCheckpoint} from '@/lib/semantic/discovery-checkpoint';
 import {beginDiscoveryJournal,retireDiscoveryJournal} from './discovery-journal-fence';
+import {admitFollowedRead,type FollowedReadLocks} from './followed-tab-admission';
 const REVISION=/^[a-f0-9]{64}$/;
 export const INGESTION_REFRESH_MS=120_000;
 export const INGESTION_JOURNAL_MIN_MS=30_000;
@@ -35,7 +36,7 @@ type CheckpointStorage={
   withdraw:(owner:string,expected:DiscoveryCheckpointRead,current:()=>boolean)=>Promise<boolean>;
   clear:(owner:string)=>Promise<void>;
 };
-type JournalOptions={read:(receipt:string)=>Promise<unknown>;incrementalRead?:(receipt:string)=>Promise<unknown>;current:()=>boolean;positionCurrent?:(revision:string,position:DiscoveryStreamPosition)=>boolean;storage?:CheckpointStorage;queryKey?:readonly unknown[];memoryOnly?:boolean;checkpointSlot?:DiscoveryCheckpointSlot;withdrawUnproven?:boolean};
+type JournalOptions={read:(receipt:string)=>Promise<unknown>;locks?:FollowedReadLocks|null;incrementalRead?:(receipt:string)=>Promise<unknown>;current:()=>boolean;positionCurrent?:(revision:string,position:DiscoveryStreamPosition)=>boolean;storage?:CheckpointStorage;queryKey?:readonly unknown[];memoryOnly?:boolean;checkpointSlot?:DiscoveryCheckpointSlot;withdrawUnproven?:boolean};
 const browserStorage=(slot:DiscoveryCheckpointSlot):CheckpointStorage=>({
   read:async(owner,scope)=>(await import('@/lib/semantic/discovery-checkpoint-store')).readDiscoveryCheckpointState(owner,scope,slot),
   commit:async(owner,expected,next,current)=>(await import('@/lib/semantic/discovery-checkpoint-store')).commitDiscoveryCheckpoint(owner,expected,next,current,slot),
@@ -78,7 +79,17 @@ export function createIngestionReconciler(qc:QueryClient,owner:string,now=Date.n
       }
       if(!current())return true;
       let answer:unknown;
-      try{answer=await options.read(sync.receipt);}catch{answer=null;}
+      if(options.withdrawUnproven){
+        const admitted=await admitFollowedRead(owner,current,()=>options.read(sync.receipt),options.locks);
+        if(!current())return true;
+        if(!admitted.admitted){
+          // A peer owns optional admission. Do not delete its shared disk
+          // checkpoint, wait for it, copy its body, or start a fallback read.
+          qc.setQueryData<IngestionSpotlightResult>(queryKey,{items:[],moderation:null,coverageLimited:true},{updatedAt:state.dataUpdatedAt});
+          return true;
+        }
+        answer=admitted.value;
+      }else try{answer=await options.read(sync.receipt);}catch{answer=null;}
       if(!current())return true;
       const projection=projectBrowserJournal(prior,answer,now());
       if(projection.state==='current')return false;
@@ -121,6 +132,7 @@ export function createIngestionReconciler(qc:QueryClient,owner:string,now=Date.n
       qc.getQueryState(queryKey)?.fetchStatus==='idle'&&qc.getQueryState(queryKey)?.status==='success'&&
       followedReadDeadline(prior,updatedAt,now())>now();
     try{
+      const admitted=await admitFollowedRead(owner,current,async()=>{
       // Old disk metadata is non-renderable. Compare-and-delete only its
       // captured exact scope/revision; never overwrite another tab's work.
       // Optional storage cannot hold the network path indefinitely.
@@ -133,11 +145,11 @@ export function createIngestionReconciler(qc:QueryClient,owner:string,now=Date.n
           }
         }catch{/* no positive checkpoint from incremental results */}finally{clearTimeout(timer);}
       }
-      if(!current())return true;
-      let answer:unknown;
-      try{answer=await options.incrementalRead(sync.receipt);}catch{answer=null;}
-      if(!current())return true;
-      const replacement=projectFollowedIncrement(prior,answer,hint,now());
+      if(!current())return null;
+      return options.incrementalRead!(sync.receipt);
+      },options.locks);
+      if(!current()||!admitted.admitted)return true;
+      const replacement=projectFollowedIncrement(prior,admitted.value,hint,now());
       if(replacement)qc.setQueryData<IngestionSpotlightResult>(queryKey,replacement,{updatedAt});
       // No fallback network burst: the unchanged full-read deadline recovers.
       return true;
