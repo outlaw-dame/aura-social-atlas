@@ -210,3 +210,6 @@ export async function readIngestionRelayCatalog(config:string,subscriptions:Read
 
 /** Separate rollout gate; catalog activation alone must never expose a followed feed. */
 export const ingestionFollowedFeedEnabled=()=>ingestionRelayCatalogEnabled()&&process.env.ATLAS_INGESTION_SPOTLIGHT==='verified'&&process.env.ATLAS_INGESTION_FOLLOWED_FEED==='verified';
+
+/** New-only followed retrieval is separately opt-in; existing reads unchanged. */
+export const ingestionFollowedIncrementEnabled=()=>ingestionFollowedFeedEnabled()&&process.env.ATLAS_INGESTION_FOLLOWED_INCREMENTAL==='verified';
