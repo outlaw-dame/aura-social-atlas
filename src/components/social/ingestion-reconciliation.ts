@@ -1,5 +1,6 @@
 import type {QueryClient} from '@tanstack/react-query';
 import {followedReadDeadline} from '@/lib/spotlight-source';
+import {followedWindowReceipts,followedWindowNextExpiry,pruneFollowedWindows,projectFirstFollowedAppend,projectFollowedWindowBatch} from '@/lib/ingestion-followed-windows';
 import type {IngestionSpotlightResult} from '@/lib/ingestion-spotlight';
 import {advanceJournalCheckpoint,journalIdentities,projectBrowserJournal,projectFollowedIncrement,validDiscoveryPosition,validJournalReceipt,type DiscoveryStreamPosition} from '@/lib/ingestion-journal-client';
 import type {DiscoveryCheckpointSlot} from '@/lib/semantic/index-store';
@@ -36,7 +37,7 @@ type CheckpointStorage={
   withdraw:(owner:string,expected:DiscoveryCheckpointRead,current:()=>boolean)=>Promise<boolean>;
   clear:(owner:string)=>Promise<void>;
 };
-type JournalOptions={read:(receipt:string)=>Promise<unknown>;locks?:FollowedReadLocks|null;incrementalRead?:(receipt:string)=>Promise<unknown>;current:()=>boolean;positionCurrent?:(revision:string,position:DiscoveryStreamPosition)=>boolean;storage?:CheckpointStorage;queryKey?:readonly unknown[];memoryOnly?:boolean;checkpointSlot?:DiscoveryCheckpointSlot;withdrawUnproven?:boolean};
+type JournalOptions={read:(receipt:string)=>Promise<unknown>;locks?:FollowedReadLocks|null;incrementalRead?:(receipt:string)=>Promise<unknown>;appendRead?:(receipt:string)=>Promise<unknown>;batchRead?:(receipts:[string,string])=>Promise<unknown>;current:()=>boolean;positionCurrent?:(revision:string,position:DiscoveryStreamPosition)=>boolean;storage?:CheckpointStorage;queryKey?:readonly unknown[];memoryOnly?:boolean;checkpointSlot?:DiscoveryCheckpointSlot;withdrawUnproven?:boolean};
 const browserStorage=(slot:DiscoveryCheckpointSlot):CheckpointStorage=>({
   read:async(owner,scope)=>(await import('@/lib/semantic/discovery-checkpoint-store')).readDiscoveryCheckpointState(owner,scope,slot),
   commit:async(owner,expected,next,current)=>(await import('@/lib/semantic/discovery-checkpoint-store')).commitDiscoveryCheckpoint(owner,expected,next,current,slot),
@@ -110,13 +111,15 @@ export function createIngestionReconciler(qc:QueryClient,owner:string,now=Date.n
       return true;
     }finally{pending=false;read.finish();}
   }
-  /** New-only mode replaces rather than appends. Use the existing one-flight
-   * and minimum interval; never dispatch both journal and incremental reads.
-   * The old receipt is an exclusion cursor, not authority to retain its cards. */
+  /** One optional request under the existing deadline and admission. A
+   * direct prior may use new-only replacement or atomic append; an attached
+   * aggregate may only reconcile its exact independently signed windows. */
   async function replaceIncrementally(hint:string,position?:DiscoveryStreamPosition){
     const state=qc.getQueryState<IngestionSpotlightResult>(queryKey),prior=state?.data,sync=prior?.sync;
-    if(!options?.incrementalRead||!options.withdrawUnproven||slot!=='selected'||pending||!active()||!prior||!state||
-      !validJournalReceipt(sync,now())||!journalIdentities(prior)?.size||followedReadDeadline(prior,state.dataUpdatedAt,now())<=now()||
+    if(!options?.incrementalRead||!options.withdrawUnproven||slot!=='selected'||pending||!active()||!prior||!state)return false;
+    const envelope=followedWindowReceipts(prior,now()),aggregate=followedWindowNextExpiry(prior)!==null;
+    const deadline=()=>aggregate?Math.min(followedWindowNextExpiry(prior)??0,followedReadDeadline(prior,state.dataUpdatedAt,now())):followedReadDeadline(prior,state.dataUpdatedAt,now());
+    if((aggregate?(!options.appendRead||!options.batchRead||!envelope||envelope.revision===hint):(!validJournalReceipt(sync,now())||!journalIdentities(prior)?.size))||deadline()<=now()||
       state.fetchStatus!=='idle'||state.status!=='success'||
       !qc.getQueryCache().find(exact)?.isActive()||now()<nextJournalAt||!validDiscoveryPosition(position)||
       !options.positionCurrent?.(hint,position))return false;
@@ -130,13 +133,13 @@ export function createIngestionReconciler(qc:QueryClient,owner:string,now=Date.n
       qc.getQueryCache().find(exact)?.isActive()===true&&qc.getQueryData(queryKey)===marker&&
       qc.getQueryState(queryKey)?.dataUpdateCount===count&&qc.getQueryState(queryKey)?.dataUpdatedAt===updatedAt&&
       qc.getQueryState(queryKey)?.fetchStatus==='idle'&&qc.getQueryState(queryKey)?.status==='success'&&
-      followedReadDeadline(prior,updatedAt,now())>now();
+      deadline()>now();
     try{
       const admitted=await admitFollowedRead(owner,current,async()=>{
       // Old disk metadata is non-renderable. Compare-and-delete only its
       // captured exact scope/revision; never overwrite another tab's work.
       // Optional storage cannot hold the network path indefinitely.
-      if(storage){
+      if(storage&&!aggregate&&sync){
         let timer:ReturnType<typeof setTimeout>|undefined;
         try{
           const expected=await Promise.race([storage.read(owner,sync.scope),new Promise<undefined>(resolve=>{timer=setTimeout(()=>resolve(undefined),200);})]);
@@ -146,10 +149,17 @@ export function createIngestionReconciler(qc:QueryClient,owner:string,now=Date.n
         }catch{/* no positive checkpoint from incremental results */}finally{clearTimeout(timer);}
       }
       if(!current())return null;
-      return options.incrementalRead!(sync.receipt);
+      if(aggregate&&envelope){
+        const receipts=envelope.receipts;
+        if(receipts.length===2)return options.batchRead!([receipts[0]!,receipts[1]!]);
+        if(receipts.length===1)return {state:'batch',revision:hint,windows:[await options.read(receipts[0]!)]};
+        return null;
+      }
+      if(!sync)return null;
+      return options.appendRead?options.appendRead(sync.receipt):options.incrementalRead!(sync.receipt);
       },options.locks);
       if(!current()||!admitted.admitted)return true;
-      const replacement=projectFollowedIncrement(prior,admitted.value,hint,now());
+      const replacement=aggregate?projectFollowedWindowBatch(prior,admitted.value,hint,now()):options.appendRead?projectFirstFollowedAppend(prior,admitted.value,hint,updatedAt,now()):projectFollowedIncrement(prior,admitted.value,hint,now());
       if(replacement)qc.setQueryData<IngestionSpotlightResult>(queryKey,replacement,{updatedAt});
       // No fallback network burst: the unchanged full-read deadline recovers.
       return true;
@@ -183,8 +193,16 @@ export function createIngestionReconciler(qc:QueryClient,owner:string,now=Date.n
         await qc.invalidateQueries({...exact,refetchType:'none'});
         return;
       }
-      const data=qc.getQueryData<IngestionSpotlightResult>(queryKey);
-      if(data?.sync&&data.sync.revision!==revision){
+      let data=qc.getQueryData<IngestionSpotlightResult>(queryKey);
+      if(options?.withdrawUnproven&&data){
+        const pruned=pruneFollowedWindows(data,now());
+        if(pruned&&pruned!==data&&active()&&qc.getQueryData(queryKey)===data){
+          const at=qc.getQueryState(queryKey)?.dataUpdatedAt;
+          qc.setQueryData(queryKey,pruned,{updatedAt:at});data=qc.getQueryData<IngestionSpotlightResult>(queryKey);
+        }
+      }
+      const knownRevision=data&&(followedWindowReceipts(data,now())?.revision??data.sync?.revision);
+      if(knownRevision&&knownRevision!==revision){
         if(options?.incrementalRead){if(await replaceIncrementally(revision,position))return;}
         else if(await applyJournal(revision,position))return;
       }
@@ -192,7 +210,7 @@ export function createIngestionReconciler(qc:QueryClient,owner:string,now=Date.n
       // On a changed hint, no usable proof (including a throttled/pending
       // journal) means withdrawal, not stale display until the next fetch.
       // Preserve the original timestamp and existing refresh budget.
-      if(options?.withdrawUnproven&&data?.moderation===true&&data.sync?.revision!==revision&&active()&&qc.getQueryData(queryKey)===data){
+      if(options?.withdrawUnproven&&data?.moderation===true&&knownRevision!==revision&&active()&&qc.getQueryData(queryKey)===data){
         const state=qc.getQueryState(queryKey);
         qc.setQueryData<IngestionSpotlightResult>(queryKey,{items:[],moderation:null,coverageLimited:true},{updatedAt:state?.dataUpdatedAt});
       }
