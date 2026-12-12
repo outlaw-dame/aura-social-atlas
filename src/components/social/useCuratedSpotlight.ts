@@ -9,9 +9,10 @@ import { orderClearedSpotlight, type SpotlightOrder } from '@/lib/semantic/spotl
 import { useHiddenAccounts } from './useVisibleItems';
 import { getSpotlight, getSpotlightTrends, getViewerSpotlight, getViewerIngestionSpotlight,getViewerIngestionJournal } from '@/lib/spotlight.functions';
 import type { SpotlightItem } from '@/lib/spotlight';
-import {discoverySelectionKey,type DiscoverySelection} from '@/lib/ingestion-discovery-selection';
+import type {IngestionSpotlightResult} from '@/lib/ingestion-spotlight';
+import {spotlightSourceKey,spotlightSourceIntent,followedReadDeadline,type SpotlightSource} from '@/lib/spotlight-source';
 import {semanticJournalSessionEpoch,semanticSessionCurrent} from '@/lib/semantic/session-fence';
-import {spotlightSelectionEnabled} from './SpotlightSourceControl';
+import {spotlightSelectionEnabled,spotlightFollowedEnabled} from './SpotlightSourceControl';
 import {createIngestionReconciler} from './ingestion-reconciliation';
 import {registerSelectedDiscovery,selectedDiscoveryQueryKey} from './selected-discovery-reconciliation';
 import {observedDiscoveryPosition} from './discovery-journal-fence';
@@ -20,7 +21,7 @@ import { selectModeratedSpotlight, spotlightFilterPost, spotlightInitialLoading 
 /** Public candidates and owner-bound samples are screened against the shared
  * owner policy query. No public cache may contain a user policy or bearer.
  * Moderator failure means zero cards; optional source failure need not. */
-export function useCuratedSpotlight(selection:DiscoverySelection={kind:'recent'}): {
+export function useCuratedSpotlight(selection:SpotlightSource={kind:'recent'}): {
   items: SpotlightItem[];
   loading: boolean;
   unavailable: boolean;
@@ -38,9 +39,9 @@ export function useCuratedSpotlight(selection:DiscoverySelection={kind:'recent'}
   const ingestionFn = useServerFn(getViewerIngestionSpotlight);
   const journalFn=useServerFn(getViewerIngestionJournal);
   const identity = user?.id;
-  const selected=selection.kind!=='recent';
+  const selected=selection.kind!=='recent',followed=selection.kind==='followed';
   const epoch=identity?semanticJournalSessionEpoch(identity):null;
-  const selectedKey=useMemo(()=>selectedDiscoveryQueryKey(identity,selection,epoch),[identity,discoverySelectionKey(selection),epoch]);
+  const selectedKey=useMemo(()=>selectedDiscoveryQueryKey(identity,selection,epoch),[identity,spotlightSourceKey(selection),epoch]);
   const {order,setOrder}=useSpotlightOrder(identity);
   // Share the existing owner query with Articles, Voices and relay discovery.
   // Public candidates do not need to wait for personalized timeline enrichment.
@@ -75,17 +76,24 @@ export function useCuratedSpotlight(selection:DiscoverySelection={kind:'recent'}
   // Use only the current owner's successful policy read. Viewer sampling
   // may be slower or fail; its own authorization boundary stays intact.
   const policy = owner.status === 'ready' ? owner.policy : undefined;
-  const ingestionEnabled = import.meta.env.VITE_ATLAS_INGESTION_SPOTLIGHT === 'enabled' && !!identity && policy?.domainCoverage === 'complete'&&(!selected||(spotlightSelectionEnabled()&&epoch!==null));
+  const ingestionEnabled = import.meta.env.VITE_ATLAS_INGESTION_SPOTLIGHT === 'enabled' && !!identity && policy?.domainCoverage === 'complete'&&(!selected||((followed?spotlightFollowedEnabled():spotlightSelectionEnabled())&&epoch!==null));
   const ingestion = useQuery({
     queryKey: selected?selectedKey:['spotlight-viewer', identity, 'ingestion'],
-    queryFn: async ({signal}) => {
+    queryFn: async ({signal}):Promise<IngestionSpotlightResult> => {
       if (!identity) throw new Error('No active Atlas session');
       if(selected){
         if(!ingestionEnabled||epoch===null||!semanticSessionCurrent(identity,epoch)||signal.aborted)throw Error('Discovery selection retired');
+        const before=followed?observedDiscoveryPosition(qc,identity):undefined;
         const capture=await captureFullDiscoveryRead(qc,identity,signal,undefined,'selected',selectedKey);
         if(!semanticSessionCurrent(identity,epoch)||signal.aborted)throw Error('Discovery selection retired');
-        const result=await ingestionFn({data:{expectedAtlasUserId:identity,selection}});
+        const result=await ingestionFn({data:{expectedAtlasUserId:identity,...spotlightSourceIntent(selection)}});
         if(!semanticSessionCurrent(identity,epoch)||signal.aborted)throw Error('Discovery selection retired');
+        if(followed){
+          const after=observedDiscoveryPosition(qc,identity);
+          // A newer observed revision during a full read cannot be used
+          // to seed or publish an older/unbound followed result.
+          if(after!==before&&(!after||result.sync?.revision!==after.revision))return {items:[],moderation:null,sourceUnavailable:true};
+        }
         attachFullDiscoveryRead(result,capture);
         return result;
       }
@@ -102,15 +110,33 @@ export function useCuratedSpotlight(selection:DiscoverySelection={kind:'recent'}
   });
   useEffect(()=>{
     if(!selected||!identity||epoch===null||!ingestionEnabled)return;
-    const current=()=>semanticSessionCurrent(identity,epoch)&&qc.getQueryCache().find({queryKey:selectedKey,exact:true})?.isActive()===true;
+    const current=()=>semanticSessionCurrent(identity,epoch)&&(!followed||spotlightFollowedEnabled())&&qc.getQueryCache().find({queryKey:selectedKey,exact:true})?.isActive()===true;
     const controller=createIngestionReconciler(qc,identity,Date.now,{
-      queryKey:selectedKey,checkpointSlot:'selected',current,
+      queryKey:selectedKey,checkpointSlot:'selected',current,withdrawUnproven:followed,
       positionCurrent:(revision,position)=>{const v=observedDiscoveryPosition(qc,identity);return v?.revision===revision&&v.position.hub===position.hub&&v.position.offset===position.offset;},
-      read:receipt=>journalFn({data:{expectedAtlasUserId:identity,receipt,selection}}),
+      read:receipt=>journalFn({data:{expectedAtlasUserId:identity,receipt,...spotlightSourceIntent(selection)}}),
     });
     return registerSelectedDiscovery(qc,identity,current,controller);
-  },[qc,identity,epoch,selected,selectedKey,selection,ingestionEnabled,journalFn]);
-  const ingestionEntries=useMemo(()=>ingestionEnabled && !ingestion.isError && ingestion.data?.moderation ? ingestion.data.items : [],[ingestionEnabled,ingestion.isError,ingestion.data]);
+  },[qc,identity,epoch,selected,followed,selectedKey,selection,ingestionEnabled,journalFn]);
+  // Retire exactly the captured followed result at its original deadline.
+  // No extra polling or fetch; normal cadence/explicit refresh can replace it.
+  useEffect(()=>{
+    if(!followed||!identity||epoch===null||!ingestionEnabled||ingestion.data?.moderation!==true)return;
+    const prior=ingestion.data,updatedAt=ingestion.dataUpdatedAt;
+    const deadline=followedReadDeadline(prior,updatedAt);
+    const expire=()=>{
+      if(Date.now()<deadline||!semanticSessionCurrent(identity,epoch)||qc.getQueryData(selectedKey)!==prior||qc.getQueryState(selectedKey)?.dataUpdatedAt!==updatedAt)return;
+      qc.setQueryData(selectedKey,{items:[],moderation:null,coverageLimited:true},{updatedAt});
+      void qc.invalidateQueries({queryKey:selectedKey,exact:true,refetchType:'none'},{cancelRefetch:false});
+    };
+    const timer=setTimeout(expire,Math.max(0,deadline-Date.now()));
+    // Background timers may be suspended; retire before showing old content
+    // on return to the tab, even without a stream event.
+    if(typeof document!=='undefined')document.addEventListener('visibilitychange',expire);
+    return ()=>{clearTimeout(timer);if(typeof document!=='undefined')document.removeEventListener('visibilitychange',expire);};
+  },[qc,identity,epoch,followed,ingestionEnabled,ingestion.data,ingestion.dataUpdatedAt,selectedKey]);
+  const followedFresh=!followed||followedReadDeadline(ingestion.data,ingestion.dataUpdatedAt)>Date.now();
+  const ingestionEntries=useMemo(()=>ingestionEnabled && followedFresh && !ingestion.isError && ingestion.data?.moderation ? ingestion.data.items : [],[ingestionEnabled,followedFresh,ingestion.isError,ingestion.data]);
   const ingestionSubjects=useMemo(()=>ingestionEntries.map(e=>e.subject),[ingestionEntries]);
   const ingestionScreen=useStrictSpotlightFilters(ingestionSubjects,ingestionEnabled);
   const ingestionItems=useMemo(()=>ingestionEntries.filter(e=>ingestionScreen.cleared.has(e.subject.id)).map(e=>e.item),[ingestionEntries,ingestionScreen.cleared]);
@@ -144,7 +170,7 @@ export function useCuratedSpotlight(selection:DiscoverySelection={kind:'recent'}
       articlesPending: !shared.data && shared.isPending,
     }),
     unavailable,
-    sourcesUnavailable: selected?!!(ingestion.isError||ingestion.data?.sourceUnavailable):!!(viewer.isError || (viewer.data && !viewer.data.moderation) || shared.isError || shared.data?.sourceUnavailable || trends.isError || viewer.data?.sourceUnavailable || (ingestionEnabled&&(ingestion.isError||ingestion.data?.sourceUnavailable))),
+    sourcesUnavailable: selected?!!(!ingestionEnabled||ingestion.isError||ingestion.data?.sourceUnavailable||(ingestion.data&&!ingestion.data.moderation)):!!(viewer.isError || (viewer.data && !viewer.data.moderation) || shared.isError || shared.data?.sourceUnavailable || trends.isError || viewer.data?.sourceUnavailable || (ingestionEnabled&&(ingestion.isError||ingestion.data?.sourceUnavailable))),
     coverageLimited: policy?.domainCoverage === 'unavailable'||(ingestionEnabled&&ingestion.data?.coverageLimited===true),
     refresh: () => { owner.retry(); if(!selected){void viewer.refetch();void shared.refetch();void trends.refetch();} if (ingestionEnabled) void ingestion.refetch(); },
     checking: screening.checking && !items.length,

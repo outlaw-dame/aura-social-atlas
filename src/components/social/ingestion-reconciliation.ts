@@ -34,7 +34,7 @@ type CheckpointStorage={
   withdraw:(owner:string,expected:DiscoveryCheckpointRead,current:()=>boolean)=>Promise<boolean>;
   clear:(owner:string)=>Promise<void>;
 };
-type JournalOptions={read:(receipt:string)=>Promise<unknown>;current:()=>boolean;positionCurrent?:(revision:string,position:DiscoveryStreamPosition)=>boolean;storage?:CheckpointStorage;queryKey?:readonly unknown[];memoryOnly?:boolean;checkpointSlot?:DiscoveryCheckpointSlot};
+type JournalOptions={read:(receipt:string)=>Promise<unknown>;current:()=>boolean;positionCurrent?:(revision:string,position:DiscoveryStreamPosition)=>boolean;storage?:CheckpointStorage;queryKey?:readonly unknown[];memoryOnly?:boolean;checkpointSlot?:DiscoveryCheckpointSlot;withdrawUnproven?:boolean};
 const browserStorage=(slot:DiscoveryCheckpointSlot):CheckpointStorage=>({
   read:async(owner,scope)=>(await import('@/lib/semantic/discovery-checkpoint-store')).readDiscoveryCheckpointState(owner,scope,slot),
   commit:async(owner,expected,next,current)=>(await import('@/lib/semantic/discovery-checkpoint-store')).commitDiscoveryCheckpoint(owner,expected,next,current,slot),
@@ -127,6 +127,14 @@ export function createIngestionReconciler(qc:QueryClient,owner:string,now=Date.n
       }
       const data=qc.getQueryData<IngestionSpotlightResult>(queryKey);
       if(data?.sync&&data.sync.revision!==revision&&await applyJournal(revision,position))return;
+      // Followed authority can change independently of the ordinary index.
+      // On a changed hint, no usable proof (including a throttled/pending
+      // journal) means withdrawal, not stale display until the next fetch.
+      // Preserve the original timestamp and existing refresh budget.
+      if(options?.withdrawUnproven&&data?.moderation===true&&data.sync?.revision!==revision&&active()&&qc.getQueryData(queryKey)===data){
+        const state=qc.getQueryState(queryKey);
+        qc.setQueryData<IngestionSpotlightResult>(queryKey,{items:[],moderation:null,coverageLimited:true},{updatedAt:state?.dataUpdatedAt});
+      }
       await invalidate();
     },
     stop(){stopped=true;if(!options?.memoryOnly&&slot==='recent')retireDiscoveryJournal(qc,owner);},

@@ -3,12 +3,12 @@
  * existing root live stream dispatches positive hints to one surface only. */
 import type {QueryClient} from '@tanstack/react-query';
 import type {DiscoveryStreamPosition} from '@/lib/ingestion-journal-client';
-import {discoverySelectionKey,type DiscoverySelection} from '@/lib/ingestion-discovery-selection';
+import {spotlightSourceKey,type SpotlightSource} from '@/lib/spotlight-source';
 type Controller={receive:(revision:unknown,position?:DiscoveryStreamPosition)=>Promise<void>;stop:()=>void};
 type Entry={owner:string;current:()=>boolean;controller:Controller};
 const selected=new WeakMap<QueryClient,Entry>();
-export function selectedDiscoveryQueryKey(owner:string|undefined,selection:DiscoverySelection,epoch:number|null){
-  return ['spotlight-viewer',owner,'ingestion','selected',discoverySelectionKey(selection),epoch] as const;
+export function selectedDiscoveryQueryKey(owner:string|undefined,selection:SpotlightSource,epoch:number|null){
+  return ['spotlight-viewer',owner,'ingestion','selected',spotlightSourceKey(selection),epoch] as const;
 }
 export function registerSelectedDiscovery(qc:QueryClient,owner:string,current:()=>boolean,controller:Controller){
   selected.get(qc)?.controller.stop();

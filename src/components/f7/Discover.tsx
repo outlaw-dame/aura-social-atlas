@@ -40,7 +40,7 @@ export function MobileSpotlight() {
       : unavailable ? <Block strong inset>Spotlight is paused until your account's moderation settings are available.</Block>
       : screeningUnavailable ? <Block strong inset>Spotlight cannot verify all of your keyword or semantic filters right now. Your preferences remain enforced; check Settings → Intelligence and Moderation.</Block>
       : checking ? <Block strong inset>Checking eligible stories against your keyword and semantic preferences…</Block>
-      : !items.length ? <Block strong inset>{sourcesUnavailable?'Some story sources are temporarily unavailable.':source.selection.kind!=='recent'&&coverageLimited?'No eligible stories in this selected source’s current coverage. It may not be available yet.':'No eligible public stories were found in the available sources after applying your settings.'} <Link onClick={refresh}>Try again</Link></Block>
+      : !items.length ? <Block strong inset>{sourcesUnavailable?'Some story sources are temporarily unavailable.':source.selection.kind==='followed'&&coverageLimited?'No eligible stories in your followed sources’ current coverage. More sources may be sampled later.':source.selection.kind!=='recent'&&coverageLimited?'No eligible stories in this selected source’s current coverage. It may not be available yet.':'No eligible public stories were found in the available sources after applying your settings.'} <Link onClick={refresh}>Try again</Link></Block>
       : <>
         {featured.length > 0 && <div className="atlas-spot-rail" role="region" aria-roledescription="carousel" aria-label="Featured stories">
           {featured.map((it, i) => <div key={it.id} className="atlas-spot-slide" aria-roledescription="slide" aria-label={`${i + 1} of ${featured.length}`}>

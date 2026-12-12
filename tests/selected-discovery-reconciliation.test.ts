@@ -62,7 +62,7 @@ describe('selected discovery browser reconciliation',()=>{
    expect(hook).toContain('if(selected)return selectModeratedSpotlight([],ingestionItems,policy)');
    expect(hook).toContain("captureFullDiscoveryRead(qc,identity,signal,undefined,'selected',selectedKey)");
    expect(hook).toContain("queryKey:selectedKey,checkpointSlot:'selected',current");
-   expect(hook).toContain('receipt,selection');
+   expect(hook).toContain('receipt,...spotlightSourceIntent(selection)');
    const live=read('social/LiveUpdates.tsx');expect(live).toContain('if(connectionCurrent(signal)){retireDiscoveryJournal');
    expect(live).toContain('currentLiveConnection(signal,ctrl,stop,');expect(live).toContain('data.session?.user.id!==user.id');expect(live).toContain('Authorization: ()=>bearer(signal)');expect(live).toContain('if (!connectionCurrent(signal)) return;');
    expect(live).toContain("if(!selected||d.revision===null)");
