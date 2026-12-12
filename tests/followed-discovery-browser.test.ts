@@ -6,6 +6,7 @@ import {selectedDiscoveryQueryKey,registerSelectedDiscovery,receiveSelectedDisco
 import {createIngestionReconciler} from '../src/components/social/ingestion-reconciliation';
 import {startFollowedRefresh} from '../src/components/social/followed-refresh';
 import {projectFollowedIncrement} from '../src/lib/ingestion-journal-client';
+import {admitFollowedRead,type FollowedReadLocks} from '../src/components/social/followed-tab-admission';
 import type {IngestionSpotlightResult} from '../src/lib/ingestion-spotlight';
 const owner='00000000-0000-4000-8000-000000000001',hub='00000000-0000-4000-8000-000000000002',now=100000,h=(c:string)=>c.repeat(64);
 const followed={kind:'followed'} as const,tag={kind:'tag',tag:'followed'} as const;
@@ -206,4 +207,42 @@ test('chained incremental replacements cannot renew the earliest receipt deadlin
   expect(second).not.toBeNull();expect(followedReadDeadline(second,now-1000,now+30000)).toBe(now+40000);
   expect(followedReadDeadline(second,now-1000,now+40000)).toBe(now+40000);
   expect(projectFollowedIncrement(first,third,h('e'),now+40000)).toBeNull();
+});
+
+function peerLocks():FollowedReadLocks{
+  const held=new Set<string>();
+  return {request:async(name,options,callback)=>{
+    expect(options).toEqual({mode:'exclusive',ifAvailable:true});
+    if(held.has(name))return callback(null);
+    held.add(name);try{return await callback({name});}finally{held.delete(name);}
+  }};
+}
+test('cross-tab admission is nonqueued, owner isolated, and does not retry after failure',async()=>{
+  const locks=peerLocks();let release!:(value:string)=>void,reads=0;
+  const first=admitFollowedRead(owner,()=>true,()=>{reads++;return new Promise<string>(resolve=>{release=resolve;});},locks);
+  expect(await admitFollowedRead(owner,()=>true,async()=>{reads++;return 'peer';},locks)).toEqual({admitted:false});
+  expect(await admitFollowedRead(hub,()=>true,async()=>{reads++;return 'other';},locks)).toEqual({admitted:true,value:'other'});
+  release('first');expect(await first).toEqual({admitted:true,value:'first'});
+  expect(await admitFollowedRead(owner,()=>true,async()=>{reads++;throw Error('provider failure');},locks)).toEqual({admitted:true,value:null});
+  expect(reads).toBe(3);
+  const broken:FollowedReadLocks={request:async(_name,_options,callback)=>{await callback({});throw Error('lock transport failed');}};
+  expect(await admitFollowedRead(owner,()=>true,async()=>{reads++;return 'once';},broken)).toEqual({admitted:false});
+  expect(reads).toBe(4);
+  expect(await admitFollowedRead(owner,()=>true,async()=>{reads++;return 'unsupported';},null)).toEqual({admitted:true,value:'unsupported'});
+  expect(reads).toBe(5);
+});
+test('two live Followed controllers share optional admission without copying bodies or scheduling a fallback',async()=>{
+  const locks=peerLocks(),first=new QueryClient(),second=new QueryClient();let release!:(value:unknown)=>void,reads=0,full=0,disk=0;
+  const observers=[first,second].map(qc=>{qc.setQueryData(followKey,data,{updatedAt:now-1000});const o=new QueryObserver(qc,{queryKey:followKey,queryFn:async()=>{full++;return data;},staleTime:Infinity,structuralSharing:false});return o.subscribe(()=>{});});
+  const controllers=[first,second].map(qc=>createIngestionReconciler(qc,owner,()=>now,{queryKey:followKey,checkpointSlot:'selected',withdrawUnproven:true,current:()=>true,positionCurrent:()=>true,locks,storage:{read:async()=>{disk++;return {generation:null,checkpoint:null};},withdraw:async()=>{disk++;return true;},commit:async()=>{disk++;return true;},clear:async()=>{disk++;}},read:async()=>{throw Error('unexpected journal');},incrementalRead:()=>{reads++;return new Promise(resolve=>{release=resolve;});}}));
+  try{
+    const task=controllers[0]!.receive(h('f'),{hub,offset:'batch2'});
+    await controllers[1]!.receive(h('f'),{hub,offset:'batch2'});
+    expect(second.getQueryData<IngestionSpotlightResult>(followKey)?.items).toEqual([]);
+    expect(reads).toBe(1);expect(disk).toBe(1);
+    release(replacement);await task;
+    expect(first.getQueryData(followKey)).toEqual(replacement);
+    expect(second.getQueryData<IngestionSpotlightResult>(followKey)?.moderation).toBeNull();
+    expect(second.getQueryState(followKey)?.dataUpdatedAt).toBe(now-1000);expect(full).toBe(0);
+  }finally{controllers.forEach(r=>r.stop());observers.forEach(stop=>stop());first.clear();second.clear();}
 });

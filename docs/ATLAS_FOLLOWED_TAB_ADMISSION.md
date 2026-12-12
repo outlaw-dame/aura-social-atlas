@@ -1,0 +1,5 @@
+# Followed cross-tab request admission
+
+Optional Followed journal/incremental requests use a same-origin owner-scoped Web Lock where supported. ifAvailable:true means a contending tab does not queue, retry or receive a body from its peer. It withdraws its own unproven window, preserves the absolute ordinary read deadline and waits for normal independent recovery. Incremental checkpoint read/withdraw is only attempted after admission; contended journal requests never mutate shared storage. A retired owner/session is checked again at dispatch. A lock failure cannot cause a second dispatch. Unsupported browsers keep existing bounded local behavior.
+
+Scope: simultaneous optional Followed reads only, not ordinary Home or full discovery requests, not sequential cross-tab requests, not cross-device or cross-replica rate limiting. The actual owner witness and shared Fedizen budget remain authoritative. No additional persistent state, polling or network endpoint. Real browser contention and visibility acceptance remain required; synthetic tests exercise actual QueryClient/Observer with a deterministic Web Locks port.
