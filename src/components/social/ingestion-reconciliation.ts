@@ -121,7 +121,7 @@ export function createIngestionReconciler(qc:QueryClient,owner:string,now=Date.n
         // reauthorized. Always finish withdrawal unless this owner retired.
         if(!active())return;
         const state=qc.getQueryState(queryKey);
-        qc.setQueriesData(exact,{items:[],moderation:null},options?.withdrawUnproven?{updatedAt:state?.dataUpdatedAt}:undefined);
+        qc.setQueriesData(exact,{items:[],moderation:null},options?.withdrawUnproven?{updatedAt:state?.dataUpdatedAt||now()}:undefined);
         if(storage&&slot==='recent'){try{await storage.clear(owner);}catch{/* optional */}}
         await qc.invalidateQueries({...exact,refetchType:'none'});
         return;

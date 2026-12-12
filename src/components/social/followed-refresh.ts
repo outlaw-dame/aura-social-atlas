@@ -19,6 +19,10 @@ const browserClock:RefreshClock={
 export function startFollowedRefresh(qc:QueryClient,queryKey:readonly unknown[],current:()=>boolean,clock:RefreshClock=browserClock):()=>void{
   const exact={queryKey,exact:true} as const;
   const cache=qc.getQueryCache();
+  // The mounted hook already owns this query. Filter unrelated cache events
+  // by its exact hash instead of searching the cache for every feed update.
+  const hash=cache.find(exact)?.queryHash;
+  if(hash===undefined)return ()=>{};
   let stopped=false,cancel:(()=>void)|undefined;
   const clear=()=>{cancel?.();cancel=undefined;};
   const deadline=()=>{
@@ -42,7 +46,7 @@ export function startFollowedRefresh(qc:QueryClient,queryKey:readonly unknown[],
     },Math.max(0,due-clock.now()));
   };
   const unsubscribe=cache.subscribe(event=>{
-    if(event.query===cache.find(exact)||event.type==='removed'&&!cache.find(exact))schedule();
+    if(event.query.queryHash===hash&&event.type!=='observerResultsUpdated')schedule();
   });
   const unlisten=clock.onVisibility(schedule);
   schedule();

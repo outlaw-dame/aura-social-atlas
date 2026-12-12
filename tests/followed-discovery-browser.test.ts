@@ -126,3 +126,25 @@ test('a failed read starts a bounded retry cadence, and pending reads never crea
     expect(timer?.at).toBeGreaterThanOrEqual(stamp+120000);
   }finally{stop();unsubscribe();qc.clear();}
 });
+
+test('expiry before the initial read completes retains a recovery deadline',async()=>{
+  const qc=new QueryClient();let time=now,reads=0;
+  let timer:{at:number;run:()=>void}|undefined;
+  const clock={now:()=>time,visible:()=>true,later:(run:()=>void,delay:number)=>{
+    const job={at:time+delay,run};timer=job;return ()=>{if(timer===job)timer=undefined;};
+  },onVisibility:()=>()=>{}};
+  const observer=new QueryObserver(qc,{queryKey:followKey,queryFn:({signal})=>{
+    reads++;return new Promise<IngestionSpotlightResult>((_,reject)=>signal.addEventListener('abort',()=>reject(Error('cancelled')),{once:true}));
+  },staleTime:Infinity,retry:false});
+  const unsubscribe=observer.subscribe(()=>{});
+  const stop=startFollowedRefresh(qc,followKey,()=>true,clock);
+  const r=createIngestionReconciler(qc,owner,()=>time,{queryKey:followKey,memoryOnly:true,withdrawUnproven:true,current:()=>true,read:async()=>({state:'reset'})});
+  try{
+    expect(reads).toBe(1);expect(timer).toBeUndefined();
+    await r.receive(null);
+    expect(qc.getQueryData<IngestionSpotlightResult>(followKey)?.moderation).toBeNull();
+    expect(qc.getQueryState(followKey)?.dataUpdatedAt).toBe(now);
+    expect(timer?.at).toBe(now+120000);
+    time=now+120000;timer!.run();expect(reads).toBe(2);
+  }finally{r.stop();stop();unsubscribe();qc.clear();}
+});
