@@ -118,7 +118,7 @@ test('a failed read starts a bounded retry cadence, and pending reads never crea
   const unsubscribe=observer.subscribe(()=>{});
   const stop=startFollowedRefresh(qc,followKey,()=>true,clock);
   try{
-    expect(timer?.at).toBe(stamp);timer!.run();
+    expect(timer?.at).toBe(stamp);const job=timer!;timer=undefined;job.run();
     expect(reads).toBe(1);expect(timer).toBeUndefined();
     const pending=observer.getCurrentQuery().promise;
     reject(Error('provider unavailable'));await pending?.catch(()=>undefined);
