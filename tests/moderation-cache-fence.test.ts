@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import {
-  cachedModeration, forgetModeration, _resetModerationCache, MODERATION_MS, isCurrentModeration,
+  cachedModeration, forgetModeration, _resetModerationCache, MODERATION_MS, MODERATION_RETRY_MIN_MS, MODERATION_RETRY_MAX_MS, isCurrentModeration, moderationCoolingDown,
 } from '../src/lib/moderation-cache.server';
 import type { SpotlightModeration } from '../src/lib/spotlight-curation';
 
@@ -93,15 +93,15 @@ describe('fail-closed moderation cache invalidation', () => {
   test('an already-resolved snapshot loses authority before asynchronous response assembly completes', async () => {
     const scope = 'owner-a|token-1';
     const snapshot = await cachedModeration(scope, async () => policy([]), 1);
-    expect(isCurrentModeration(scope, snapshot)).toBe(true);
+    expect(isCurrentModeration(scope, snapshot, 2)).toBe(true);
     // Models a block while Spotlight resolves podcast creators or origin replies
     // await account relationships after the full moderation list has returned.
     forgetModeration('owner-a');
-    expect(isCurrentModeration(scope, snapshot)).toBe(false);
+    expect(isCurrentModeration(scope, snapshot, 2)).toBe(false);
     expect(isCurrentModeration(scope, null)).toBe(false);
     const fresh = await cachedModeration(scope, async () => policy(['@new@sample.example']), 2);
-    expect(isCurrentModeration(scope, fresh)).toBe(true);
-    expect(isCurrentModeration(scope, snapshot)).toBe(false);
+    expect(isCurrentModeration(scope, fresh, 2)).toBe(true);
+    expect(isCurrentModeration(scope, snapshot, 2)).toBe(false);
   });
 
   test('personalized Spotlight and external replies fence on the latest snapshot at response time', () => {
@@ -117,12 +117,51 @@ describe('fail-closed moderation cache invalidation', () => {
     expect(replies).not.toContain('mc.keepAuthor(uid, acct, found)');
   });
 
-  test('rejected or synchronously throwing upstream reads return null and are retriable', async () => {
-    const initial = cachedModeration('owner-a|connection', () => {
-      throw new Error('mock Fedizen rejected');
-    }, 0);
-    expect(await initial).toBeNull();
-    expect(await cachedModeration('owner-a|connection', async () => policy([]), 1))
-      .toEqual(policy([]));
+  test('failed reads back off without exposing a previous policy or scheduling work', async () => {
+    const scope='owner-a|connection';let now=1000,reads=0;
+    const clock=()=>now,fail=async()=>{reads++;throw Error('provider unavailable');};
+    const snap=await cachedModeration(scope,async()=>policy([]),clock);
+    now+=MODERATION_MS;
+    expect(isCurrentModeration(scope,snap,now)).toBe(false);
+    expect(await cachedModeration(scope,fail,clock)).toBeNull();
+    for(let i=0;i<20;i++)expect(await cachedModeration(scope,fail,clock)).toBeNull();
+    expect(reads).toBe(1);
+    expect(moderationCoolingDown(scope,now)).toBe(true);
+    expect(moderationCoolingDown('other-owner|connection',now)).toBe(false);
+    for(const delay of [MODERATION_RETRY_MIN_MS,10000,20000,MODERATION_RETRY_MAX_MS]){
+      now+=delay-1;expect(await cachedModeration(scope,fail,clock)).toBeNull();
+      const prior=reads;now++;expect(moderationCoolingDown(scope,now)).toBe(false);expect(await cachedModeration(scope,fail,clock)).toBeNull();expect(reads).toBe(prior+1);
+    }
+    forgetModeration('owner-a');
+    expect(moderationCoolingDown(scope,now)).toBe(false);
+    const fresh=await cachedModeration(scope,async()=>policy(['blocked']),clock);
+    expect(isCurrentModeration(scope,fresh,now)).toBe(true);
+    expect(isCurrentModeration(scope,snap,now)).toBe(false);
   });
+  test('a failed slow read starts cooldown at settlement, not dispatch',async()=>{
+    const scope='owner-a|connection';let now=1000,reads=0;
+    const deferred=createDeferred<SpotlightModeration|null>();const clock=()=>now;
+    const pending=cachedModeration(scope,()=>{reads++;return deferred.promise;},clock);
+    await Promise.resolve();now+=12000;deferred.resolve(null);expect(await pending).toBeNull();
+    expect(await cachedModeration(scope,async()=>{reads++;return policy([]);},clock)).toBeNull();expect(reads).toBe(1);
+    now+=MODERATION_RETRY_MIN_MS;
+    expect(await cachedModeration(scope,async()=>{reads++;return policy([]);},clock)).toEqual(policy([]));expect(reads).toBe(2);
+  });
+  test('a resolved policy cannot survive its deadline even without replacement',async()=>{
+    const scope='owner-a|connection';let now=1000;const clock=()=>now;
+    const snapshot=await cachedModeration(scope,async()=>policy([]),clock);
+    expect(isCurrentModeration(scope,snapshot,now+MODERATION_MS-1)).toBe(true);
+    expect(isCurrentModeration(scope,snapshot,now+MODERATION_MS)).toBe(false);
+    const pending=createDeferred<SpotlightModeration|null>();now+=MODERATION_MS;
+    const read=cachedModeration(scope,()=>pending.promise,clock);await Promise.resolve();now+=MODERATION_MS;pending.resolve(policy([]));expect(await read).toBeNull();
+  });
+});
+
+test('cooldown cannot retain failures indefinitely across quiet time or clock rollback',async()=>{
+  const scope='owner-a|connection';let now=1000,calls=0;const clock=()=>now,fail=async()=>{calls++;return null;};
+  await cachedModeration(scope,fail,clock);now+=5000;await cachedModeration(scope,fail,clock);
+  expect(moderationCoolingDown(scope,now+5000)).toBe(true);
+  now+=MODERATION_MS+30000;await cachedModeration(scope,fail,clock);
+  expect(moderationCoolingDown(scope,now+5000)).toBe(false);
+  now-=1000;await cachedModeration(scope,fail,clock);expect(calls).toBe(4);
 });

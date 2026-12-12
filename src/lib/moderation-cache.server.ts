@@ -16,12 +16,14 @@ import type { SpotlightModeration } from './spotlight-curation';
 import { moderationInvalidated } from './moderation-change.server';
 
 export const MODERATION_MS = 3 * 60_000;
+export const MODERATION_RETRY_MIN_MS = 5_000;
+export const MODERATION_RETRY_MAX_MS = 30_000;
 export const AUTHOR_MS = 30 * 60_000;
 export const RELATION_MS = 3 * 60_000;
 const MAX_ENTRIES = 20_000;
 
 type Rel = { blocking?: boolean | null; muting?: boolean | null; domain_blocking?: boolean | null };
-type ModerationEntry = { at: number; value: Promise<SpotlightModeration | null>; result?: SpotlightModeration | null };
+type ModerationEntry = { at: number; value: Promise<SpotlightModeration | null>; result?: SpotlightModeration | null; failures: number; retryAt?: number };
 const lists = new Map<string, ModerationEntry>();
 const authors = new Map<string, { at: number; id?: string; unknown: boolean }>();
 const relations = new Map<string, { at: number; rel: Rel }>();
@@ -44,29 +46,33 @@ function trim<V>(m: Map<string, V>) { while (m.size > MAX_ENTRIES) m.delete(m.ke
  * Replaced/expired/evicted entries are fenced the same way. No generation map
  * is retained: the live entry's identity is the invalidation witness.
  */
-export function cachedModeration(scope: string, read: () => Promise<SpotlightModeration | null>, now = Date.now()): Promise<SpotlightModeration | null> {
+export function cachedModeration(scope: string, read: () => Promise<SpotlightModeration | null>, clock: number | (() => number) = Date.now): Promise<SpotlightModeration | null> {
+  // Numeric timestamps are supported for existing deterministic callers/tests.
+  const now = typeof clock === 'function' ? clock : () => clock;
+  const at = now();
   const hit = lists.get(scope);
-  if (hit && now - hit.at < MODERATION_MS) return hit.value;
+  if (hit && at >= hit.at && (hit.result === null ? at < (hit.retryAt ?? at) : at - hit.at < MODERATION_MS)) return hit.value;
   const entry: ModerationEntry = {
-    at: now,
+    at, failures: hit?.result === null && at >= hit.at && at < (hit.retryAt ?? at) + MODERATION_MS ? hit.failures : 0,
     value: Promise.resolve(null),
   };
-  // Defer read() to a microtask so entry is registered before it can settle.
-  // Errors and superseded reads always fail closed.
+  // Register before dispatch. On failure retain ONLY a bounded negative
+  // result, never a previous successful policy, and never schedule a retry.
+  const settle = (result: SpotlightModeration | null) => {
+    if (lists.get(scope) !== entry) return null;
+    const finished = now();
+    if (finished < at || finished - at >= MODERATION_MS) result = null;
+    entry.result = result;
+    if (result === null) {
+      entry.failures = Math.min(entry.failures + 1, 4);
+      entry.retryAt = finished + Math.min(MODERATION_RETRY_MAX_MS, MODERATION_RETRY_MIN_MS * 2 ** (entry.failures - 1));
+    } else entry.failures = 0;
+    return result;
+  };
   entry.value = Promise.resolve().then(() =>
     lists.get(scope) === entry ? read() : null,
-  ).then(
-    result => {
-      if (lists.get(scope) !== entry) return null;
-      entry.result = result;
-      return result;
-    },
-    () => null,
-  );
+  ).then(settle, () => settle(null));
   lists.set(scope, entry);
-  void entry.value.then(result => {
-    if (result === null && lists.get(scope) === entry) lists.delete(scope);
-  });
   trim(lists);
   return entry.value;
 }
@@ -77,10 +83,17 @@ export function cachedModeration(scope: string, read: () => Promise<SpotlightMod
  * personalized content. A block or disconnect can occur after the read
  * completed but while later profile/relationship/author requests were pending.
  */
-export function isCurrentModeration(scope: string, snapshot: SpotlightModeration | null): boolean {
+export function isCurrentModeration(scope: string, snapshot: SpotlightModeration | null, now = Date.now()): boolean {
   if (!snapshot) return false;
   const entry = lists.get(scope);
-  return !!entry && entry.result === snapshot;
+  return !!entry && entry.result === snapshot && now >= entry.at && now - entry.at < MODERATION_MS;
+}
+
+/** Negative-only admission hint. It never authorizes content. Consumers
+ * can skip optional provider and origin work while strict policy is absent. */
+export function moderationCoolingDown(scope: string, now = Date.now()): boolean {
+  const entry=lists.get(scope);
+  return entry?.result===null&&now>=entry.at&&now<(entry.retryAt??now);
 }
 
 /** A reply author as Fedizen knows them, if looked up lately: its id, or `unknown` (Fedizen answered 404). */

@@ -1,0 +1,9 @@
+# Strict moderation retrieval pressure and freshness
+
+The December 12 redacted staging sample contained 44 block-list GETs out of 174 actual upstream GETs. It does not establish whether pages were necessary or repeated after failure. This change does not change page size, omit any page, or extend the three-minute positive cache TTL.
+
+A failed complete moderation read now retains only a null result for 5/10/20/30 seconds (bounded exponential cooldown, demand-driven recovery, no timers). Same owner/bearer scope and invalidation as before; explicit moderation changes and grant retirement remove the negative entry too. Successful reads reset failure history. Failure cannot expose a stale successful snapshot. Currentness now includes the original TTL at publication even if no replacement read has occurred. In-progress reads that cross TTL fail closed. The concurrent block/mute walks stop issuing further pages after either fails, and duplicate IDs in a traversal reject rather than continue. Already dispatched work is not forcibly cancelled. The existing bounded map and full completeness requirements remain.
+
+Acceptance: compare complete moderation success, per-route GETs, local refusals and visible-content latency using consented sessions with large and small block lists. The cooldown deliberately trades a short failed-policy recovery delay for bounded provider work; manual policy mutation invalidates immediately. No claim of a live improvement before staging measurements. No config flags, migrations or new storage.
+
+Consumers now consult the same negative-only cooldown before dispatching optional native policy, Atlas block-list reads, public origin fetches and new reply-author lookups. A failure still returns no personalized content. Quiet periods and clock rollback reset failure history instead of extending old decisions. No new cache or authority source.

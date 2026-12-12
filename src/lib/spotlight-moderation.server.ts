@@ -32,20 +32,21 @@ function parseAccounts(input: unknown): Accounts | null {
  * The same fixed server-side OAuth grant is passed to every request.
  */
 async function completeAccounts(
-  read: Reader, route: 'blocks' | 'mutes', deadline: number,
+  read: Reader, route: 'blocks' | 'mutes', deadline: number, current: () => boolean,
 ): Promise<Accounts | null> {
   const accounts: Accounts = { handles: [], ids: [] };
-  const seen = new Set<string>();
+  const seen = new Set<string>(), seenIds = new Set<string>();
   let cursor: string | undefined;
   for (let page = 0; page < MAX_PAGES; page++) {
-    if (Date.now() >= deadline) return null;
+    if (!current() || Date.now() >= deadline) return null;
     const path = `/api/v1/${route}?limit=${PAGE_SIZE}` +
       (cursor === undefined ? '' : `&max_id=${encodeURIComponent(cursor)}`);
     let result: Awaited<ReturnType<Reader>>;
     try { result = await read(path); } catch { return null; }
-    if (Date.now() >= deadline || result.status !== 200) return null;
+    if (!current() || Date.now() >= deadline || result.status !== 200) return null;
     const parsed = parseAccounts(result.data);
     if (!parsed || accounts.ids.length + parsed.ids.length > MAX_ENTRIES) return null;
+    for (const id of parsed.ids) { if (seenIds.has(id)) return null; seenIds.add(id); }
     accounts.ids.push(...parsed.ids);
     accounts.handles.push(...parsed.handles);
     if (result.next === undefined) return accounts;
@@ -59,10 +60,13 @@ async function completeAccounts(
 
 export async function readSpotlightModeration(read: Reader): Promise<SpotlightModeration | null> {
   const deadline = Date.now() + MAX_READ_MS;
-  const [banned, muted] = await Promise.all([
-    completeAccounts(read, 'blocks', deadline),
-    completeAccounts(read, 'mutes', deadline),
-  ]);
+  let failed = false;
+  const complete = async (route: 'blocks' | 'mutes') => {
+    const result = await completeAccounts(read, route, deadline, () => !failed);
+    if (!result) failed = true;
+    return result;
+  };
+  const [banned, muted] = await Promise.all([complete('blocks'), complete('mutes')]);
   if (!banned || !muted) return null;
   return {
     blockedHandles: banned.handles, blockedIds: banned.ids,
