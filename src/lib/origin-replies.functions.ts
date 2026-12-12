@@ -48,13 +48,16 @@ export const getOriginReplies = createServerFn({ method: 'GET' }).middleware([re
     if (!t) return { replies: [] };
     const { ownerPersonalRead } = await import('./owner-personal-read.server');
     const authorized = await ownerPersonalRead(context.userId, t, async () => {
-    const replies = await readOrigin(data.host, data.id);
-    if (!replies.length) return { replies: [] };
-
-    const [{ readSpotlightModeration }, { readOwnerNativeModeration, mergeVerifiedOwnerModeration }, { inPool }, { blockedServersOf, withAtlasServers }, mc] = await Promise.all([
-      import('./spotlight-moderation.server'), import('./spotlight-native-moderation.server'), import('./in-pool'), import('./server-blocks.server'), import('./moderation-cache.server'),
-    ]);
+    const mc = await import('./moderation-cache.server');
     const uid = await mc.moderationScope(context.userId, t.access_token);
+    if (mc.moderationCoolingDown(uid)) return { replies: [] };
+    const replies = await readOrigin(data.host, data.id);
+    if (!replies.length || mc.moderationCoolingDown(uid)) return { replies: [] };
+
+    const [{ readSpotlightModeration }, { readOwnerNativeModeration, mergeVerifiedOwnerModeration }, { inPool }, { blockedServersOf, withAtlasServers }] = await Promise.all([
+      import('./spotlight-moderation.server'), import('./spotlight-native-moderation.server'), import('./in-pool'), import('./server-blocks.server'),
+    ]);
+    if (mc.moderationCoolingDown(uid)) return { replies: [] };
     const authors = authorsToCheck(replies);
     const [rest, native, looked, atlasServers] = await Promise.all([
       // Kept briefly per person (moderation-cache.server.ts), so each conversation doesn't read the lists again.
@@ -62,6 +65,7 @@ export const getOriginReplies = createServerFn({ method: 'GET' }).middleware([re
       readOwnerNativeModeration(t.access_token, t.account_handle ?? ''),
       // Each author as Fedizen knows them: its id there, or not known to it (404), or no answer. Looked up once a while.
       inPool(authors, LOOKUPS_AT_ONCE, async acct => {
+        if (mc.moderationCoolingDown(uid)) return { acct, id: undefined, unknown: false, fromCache: false };
         const kept = mc.knownAuthor(uid, acct);
         if (kept) return { acct, ...kept, fromCache: true };
         const r = await fedizenGet(t.access_token, `/api/v1/accounts/lookup?acct=${encodeURIComponent(acct)}`).catch(() => null);

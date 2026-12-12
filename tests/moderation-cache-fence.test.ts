@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import {
-  cachedModeration, forgetModeration, _resetModerationCache, MODERATION_MS, MODERATION_RETRY_MIN_MS, MODERATION_RETRY_MAX_MS, isCurrentModeration,
+  cachedModeration, forgetModeration, _resetModerationCache, MODERATION_MS, MODERATION_RETRY_MIN_MS, MODERATION_RETRY_MAX_MS, isCurrentModeration, moderationCoolingDown,
 } from '../src/lib/moderation-cache.server';
 import type { SpotlightModeration } from '../src/lib/spotlight-curation';
 
@@ -126,11 +126,14 @@ describe('fail-closed moderation cache invalidation', () => {
     expect(await cachedModeration(scope,fail,clock)).toBeNull();
     for(let i=0;i<20;i++)expect(await cachedModeration(scope,fail,clock)).toBeNull();
     expect(reads).toBe(1);
+    expect(moderationCoolingDown(scope,now)).toBe(true);
+    expect(moderationCoolingDown('other-owner|connection',now)).toBe(false);
     for(const delay of [MODERATION_RETRY_MIN_MS,10000,20000,MODERATION_RETRY_MAX_MS]){
       now+=delay-1;expect(await cachedModeration(scope,fail,clock)).toBeNull();
-      const prior=reads;now++;expect(await cachedModeration(scope,fail,clock)).toBeNull();expect(reads).toBe(prior+1);
+      const prior=reads;now++;expect(moderationCoolingDown(scope,now)).toBe(false);expect(await cachedModeration(scope,fail,clock)).toBeNull();expect(reads).toBe(prior+1);
     }
     forgetModeration('owner-a');
+    expect(moderationCoolingDown(scope,now)).toBe(false);
     const fresh=await cachedModeration(scope,async()=>policy(['blocked']),clock);
     expect(isCurrentModeration(scope,fresh,now)).toBe(true);
     expect(isCurrentModeration(scope,snap,now)).toBe(false);
@@ -152,4 +155,13 @@ describe('fail-closed moderation cache invalidation', () => {
     const pending=createDeferred<SpotlightModeration|null>();now+=MODERATION_MS;
     const read=cachedModeration(scope,()=>pending.promise,clock);await Promise.resolve();now+=MODERATION_MS;pending.resolve(policy([]));expect(await read).toBeNull();
   });
+});
+
+test('cooldown cannot retain failures indefinitely across quiet time or clock rollback',async()=>{
+  const scope='owner-a|connection';let now=1000,calls=0;const clock=()=>now,fail=async()=>{calls++;return null;};
+  await cachedModeration(scope,fail,clock);now+=5000;await cachedModeration(scope,fail,clock);
+  expect(moderationCoolingDown(scope,now+5000)).toBe(true);
+  now+=MODERATION_MS+30000;await cachedModeration(scope,fail,clock);
+  expect(moderationCoolingDown(scope,now+5000)).toBe(false);
+  now-=1000;await cachedModeration(scope,fail,clock);expect(calls).toBe(4);
 });

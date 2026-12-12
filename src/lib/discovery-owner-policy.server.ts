@@ -3,7 +3,7 @@
  * The existing REST cache coalesces paginated account reads by owner/grant.
  */
 import type { SpotlightModeration } from './spotlight-curation';
-import { moderationScope, cachedModeration, isCurrentModeration } from './moderation-cache.server';
+import { moderationScope, cachedModeration, isCurrentModeration, moderationCoolingDown } from './moderation-cache.server';
 import { readSpotlightModeration } from './spotlight-moderation.server';
 import { readOwnerNativeModeration, mergeVerifiedOwnerModeration } from './spotlight-native-moderation.server';
 import { blockedServersOf, withAtlasServers } from './server-blocks.server';
@@ -28,7 +28,7 @@ export async function readDiscoveryOwnerPolicy(ownerId: string, grant: Grant): P
   }
   // Coalesce only simultaneous same-grant work, never extend policy TTL.
   // Do not evict active work and start unbounded new requests under load.
-  if (flights.size >= MAX_FLIGHTS) return null;
+  if (moderationCoolingDown(scope) || flights.size >= MAX_FLIGHTS) return null;
   const task = readPolicy(scope, ownerId, grant).catch(() => null);
   flights.set(scope, task);
   try {

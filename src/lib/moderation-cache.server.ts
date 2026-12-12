@@ -51,9 +51,9 @@ export function cachedModeration(scope: string, read: () => Promise<SpotlightMod
   const now = typeof clock === 'function' ? clock : () => clock;
   const at = now();
   const hit = lists.get(scope);
-  if (hit && (hit.result === null ? at < (hit.retryAt ?? at) : at - hit.at < MODERATION_MS)) return hit.value;
+  if (hit && at >= hit.at && (hit.result === null ? at < (hit.retryAt ?? at) : at - hit.at < MODERATION_MS)) return hit.value;
   const entry: ModerationEntry = {
-    at, failures: hit?.result === null ? hit.failures : 0,
+    at, failures: hit?.result === null && at >= hit.at && at < (hit.retryAt ?? at) + MODERATION_MS ? hit.failures : 0,
     value: Promise.resolve(null),
   };
   // Register before dispatch. On failure retain ONLY a bounded negative
@@ -87,6 +87,13 @@ export function isCurrentModeration(scope: string, snapshot: SpotlightModeration
   if (!snapshot) return false;
   const entry = lists.get(scope);
   return !!entry && entry.result === snapshot && now >= entry.at && now - entry.at < MODERATION_MS;
+}
+
+/** Negative-only admission hint. It never authorizes content. Consumers
+ * can skip optional provider and origin work while strict policy is absent. */
+export function moderationCoolingDown(scope: string, now = Date.now()): boolean {
+  const entry=lists.get(scope);
+  return entry?.result===null&&now>=entry.at&&now<(entry.retryAt??now);
 }
 
 /** A reply author as Fedizen knows them, if looked up lately: its id, or `unknown` (Fedizen answered 404). */
