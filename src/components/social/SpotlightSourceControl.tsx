@@ -1,4 +1,4 @@
-import {useState} from 'react';
+import {useMemo,useState} from 'react';
 import {useAtlasAuth} from './AuthState';
 import {semanticJournalSessionEpoch} from '@/lib/semantic/session-fence';
 import {canonicalSpotlightSource,spotlightSourceKey,type SpotlightSource} from '@/lib/spotlight-source';
@@ -12,7 +12,9 @@ export function useSpotlightSource(){
   const [state,setState]=useState<{owner:string;epoch:number;selection:SpotlightSource}|null>(null);
   const selectedEnabled=spotlightSelectionEnabled(),followedEnabled=spotlightFollowedEnabled();
   const enabled=(selectedEnabled||followedEnabled)&&!!owner&&epoch!==null;
-  const selection=enabled&&state&&state.owner===owner&&state.epoch===epoch?canonicalSpotlightSource(state.selection,selectedEnabled,followedEnabled)??recent:recent;
+  // Canonical parsing returns a new object. Keep the admitted intent stable
+  // across ordinary rerenders so live reconciliation is not retired.
+  const selection=useMemo(()=>enabled&&state&&state.owner===owner&&state.epoch===epoch?canonicalSpotlightSource(state.selection,selectedEnabled,followedEnabled)??recent:recent,[enabled,state,owner,epoch,selectedEnabled,followedEnabled]);
   return {enabled,selectedEnabled,followedEnabled,selection,sessionKey:owner+':'+epoch,choose:(next:SpotlightSource)=>{
     const valid=canonicalSpotlightSource(next,selectedEnabled,followedEnabled);
     if(valid&&enabled&&owner&&epoch!==null)setState({owner,epoch,selection:valid});

@@ -1,7 +1,7 @@
 import {describe,expect,test} from 'bun:test';
 import {QueryClient,QueryObserver} from '@tanstack/react-query';
 import {readFileSync} from 'node:fs';
-import {canonicalSpotlightSource,spotlightSourceIntent,spotlightSourceKey} from '../src/lib/spotlight-source';
+import {canonicalSpotlightSource,spotlightSourceIntent,spotlightSourceKey,followedReadDeadline} from '../src/lib/spotlight-source';
 import {selectedDiscoveryQueryKey,registerSelectedDiscovery,receiveSelectedDiscovery} from '../src/components/social/selected-discovery-reconciliation';
 import {createIngestionReconciler} from '../src/components/social/ingestion-reconciliation';
 import type {IngestionSpotlightResult} from '../src/lib/ingestion-spotlight';
@@ -44,4 +44,34 @@ describe('followed browser mode',()=>{
    expect(hook).toContain("captureFullDiscoveryRead(qc,identity,signal,undefined,'selected',selectedKey)");
    expect(hook).toContain('if(selected)return selectModeratedSpotlight([],ingestionItems,policy)');
  });
+});
+
+test('followed display deadline never extends on journal delta or malformed proof',()=>{
+  expect(followedReadDeadline(data,now-1000,now)).toBe(now+100000);
+  expect(followedReadDeadline({...data,sync:undefined},now-1000,now)).toBe(now+119000);
+  expect(followedReadDeadline({...data,sync:{...data.sync!,expiresAt:now}},now-1000,now)).toBe(0);
+  expect(followedReadDeadline(data,now+1,now)).toBe(0);
+  expect(followedReadDeadline({...data,moderation:null},now-1000,now)).toBe(0);
+});
+test('changed followed hint without usable receipt withdraws exact view without early refetch',async()=>{
+  const qc=new QueryClient(),unproven={...data,sync:undefined};qc.setQueryData(followKey,unproven,{updatedAt:now-1000});qc.setQueryData(tagKey,data);
+  let nativeReads=0,fullReads=0;
+  const observer=new QueryObserver(qc,{queryKey:followKey,queryFn:async()=>{fullReads++;return data;},staleTime:Infinity}),unsubscribe=observer.subscribe(()=>{});
+  const r=createIngestionReconciler(qc,owner,()=>now,{queryKey:followKey,checkpointSlot:'selected',memoryOnly:true,withdrawUnproven:true,current:()=>true,read:async()=>{nativeReads++;return {state:'reset'};}});
+  try{await r.receive(h('f'),{hub,offset:'batch2'});expect(qc.getQueryData<IngestionSpotlightResult>(followKey)?.items).toEqual([]);expect(qc.getQueryData(tagKey)).toBe(data);
+    expect(qc.getQueryState(followKey)?.dataUpdatedAt).toBe(now-1000);expect(nativeReads).toBe(0);expect(fullReads).toBe(0);
+  }finally{r.stop();unsubscribe();qc.clear();}
+});
+test('newer hint during pending followed redemption cannot leave stale content or allow late publication',async()=>{
+  const qc=new QueryClient();qc.setQueryData(followKey,data,{updatedAt:now-1000});
+  const observer=new QueryObserver(qc,{queryKey:followKey,queryFn:async()=>data,staleTime:Infinity}),unsubscribe=observer.subscribe(()=>{});
+  let release!:(v:unknown)=>void,reads=0;
+  const r=createIngestionReconciler(qc,owner,()=>now,{queryKey:followKey,checkpointSlot:'selected',memoryOnly:true,withdrawUnproven:true,current:()=>true,read:()=>{reads++;return new Promise(resolve=>{release=resolve;});}});
+  try{
+    const pending=r.receive(h('f'),{hub,offset:'batch2'});
+    await r.receive(h('d'),{hub,offset:'batch3'});
+    expect(qc.getQueryData<IngestionSpotlightResult>(followKey)?.items).toEqual([]);
+    release({state:'current',revision:h('b')});await pending;
+    expect(qc.getQueryData<IngestionSpotlightResult>(followKey)?.items).toEqual([]);expect(reads).toBe(1);
+  }finally{r.stop();unsubscribe();qc.clear();}
 });
