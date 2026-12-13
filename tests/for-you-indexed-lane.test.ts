@@ -1,6 +1,6 @@
 import {expect,test} from 'bun:test';
 import {readFileSync} from 'node:fs';
-import {forYouIndexedLaneEligible,nativeForYouLaneReady} from '../src/lib/for-you-indexed-lane';
+import {forYouIndexedLaneEligible,nativeForYouLaneReady,forYouStoryState} from '../src/lib/for-you-indexed-lane';
 import {selectedDiscoveryQueryKey} from '../src/components/social/selected-discovery-reconciliation';
 test('For You indexed lane waits for native readiness, visible view, gate and current session',()=>{
  const base={enabled:true,visible:true,nativeReady:true,owner:'owner',epoch:3};
@@ -27,4 +27,15 @@ test('checked cache remount admits independent lane without forcing a native ref
  expect(nativeForYouLaneReady({...fresh,isFetchedAfterMount:true,isFetching:true})).toBe(true);
  for(const data of [undefined,{error:'unavailable'},{kept:true as const}])expect(nativeForYouLaneReady({...fresh,data})).toBe(false);
  expect(nativeForYouLaneReady({...fresh,dataUpdatedAt:0})).toBe(false);
+});
+
+test('partial optional source failure retains cleared stories, not mandatory failures',()=>{
+ const base={loading:false,checking:false,unavailable:false,screeningUnavailable:false,sourcesUnavailable:true,count:2};
+ expect(forYouStoryState(base)).toBe('stories');
+ expect(forYouStoryState({...base,count:0})).toBe('unavailable');
+ expect(forYouStoryState({...base,unavailable:true})).toBe('unavailable');
+ expect(forYouStoryState({...base,screeningUnavailable:true})).toBe('unavailable');
+ expect(forYouStoryState({...base,checking:true})).toBe('checking');
+ expect(forYouStoryState({...base,count:0,sourcesUnavailable:false})).toBe('empty');
+ expect(readFileSync('src/components/social/ForYouFollowedStories.tsx','utf8')).toContain("const state=forYouStoryState({loading,checking,unavailable,screeningUnavailable,sourcesUnavailable,count:items.length})");
 });

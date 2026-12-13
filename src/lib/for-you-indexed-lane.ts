@@ -11,3 +11,12 @@ export function forYouIndexedLaneEligible(input:{enabled:boolean;visible:boolean
 export function nativeForYouLaneReady(q:{isSuccess:boolean;isFetching:boolean;isFetchedAfterMount:boolean;dataUpdatedAt:number;data?:{error?:unknown;kept?:true}}):boolean{
   return q.isSuccess&&Number.isFinite(q.dataUpdatedAt)&&q.dataUpdatedAt>0&&!!q.data&&!q.data.error&&!q.data.kept&&(!q.isFetching||q.isFetchedAfterMount);
 }
+
+/** Mandatory policy/screening failures block; optional source failures only
+ * explain an empty result. Independently cleared stories remain visible. */
+export function forYouStoryState(input:{loading:boolean;checking:boolean;unavailable:boolean;screeningUnavailable:boolean;sourcesUnavailable:boolean;count:number}):'checking'|'unavailable'|'empty'|'stories'{
+  if(input.loading||input.checking)return 'checking';
+  if(input.unavailable||input.screeningUnavailable)return 'unavailable';
+  if(input.count>0)return 'stories';
+  return input.sourcesUnavailable?'unavailable':'empty';
+}

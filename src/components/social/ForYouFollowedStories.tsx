@@ -3,7 +3,7 @@ import {useAtlasAuth} from './AuthState';
 import {useCuratedSpotlight} from './useCuratedSpotlight';
 import {spotlightFollowedEnabled} from './SpotlightSourceControl';
 import {semanticJournalSessionEpoch,semanticSessionCurrent} from '@/lib/semantic/session-fence';
-import {forYouIndexedLaneEligible} from '@/lib/for-you-indexed-lane';
+import {forYouIndexedLaneEligible,forYouStoryState} from '@/lib/for-you-indexed-lane';
 import type {SpotlightSource} from '@/lib/spotlight-source';
 import type {FeedLatencySurface} from '@/lib/feed-latency';
 const FOLLOWED:SpotlightSource={kind:'followed'};
@@ -26,16 +26,17 @@ function Lane({surface}:Pick<Props,'surface'>){
 }
 function Stories({surface}:Pick<Props,'surface'>){
   const {items,loading,unavailable,checking,screeningUnavailable,sourcesUnavailable,coverageLimited,refresh}=useCuratedSpotlight(FOLLOWED,{surface,visible:true});
+  const state=forYouStoryState({loading,checking,unavailable,screeningUnavailable,sourcesUnavailable,count:items.length});
   return <div className="mt-3 space-y-3">
     <p className="text-xs text-muted-foreground">Public stories sampled from hashtags and instances you currently follow. Separate from your native feed.</p>
-    {loading||checking?<p role="status" className="text-sm">Checking followed sources…</p>
-    :unavailable||screeningUnavailable||sourcesUnavailable?<p role="status" className="text-sm">Followed-source stories are temporarily unavailable. <button type="button" className="underline" onClick={refresh}>Retry</button></p>
-    :!items.length?<p role="status" className="text-sm">No eligible stories in the current sample. <button type="button" className="underline" onClick={refresh}>Retry</button></p>
+    {state==='checking'?<p role="status" className="text-sm">Checking followed sources…</p>
+    :state==='unavailable'?<p role="status" className="text-sm">Followed-source stories are temporarily unavailable. <button type="button" className="underline" onClick={refresh}>Retry</button></p>
+    :state==='empty'?<p role="status" className="text-sm">No eligible stories in the current sample. <button type="button" className="underline" onClick={refresh}>Retry</button></p>
     :<>{items.slice(0,6).map(item=><article key={item.id} className="border-t pt-2">
       <a href={item.url} target="_blank" rel="noopener noreferrer" className="font-medium break-words">{item.title}</a>
       {item.description&&<p className="text-sm text-muted-foreground break-words">{item.description}</p>}
       <p className="text-xs text-muted-foreground">{item.provider}</p>
     </article>)}
-    {coverageLimited&&<p className="text-xs text-muted-foreground">Current followed-source coverage is limited.</p>}</>}
+    {(coverageLimited||sourcesUnavailable)&&<p className="text-xs text-muted-foreground">Current followed-source coverage is limited.</p>}</>}
   </div>;
 }
