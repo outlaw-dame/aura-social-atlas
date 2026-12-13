@@ -9,3 +9,5 @@ export const ingestionJournalIntentSchema=z.object({...intent,receipt:z.string()
 
 /** Separate bounded batch intent; no client identities or revision claims. */
 export const ingestionJournalBatchIntentSchema=z.object({expectedAtlasUserId:z.string().uuid(),followed:z.literal(true),receipts:z.tuple([z.string().min(1).max(1024),z.string().min(1).max(1024)])}).strict().refine(v=>v.receipts[0]!==v.receipts[1]);
+
+export const ingestionFollowedAppendIntentSchema=z.object({expectedAtlasUserId:z.string().uuid(),followed:z.literal(true),receipt:z.string().min(1).max(1024)}).strict();
