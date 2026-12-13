@@ -37,14 +37,14 @@ const NO_ONE: ReadonlySet<string> = new Set();
  * Everyone you block or mute on Fedizen — the complete lists, every page, read exactly as Spotlight reads them and
  * shared with it (getHiddenAccounts). Signed out, or without Fedizen connected, there is no one.
  */
-export function useHiddenAccounts() {
+export function useHiddenAccounts(enabled=true) {
   const { user } = useAtlasAuth();
   const id = user?.id;
   const read = useServerFn(getHiddenAccounts);
   const q = useQuery({
     queryKey: hiddenAccountsKey(id),
     queryFn: () => { if (!id) throw new Error('Atlas user is not signed in.'); return read({ data: { expectedAtlasUserId: id } }); },
-    enabled: !!id,
+    enabled: enabled&&!!id,
     // The server keeps them 3 minutes; a change made on Fedizen itself shows within that, as in Spotlight.
     staleTime: 60_000, refetchInterval: q => q.state.data?.state === 'unavailable' && q.state.dataUpdateCount < 4 ? 30_000 * 2 ** Math.max(0, q.state.dataUpdateCount - 1) : 3 * 60_000, refetchIntervalInBackground: false, refetchOnWindowFocus: 'always', retry: 1, retryDelay: 5_000,
   });
