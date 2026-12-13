@@ -27,3 +27,13 @@ export function feedTabNewestSnapshot(qc:QueryClient,owner:string|undefined,circ
   for(const id of circles.slice(0,12))newest[circleFeed(id)]=newestOf(posts(['fedizen-circle-feed',owner,id]));
   return JSON.stringify(newest);
 }
+
+/** Subscribe only to cache events that can affect the advisory snapshot. */
+export function isFeedTabQuery(key:readonly unknown[],owner:string|undefined,circles:readonly string[]):boolean{
+  if(!owner)return false;
+  if(key[0]==='bonfire-articles')return key.length===1||(key.length===2&&key[1]==='feed');
+  if(key[0]==='fedizen-public')return key.length===1;
+  if(key[1]!==owner)return false;
+  if(key[0]==='fedizen-circle-feed')return key.length===3&&typeof key[2]==='string'&&circles.includes(key[2]);
+  return key.length===2&&['fedizen-home','bonfire-native-home','fedizen-foryou','fedizen-local'].includes(String(key[0]));
+}

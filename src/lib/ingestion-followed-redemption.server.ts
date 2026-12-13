@@ -8,7 +8,7 @@ import {followedSourceSlots} from './ingestion-followed-source-slots.server';
 import {revalidateFollowedSources} from './ingestion-followed-authority.server';
 import {ingestionRelayCatalogEnabled,ingestionFollowedBatchEnabled,readIngestionRelayCatalog,validateRelayCatalog,type RelayCatalog} from './ingestion-snapshot.server';
 import {readIndexedMembership} from './ingestion-index-membership.server';
-import {discoverySelectionKey} from './ingestion-discovery-selection';
+import {canonicalDiscoverySelection,discoverySelectionKey} from './ingestion-discovery-selection';
 import {FOLLOWED_WINDOW_SOURCES} from './ingestion-followed-window.server';
 import type {FollowedJournalBatchResponse} from './ingestion-journal-batch';
 import type {OwnerConnection} from './fedizen-owner-batch-witness.server';
@@ -38,24 +38,24 @@ const batchReset:FollowedJournalBatchResponse={state:'reset'};
 /** One coherent catalog, one targeted native confirmation, independently
  * projected receipts. At most six signed identities/three source slots,
  * at most six existing three-key membership RPCs. No hydration or additions. */
-export async function redeemFollowedReceipts(key:Uint8Array,receipts:readonly string[],scope:string,config:Config,digest:string,evidence:DiscoveryOwnerPolicy,read:NativeRead,deps:Dependencies={catalog:readIngestionRelayCatalog,membership:readIndexedMembership,now:Date.now}):Promise<FollowedJournalBatchResponse>{
+export async function prepareFollowedReceiptBatch(key:Uint8Array,receipts:readonly string[],scope:string,config:Config,digest:string,evidence:DiscoveryOwnerPolicy,read:NativeRead,deps:Dependencies={catalog:readIngestionRelayCatalog,membership:readIndexedMembership,now:Date.now},requireChanged=false){
   const proofs=inspectFollowedReceipts(key,receipts,deps.now());
-  if(!proofs||proofs.some(p=>p.scope!==scope)||!evidence.isCurrent()||evidence.policy.domainCoverage!=='complete')return batchReset;
+  if(!proofs||proofs.some(p=>p.scope!==scope)||!evidence.isCurrent()||evidence.policy.domainCoverage!=='complete')return null;
   const capturedReceipts=[...receipts],minExpiry=Math.min(...proofs.map(p=>p.expiresAt)),maxExpiry=Math.max(...proofs.map(p=>p.expiresAt));
   const current=()=>evidence.isCurrent()&&minExpiry>deps.now();
   try{
-    if(config.subscriptions.size<1||config.subscriptions.size>128)return batchReset;
+    if(config.subscriptions.size<1||config.subscriptions.size>128)return null;
     const captured={owner:config.owner,handle:config.handle,subscriptions:new Set(config.subscriptions)};
     const mapping=await followedSourceSlots(captured,digest);
-    if(!mapping||!current())return batchReset;
+    if(!mapping||!current())return null;
     const signedSlots=[...new Set(proofs.flatMap(p=>p.sourceSlots))],entries=signedSlots.map(slot=>mapping.resolve(slot));
-    if(entries.some(x=>!x))return batchReset;
+    if(entries.some(x=>!x))return null;
     const requested=entries.map(x=>x!);
     const catalog=validateRelayCatalog(await deps.catalog(digest,captured.subscriptions),captured.subscriptions,deps.now());
-    if(!catalog||!current()||catalog.expiresAt<maxExpiry)return batchReset;
+    if(!catalog||!current()||catalog.expiresAt<maxExpiry||(requireChanged&&catalog.revision===proofs[0]!.revision))return null;
     const live=()=>current()&&catalog.expiresAt>deps.now();
     const allowed=await revalidateFollowedSources(catalog,captured.subscriptions,requested.map(x=>x.selection),evidence.policy,read,live,deps.now);
-    if(!allowed||!live())return batchReset;
+    if(!allowed||!live())return null;
     const keys=new Set(allowed.map(discoverySelectionKey)),confirmed=new Set(requested.filter(x=>keys.has(discoverySelectionKey(x.selection))).map(x=>x.slot));
     const windows:Exclude<OwnerJournalResponse,{state:'reset'}>[]=[];
     for(let i=0;i<proofs.length;i++){
@@ -69,16 +69,41 @@ export async function redeemFollowedReceipts(key:Uint8Array,receipts:readonly st
         const membership=await deps.membership(digest,ids,{relay:source.actor});
         return membership?.revision===catalog.revision&&live()?membership:null;
       },deps.now);
-      if(result.state==='reset'||result.revision!==catalog.revision||!live())return batchReset;
+      if(result.state==='reset'||result.revision!==catalog.revision||!live())return null;
       windows.push(result);
     }
-    const latest=validateRelayCatalog(await deps.catalog(digest,captured.subscriptions),captured.subscriptions,deps.now());
     const sameTarget=(a:RelayCatalog,b:RelayCatalog)=>{
       const before=new Map(a.relays.map(y=>[y.actor,y.nativeId])),after=new Map(b.relays.map(y=>[y.actor,y.nativeId]));
       return requested.every(x=>before.has(x.actor)&&before.get(x.actor)===after.get(x.actor));
     };
-    return latest&&latest.revision===catalog.revision&&latest.expiresAt>=maxExpiry&&sameTarget(catalog,latest)&&live()?{state:'batch',revision:catalog.revision,windows}:batchReset;
-  }catch{return batchReset;}
+    const stillCurrent=async()=>{
+      if(!live())return false;
+      const latest=validateRelayCatalog(await deps.catalog(digest,captured.subscriptions),captured.subscriptions,deps.now());
+      return !!latest&&latest.revision===catalog.revision&&latest.expiresAt>=maxExpiry&&sameTarget(catalog,latest)&&live();
+    };
+    if(!await stillCurrent())return null;
+    const result={state:'batch' as const,revision:catalog.revision,windows};
+    // In-request only; the verified source set can be consumed once by the
+    // new-content composer after withdrawal. It cannot expand the union.
+    let used=false;
+    const verification={sources:allowed.map(s=>({...s})),limited:true,revision:catalog.revision,expiresAt:catalog.expiresAt,stillCurrent,
+      confirm:async(scheduled:readonly typeof allowed[number][])=>{
+        if(used||!live()||!Array.isArray(scheduled)||!scheduled.length||scheduled.length>allowed.length)return null;
+        const selected:typeof allowed=[],seen=new Set<string>();
+        for(const raw of scheduled){
+          const source=canonicalDiscoverySelection(raw);if(!source||source.kind==='recent')return null;
+          const id=discoverySelectionKey(source);if(seen.has(id)||!keys.has(id))return null;seen.add(id);selected.push(source);
+        }
+        used=true;
+        return await stillCurrent()&&live()?{sources:selected,limited:true}:null;
+      }};
+    return {result,verification,live,stillCurrent,excluded:proofs.flatMap(p=>p.identities)};
+  }catch{return null;}
+}
+
+export async function redeemFollowedReceipts(key:Uint8Array,receipts:readonly string[],scope:string,config:Config,digest:string,evidence:DiscoveryOwnerPolicy,read:NativeRead,deps:Dependencies={catalog:readIngestionRelayCatalog,membership:readIndexedMembership,now:Date.now}):Promise<FollowedJournalBatchResponse>{
+  const prepared=await prepareFollowedReceiptBatch(key,receipts,scope,config,digest,evidence,read,deps);
+  return prepared?.result??batchReset;
 }
 /** The existing one-receipt path uses the same bounded orchestration. */
 export async function redeemFollowedReceipt(key:Uint8Array,receipt:string,scope:string,config:Config,digest:string,evidence:DiscoveryOwnerPolicy,read:NativeRead,deps:Dependencies={catalog:readIngestionRelayCatalog,membership:readIndexedMembership,now:Date.now}):Promise<OwnerJournalResponse>{

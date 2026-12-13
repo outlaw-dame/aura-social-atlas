@@ -1,6 +1,6 @@
 import {describe,expect,test} from 'bun:test';
 import {revalidateFollowedSources} from '../src/lib/ingestion-followed-authority.server';
-import {redeemFollowedReceipt,redeemViewerFollowedReceipt,redeemFollowedReceipts,inspectFollowedReceipts} from '../src/lib/ingestion-followed-redemption.server';
+import {redeemFollowedReceipt,redeemViewerFollowedReceipt,redeemFollowedReceipts,inspectFollowedReceipts,prepareFollowedReceiptBatch} from '../src/lib/ingestion-followed-redemption.server';
 import {ownerJournalScope,mintFollowedOwnerJournalReceipt,verifyOwnerJournalReceipt} from '../src/lib/ingestion-owner-journal.server';
 import {ingestionConfigDigest} from '../src/lib/ingestion-snapshot.server';
 import {indexedIdentity} from '../src/lib/ingestion-index-membership.server';
@@ -101,4 +101,27 @@ test('batch rejects source union beyond original three-source provider bound bef
   const seal=(slots:number[],ids:string[])=>mintFollowedOwnerJournalReceipt(key,scope,h('c'),slots.map((sourceSlot,i)=>({sourceSlot,identity:h(ids[i]!),continuity:h('e')})),now+90000,now)!;
   const receipts=[seal([0,1],['a','b']),seal([2,3],['c','d'])];
   expect(inspectFollowedReceipts(key,receipts,now)).toBeNull();
+});
+
+test('prepared withdrawal shares exactly the confirmed source subset with one append plan',async()=>{
+  const digest=await ingestionConfigDigest(config),scope=ownerJournalScope(key,{owner:uid(1),session:uid(2),generation:uid(3),grantHash:h('a'),config:digest,policy,mode:'index-followed'})!;
+  const candidate={objectId:'https://example.org/posts/1',actorId:'https://example.org/users/a',handle:'a@example.org',statusId:'p1',observedAt:'2026-12-07T00:00:00Z'};
+  const member={identity:indexedIdentity(candidate.objectId),continuity:h('e'),candidate};
+  const receipt=mintFollowedOwnerJournalReceipt(key,scope,h('c'),[{identity:member.identity,continuity:member.continuity,sourceSlot:[...config.subscriptions].sort().indexOf(ia)}],now+90000,now)!;
+  let calls=0,current=true;
+  const deps={now:()=>now,catalog:async()=>catalog,membership:async()=>({revision:catalog.revision,expiresAt:catalog.expiresAt,members:[member]})};
+  const prepared=await prepareFollowedReceiptBatch(key,[receipt],scope,config,digest,{policy,isCurrent:()=>current},async path=>{calls++;return answer(path);},deps);
+  expect(prepared?.result.windows[0]?.state).toBe('delta');expect(prepared?.excluded).toEqual([member.identity]);
+  expect(await prepared?.verification.confirm([tag])).toBeNull();
+  expect(await prepared?.verification.confirm([instance])).toEqual({sources:[instance],limited:true});
+  expect(await prepared?.verification.confirm([instance])).toBeNull();expect(calls).toBe(2);
+  current=false;expect(await prepared?.stillCurrent()).toBe(false);
+});
+
+test('append preparation on same revision skips native and membership work',async()=>{
+  const digest=await ingestionConfigDigest(config),scope=ownerJournalScope(key,{owner:uid(1),session:uid(2),generation:uid(3),grantHash:h('a'),config:digest,policy,mode:'index-followed'})!;
+  const receipt=mintFollowedOwnerJournalReceipt(key,scope,catalog.revision,[{identity:h('1'),continuity:h('2'),sourceSlot:[...config.subscriptions].sort().indexOf(ia)}],now+90000,now)!;
+  let calls=0,membership=0;
+  const result=await prepareFollowedReceiptBatch(key,[receipt],scope,config,digest,{policy,isCurrent:()=>true},async path=>{calls++;return answer(path);},{now:()=>now,catalog:async()=>catalog,membership:async()=>{membership++;return null;}},true);
+  expect(result).toBeNull();expect(calls).toBe(0);expect(membership).toBe(0);
 });

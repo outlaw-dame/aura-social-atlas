@@ -4,7 +4,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useServerFn } from '@tanstack/react-start';
 import { getCircleFeed, getFedizenLocal, getFedizenTagFeed, getFollowedTags, getForYou, type ForYouCursors } from '@/lib/fedizen.functions';
 import { useOlderPages } from './useOlderPages';
-import { feedTabNewestSnapshot } from './feed-tab-cache';
+import { feedTabNewestSnapshot, isFeedTabQuery } from './feed-tab-cache';
 import type { FedizenPost } from '@/lib/fedizen-feed';
 import { followedTagsIn } from '@/lib/hashtags';
 import { BASE_FEEDS, circleFeed, hasNew, markFeedSeen, useFeedsSeen, usePinnedCircles, type FeedKind, type ForYouReason } from '@/lib/feed-types';
@@ -140,8 +140,8 @@ export function useFeedTabs(active: FeedKind | null, { nativeFollowing = false }
   const seen = useFeedsSeen(uid);
   const circleIds=useMemo(()=>pinned.map(c=>c.id),[pinned]);
   const subscribe=useCallback((notify:()=>void)=>qc.getQueryCache().subscribe(event=>{
-    if(event.type==='added'||event.type==='removed'||event.type==='updated')notify();
-  }),[qc]);
+    if((event.type==='added'||event.type==='removed'||event.type==='updated')&&isFeedTabQuery(event.query.queryKey,uid,circleIds))notify();
+  }),[qc,uid,circleIds]);
   const snapshot=useCallback(()=>feedTabNewestSnapshot(qc,uid,circleIds,nativeFollowing),[qc,uid,circleIds,nativeFollowing]);
   const key=useSyncExternalStore(subscribe,snapshot,()=> '{}');
   const newest=useMemo(()=>JSON.parse(key) as Record<string,string|undefined>,[key]);
