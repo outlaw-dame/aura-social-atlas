@@ -56,7 +56,7 @@ describe('selected discovery browser reconciliation',()=>{
  });
  test('both views use explicit submit-only selection, no unrelated source or recent checkpoint',()=>{
    const read=(p:string)=>readFileSync('src/components/'+p,'utf8');
-   for(const p of ['social/Spotlight.tsx','f7/Discover.tsx'])expect(read(p)).toContain('useCuratedSpotlight(source.selection)');
+   for(const p of ['social/Spotlight.tsx','f7/Discover.tsx'])expect(read(p)).toContain('useCuratedSpotlight(source.selection,');
    const hook=read('social/useCuratedSpotlight.ts');
    expect(hook).toContain("queryKey: selected?selectedKey:['spotlight-viewer', identity, 'ingestion']");
    expect(hook).toContain('if(selected)return selectModeratedSpotlight([],ingestionItems,policy)');
