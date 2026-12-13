@@ -11,8 +11,13 @@ const profile=await mkdtemp(join(tmpdir(),'atlas-checkpoint-browser-'));
 const built=await Bun.build({entrypoints:['scripts/fixtures/discovery-checkpoint-browser.ts'],target:'browser',minify:false});
 if(!built.success||built.outputs.length!==1)throw Error('Browser fixture build failed: '+built.logs.join('\n'));
 const bundle=await built.outputs[0].text();
+const latencyBuilt=await Bun.build({entrypoints:['scripts/fixtures/feed-latency-browser.tsx'],target:'browser',minify:false,define:{'import.meta.env.VITE_ATLAS_FEED_DIAGNOSTICS':'"enabled"','process.env.NODE_ENV':'"production"'}});
+if(!latencyBuilt.success||latencyBuilt.outputs.length!==1)throw Error('Feed fixture build failed: '+latencyBuilt.logs.join('\n'));
+const latencyBundle=await latencyBuilt.outputs[0].text();
 const server=Bun.serve({hostname:'127.0.0.1',port:0,fetch(req){
   const path=new URL(req.url).pathname;
+  if(path==='/feed-latency.js')return new Response(latencyBundle,{headers:{'Content-Type':'text/javascript','Cache-Control':'no-store'}});
+  if(path==='/feed-latency')return new Response('<!doctype html><meta charset=utf-8><div id="app"></div><script type=module src="/feed-latency.js"></script>',{headers:{'Content-Type':'text/html','Cache-Control':'no-store','Content-Security-Policy':"default-src 'none'; script-src 'self'"}});
   if(path==='/fixture.js')return new Response(bundle,{headers:{'Content-Type':'text/javascript','Cache-Control':'no-store'}});
   if(path==='/')return new Response('<!doctype html><meta charset=utf-8><script type=module src="/fixture.js"></script>',{headers:{'Content-Type':'text/html','Cache-Control':'no-store','Content-Security-Policy':"default-src 'none'; script-src 'self'"}});
   return new Response(null,{status:404});
@@ -83,12 +88,13 @@ async function evaluate(page,expression){
 let browserCdp,http;
 try{
   const started=await startBrowser();browserCdp=started.connection;http=started.http;
-  async function page(){
-    const {targetId}=await browserCdp.call('Target.createTarget',{url:origin});
+  async function page(path='',fixture='checkpointFixture'){
+    const {targetId}=await browserCdp.call('Target.createTarget',{url:origin+path});
     const target=await until(async()=>{const list=await (await fetch(http+'/json/list',{signal:AbortSignal.timeout(3000)})).json();return list.find(t=>t.id===targetId&&t.webSocketDebuggerUrl);},'page target');
     const connection=cdp(target.webSocketDebuggerUrl);
-    await until(()=>evaluate(connection,'Boolean(window.checkpointFixture)'), 'fixture loaded');
-    return {connection,targetId,run:(s)=>evaluate(connection,'(async f=>{'+s+'})(window.checkpointFixture)')};
+    const global='window['+JSON.stringify(fixture)+']';
+    await until(()=>evaluate(connection,'Boolean('+global+')'), 'fixture loaded');
+    return {connection,targetId,run:(s)=>evaluate(connection,'(async f=>{'+s+'})('+global+')')};
   }
   const a=await page();const b=await page();
   const other=await a.run('return f.other;');
@@ -193,6 +199,58 @@ try{
   assert.equal((await recovered.run('return (await f.readSelected(f.other)).checkpoint;')).owner,other);
   console.log('PASS: abrupt browser-process termination rolls back staged withdrawal, recovers committed checkpoint; cleanup is owner-specific');
   console.log('PASS: real browser discovery checkpoint acceptance');
+
+  // Exercise the actual React probe with real callback refs and DOM commits,
+  // not merely the pure timing state machine. No production traffic or auth.
+  const latency=await page('/feed-latency','feedLatencyFixture');
+  await latency.connection.call('Page.bringToFront');
+  await until(()=>latency.run('return document.visibilityState==="visible";'),'visible test page');
+  const reports=async()=>latency.run('return f.reports();');
+  const waitForReport=async(n)=>until(async()=>{const rows=await reports();return rows.length===n?rows[n-1]:null;},'feed latency report '+n,4000);
+  const update=async(state)=>latency.run('f.update('+JSON.stringify(state)+');return true;');
+  // Start while there is no root, as on the kept Home restore path.
+  await update({surface:'home-desktop',scope:'warm',active:true,ready:false,root:false,card:false});
+  await sleep(120);
+  await update({root:true,card:true});
+  await sleep(140);
+  assert.equal((await reports()).length,0);
+  await update({ready:true});
+  const warm=await waitForReport(1);
+  assert.equal(warm.outcome,'complete');assert.equal(warm.surface,'home-desktop');
+  assert.equal(warm.contentBeforeReady,true);
+  assert.ok(warm.firstContentMs>=75&&warm.readyMs-warm.firstContentMs>=75);
+  await update({card:false});await update({card:true});await sleep(80);
+  assert.equal((await reports()).length,1,'same activation cannot duplicate the sample');
+  // Cold path: query ready while a skeleton/wrapper has no real card body.
+  await update({surface:'home-mobile',scope:'cold',active:true,ready:false,root:true,card:false});
+  await sleep(100);
+  await update({ready:true});await sleep(140);
+  assert.equal((await reports()).length,1);
+  // Add the real marker via DOM mutation without a React state change.
+  await latency.run('f.appendCard();return true;');
+  const cold=await waitForReport(2);
+  assert.equal(cold.outcome,'complete');assert.equal(cold.surface,'home-mobile');
+  assert.equal(cold.contentBeforeReady,false);
+  assert.ok(cold.firstContentMs-cold.readyMs>=75);
+  // Hidden dock: no activation sample even if ready and content are present.
+  await update({surface:'spotlight-mobile',scope:'dock',active:false,ready:true,root:false,card:false,committed:true});
+  await sleep(100);assert.equal((await reports()).length,2);
+  await update({active:true});
+  const dock=await waitForReport(3);assert.equal(dock.surface,'spotlight-mobile');assert.equal(dock.outcome,'complete');
+  // Desktop Spotlight uses the cleared-item commit signal rather than a root.
+  await update({surface:'spotlight-desktop',scope:'filter',active:true,ready:true,committed:false});
+  await sleep(140);assert.equal((await reports()).length,3);
+  await update({committed:true});
+  const filtered=await waitForReport(4);
+  assert.equal(filtered.surface,'spotlight-desktop');assert.equal(filtered.contentBeforeReady,false);
+  assert.ok(filtered.firstContentMs-filtered.readyMs>=75);
+  const all=await reports();
+  for(const row of all){
+    assert.deepEqual(Object.keys(row).sort(),['contentBeforeReady','firstContentMs','outcome','readyMs','surface'].sort());
+    for(const t of [row.readyMs,row.firstContentMs])assert.ok(Number.isFinite(t)&&t>=0&&t%25===0);
+  }
+  console.log('PASS: real Chromium React latency probe — late kept root, cold DOM mutation, filter gap, hidden dock and once-per-activation');
+  console.log(JSON.stringify({event:'atlas.feed_latency.browser_fixture',samples:all}));
 }finally{
   for(const s of sockets)try{s.close();}catch{}
   server.stop(true);
