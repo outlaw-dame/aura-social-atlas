@@ -38,3 +38,9 @@ test('holdout cannot change calibration and incomplete vector rows cannot masque
  expect(()=>validateJudgedQueries([{...c,documents:[{...c.documents[0],vector:undefined},c.documents[1]]}])).toThrow();
  expect(relevanceMetrics(['unknown','z','z'],c.documents)).toEqual({ndcg:1,mrr:1,recall:1});
 });
+
+test('Japanese prolonged sound marks remain in the Katakana run without false standalone word hits',()=>{
+ expect(discoveryTerms('スーパー')).toEqual(['g:スー','g:ーパ','g:パー']);
+ const docs=[{id:'relevant',text:'近所のスーパーが開店',createdAt:1},{id:'unrelated',text:'ユーザーの設定',createdAt:2}];
+ expect(bm25Discovery('スーパー',docs).map(x=>x.id)).toEqual(['relevant']);
+});

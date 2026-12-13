@@ -5,7 +5,7 @@ import {DISCOVERY_RANK_MAX,reciprocalRank,relatedDiscovery,type RankCandidate} f
 const MAX_TEXT=1500,MAX_QUERY=256,MAX_TERMS=64,LANE=40,K1=1.2,B=.75;
 type Doc=RankCandidate&{text:string;model?:string};
 type Query={text:string;dense?:{model:string;vector:Float32Array;minimum:number}};
-const unsegmented=/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Thai}\p{Script=Lao}\p{Script=Khmer}\p{Script=Myanmar}]/u;
+const unsegmented=/[\p{Script_Extensions=Han}\p{Script_Extensions=Hiragana}\p{Script_Extensions=Katakana}\p{Script_Extensions=Thai}\p{Script_Extensions=Lao}\p{Script_Extensions=Khmer}\p{Script_Extensions=Myanmar}]/u;
 const words=/[\p{L}\p{N}\p{M}]+/gu;
 /** Unicode words plus overlapping character bigrams for scripts commonly
  * written without spaces. Not a language classifier or a learned tokenizer. */
@@ -25,7 +25,7 @@ export function discoveryTerms(raw:string,max=MAX_TEXT,includeSingles=false):str
     // Combining marks inherit the preceding script instead of splitting it.
     let chars:string[]=[],kind=false;
     for(const c of Array.from(match[0]!)){
-      const next=chars.length&&/^\p{M}$/u.test(c)?kind:unsegmented.test(c);
+      const next:boolean=chars.length>0&&/^\p{M}$/u.test(c)?kind:unsegmented.test(c);
       if(chars.length&&next!==kind){emit(chars,kind);chars=[];}
       kind=next;chars.push(c);
     }
