@@ -5,19 +5,31 @@ import {DISCOVERY_RANK_MAX,reciprocalRank,relatedDiscovery,type RankCandidate} f
 const MAX_TEXT=1500,MAX_QUERY=256,MAX_TERMS=64,LANE=40,K1=1.2,B=.75;
 type Doc=RankCandidate&{text:string;model?:string};
 type Query={text:string;dense?:{model:string;vector:Float32Array;minimum:number}};
-const unsegmented=/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Thai}\p{Script=Lao}\p{Script=Khmer}\p{Script=Myanmar}]/u;
+const unsegmented=/[\p{Script_Extensions=Han}\p{Script_Extensions=Hiragana}\p{Script_Extensions=Katakana}\p{Script_Extensions=Thai}\p{Script_Extensions=Lao}\p{Script_Extensions=Khmer}\p{Script_Extensions=Myanmar}]/u;
 const words=/[\p{L}\p{N}\p{M}]+/gu;
 /** Unicode words plus overlapping character bigrams for scripts commonly
  * written without spaces. Not a language classifier or a learned tokenizer. */
-export function discoveryTerms(raw:string,max=MAX_TEXT):string[]{
+export function discoveryTerms(raw:string,max=MAX_TEXT,includeSingles=false):string[]{
   if(typeof raw!=='string'||!Number.isSafeInteger(max)||max<1||max>MAX_TEXT)return [];
   const text=Array.from(raw.slice(0,max*2).normalize('NFKC').toLowerCase()).slice(0,max).join('');
   const out:string[]=[];
-  for(const match of text.matchAll(words)){
-    const word=match[0]!,chars=Array.from(word);
-    if(!unsegmented.test(word)){if(chars.length<=64)out.push('w:'+word);continue;}
-    if(chars.length===1){out.push('c:'+word);continue;}
+  const emit=(chars:string[],unseg:boolean)=>{
+    if(!chars.length)return;
+    if(!unseg){if(chars.length<=64)out.push('w:'+chars.join(''));return;}
+    if(chars.length===1){out.push('c:'+chars[0]);return;}
+    if(includeSingles)for(const c of chars)if(!/^\p{M}$/u.test(c))out.push('c:'+c);
     for(let i=0;i<chars.length-1;i++)out.push('g:'+chars[i]+chars[i+1]);
+  };
+  for(const match of text.matchAll(words)){
+    // A mixed-script span such as Atlas社交 must retain Atlas as a word.
+    // Combining marks inherit the preceding script instead of splitting it.
+    let chars:string[]=[],kind=false;
+    for(const c of Array.from(match[0]!)){
+      const next:boolean=chars.length>0&&/^\p{M}$/u.test(c)?kind:unsegmented.test(c);
+      if(chars.length&&next!==kind){emit(chars,kind);chars=[];}
+      kind=next;chars.push(c);
+    }
+    emit(chars,kind);
   }
   return out;
 }
@@ -33,9 +45,13 @@ export function bm25Discovery(query:string,docs:readonly Doc[]):{id:string;score
   if(!wanted.length)return [];
   const candidates=eligible(docs);
   if(!candidates.length)return [];
+  const singles=wanted.some(t=>t.startsWith('c:'));
   const corpus=candidates.map(d=>{
     const terms=discoveryTerms(d.text),counts=new Map<string,number>();
     for(const t of terms)counts.set(t,(counts.get(t)??0)+1);
+    // Add singleton evidence only when queried; document length remains
+    // the original token count so unrelated scripts are not penalized.
+    if(singles){const extra=new Map<string,number>();for(const t of discoveryTerms(d.text,MAX_TEXT,true))if(t.startsWith('c:'))extra.set(t,(extra.get(t)??0)+1);for(const [t,n] of extra)counts.set(t,n);}
     return {d,length:terms.length,counts};
   });
   const avg=corpus.reduce((sum,d)=>sum+d.length,0)/corpus.length||1;
