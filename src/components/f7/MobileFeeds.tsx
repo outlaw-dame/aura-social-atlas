@@ -1,3 +1,4 @@
+import {nativeForYouLaneReady} from '@/lib/for-you-indexed-lane';
 import {ForYouFollowedStories} from '@/components/social/ForYouFollowedStories';
 import {forYouTagCoverageText} from '@/lib/for-you-tag-window';
 import { useEffect, useState } from 'react';
@@ -62,7 +63,7 @@ function MobileForYou({visible}:{visible:boolean}) {
       : d?.error ? <Block strong inset>{FEED_PROBLEM[d.error]}</Block>
       : !d?.posts.length ? <Block strong inset>Nothing here yet. Follow people and hashtags, or join groups, and their posts will gather here.</Block>
       : <>{d.posts.map(p => <MobilePostCard key={p.url} post={p} actions={actions} reasons={p.reasons} />)}<MobileOlderPosts older={older} actions={actions} /></>}
-    <ForYouFollowedStories visible={visible} nativeReady={q.isFetchedAfterMount&&q.isSuccess&&!!d&&!d.error&&!(d as {kept?:true}).kept} surface="spotlight-mobile"/>
+    <ForYouFollowedStories visible={visible} nativeReady={nativeForYouLaneReady(q)} surface="spotlight-mobile"/>
     {d&&!d.error&&tagCoverage&&<BlockFooter>{tagCoverage}</BlockFooter>}
     {d && !d.error && d.missing.length > 0 && <BlockFooter>Some of For You couldn’t load ({d.missing.map(m => (m === 'following' ? 'people you follow' : m === 'tags' ? 'followed hashtags' : 'your groups')).join(', ')}).</BlockFooter>}
     {actions.sheet}

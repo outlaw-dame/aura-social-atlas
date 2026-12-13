@@ -1,3 +1,4 @@
+import {nativeForYouLaneReady} from '@/lib/for-you-indexed-lane';
 import {ForYouFollowedStories} from './ForYouFollowedStories';
 import {forYouTagCoverageText} from '@/lib/for-you-tag-window';
 import { useEffect, useState } from 'react';
@@ -94,7 +95,7 @@ function ForYouFeed() {
         {actions.error && <p role="alert" className="mb-4 text-sm text-destructive">{actions.error}</p>}
         {tagCoverage&&<p className="mb-4 text-xs text-muted-foreground">{tagCoverage}</p>}
         {d && d.missing.length > 0 && <p role="status" className="mb-4 text-xs text-muted-foreground">Some of For You couldn’t load ({d.missing.map(m => (m === 'following' ? 'people you follow' : m === 'tags' ? 'followed hashtags' : 'your groups')).join(', ')}).</p>}
-        <ForYouFollowedStories visible={true} nativeReady={q.isFetchedAfterMount&&q.isSuccess&&!!d&&!d.error&&!(d as {kept?:true}).kept} surface="spotlight-desktop"/>
+        <ForYouFollowedStories visible={true} nativeReady={nativeForYouLaneReady(q)} surface="spotlight-desktop"/>
         <div className="space-y-6">{d?.posts.length ? <>{d.posts.map(p => <FeedPostCard key={p.url} post={p} actions={actions} reasons={p.reasons} />)}<OlderPosts older={older} actions={actions} /></>
           : <p className="text-sm text-muted-foreground">Nothing here yet. Follow people and hashtags, or join groups, and their posts will gather here.</p>}</div>
       </>}

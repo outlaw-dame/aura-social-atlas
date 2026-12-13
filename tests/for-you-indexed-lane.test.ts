@@ -1,6 +1,6 @@
 import {expect,test} from 'bun:test';
 import {readFileSync} from 'node:fs';
-import {forYouIndexedLaneEligible} from '../src/lib/for-you-indexed-lane';
+import {forYouIndexedLaneEligible,nativeForYouLaneReady} from '../src/lib/for-you-indexed-lane';
 import {selectedDiscoveryQueryKey} from '../src/components/social/selected-discovery-reconciliation';
 test('For You indexed lane waits for native readiness, visible view, gate and current session',()=>{
  const base={enabled:true,visible:true,nativeReady:true,owner:'owner',epoch:3};
@@ -11,11 +11,20 @@ test('For You indexed lane waits for native readiness, visible view, gate and cu
 test('both views use explicit optional story lane and hidden Spotlight cannot start a competing selected controller',()=>{
  const read=(p:string)=>readFileSync('src/components/'+p,'utf8');
  for(const path of ['social/FeedsView.tsx','f7/MobileFeeds.tsx']){
-   const view=read(path);expect(view).toContain('<ForYouFollowedStories');expect(view).toContain('q.isFetchedAfterMount&&q.isSuccess&&!!d&&!d.error&&!(d as {kept?:true}).kept');
+   const view=read(path);expect(view).toContain('<ForYouFollowedStories');expect(view).toContain('nativeForYouLaneReady(q)');
  }
  const lane=read('social/ForYouFollowedStories.tsx');
  expect(lane).toContain('open&&<Stories');expect(lane).toContain('useCuratedSpotlight(FOLLOWED,{surface,visible:true})');expect(lane).not.toContain('useServerFn');
  const hook=read('social/useCuratedSpotlight.ts');
  expect(hook).toContain('const active=diagnostics?.visible!==false');expect(hook).toContain('const ingestionEnabled = active&&');expect(hook).toContain('if(!selected||!identity||epoch===null||!ingestionEnabled)return;');
  expect(hook).toContain('useStrictSpotlightFilters(ingestionSubjects,ingestionEnabled)');expect(hook).toContain('useStrictSpotlightFilters(filterable,active)');
+});
+
+test('checked cache remount admits independent lane without forcing a native refetch',()=>{
+ const fresh={isSuccess:true,isFetching:false,isFetchedAfterMount:false,dataUpdatedAt:100,data:{}};
+ expect(nativeForYouLaneReady(fresh)).toBe(true);
+ expect(nativeForYouLaneReady({...fresh,isFetching:true})).toBe(false);
+ expect(nativeForYouLaneReady({...fresh,isFetchedAfterMount:true,isFetching:true})).toBe(true);
+ for(const data of [undefined,{error:'unavailable'},{kept:true as const}])expect(nativeForYouLaneReady({...fresh,data})).toBe(false);
+ expect(nativeForYouLaneReady({...fresh,dataUpdatedAt:0})).toBe(false);
 });
