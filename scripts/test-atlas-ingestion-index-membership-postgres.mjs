@@ -105,6 +105,59 @@ try{
   assert.match(JSON.stringify(objectPlan),/atlas_ingestion_objects_pkey/);
   assert.match(JSON.stringify(sourcePlan),/atlas_ingestion_sources_pkey/);
   console.log('PASS: targeted lookup at 10,000 objects / 30,000 memberships; exact object and source PK index plans');
+  // Concurrent actual RPC characterization at the existing full cap.
+  // Separate service-role connections, fixed request count, no production
+  // database or new schema. Timing is observational; correctness is strict.
+  const readers=Array.from({length:8},()=>postgres(url,{max:1,prepare:false,connect_timeout:3}));
+  try{
+    await Promise.all(readers.map(async db=>{await db.unsafe('SET ROLE service_role');await db.unsafe("SET statement_timeout='5s'");}));
+    const cases=[
+      {keys:[ky,bulkKey,missing],relay:null,origin:null},
+      {keys:[ky,bulkKey,missing],relay:niche,origin:null},
+      {keys:[ky,bulkKey,missing],relay:'https://relay.fedi.buzz/tag/bulk1',origin:null},
+      {keys:[ky,bulkKey,missing],relay:null,origin:'example.org'},
+      {keys:[ky,bulkKey,missing],relay:null,origin:'other.org'},
+    ];
+    const witness=async()=>Promise.all(cases.map(x=>read(b,x.keys,x.relay,x.origin,other)));
+    const expected=await witness();
+    assert.ok(expected.every(x=>x&&x.revision===atCap.revision));
+    const measure=async(label,connections,witnesses)=>{
+      const active=readers.slice(0,connections),total=128;
+      await Promise.all(active.map(db=>read(db,cases[0].keys,null,null,other)));
+      const latency=[],began=performance.now();
+      await Promise.all(active.map(async(db,index)=>{
+        for(let i=index;i<total;i+=connections){
+          const j=i%cases.length,c=cases[j],start=performance.now();
+          const result=await read(db,c.keys,c.relay,c.origin,other);
+          latency.push(performance.now()-start);
+          assert.deepEqual(result,witnesses[j]);
+          assert.ok(result.expiresAt>Date.now());
+        }
+      }));
+      const duration=performance.now()-began;
+      assert.equal(latency.length,total);
+      latency.sort((a,b)=>a-b);
+      const quantile=p=>Math.round(latency[Math.ceil(p*latency.length)-1]*100)/100;
+      console.log(JSON.stringify({event:'atlas.indexed_membership.concurrent',scenario:label,objects:10000,memberships:30000,connections,requests:total,p50Ms:quantile(.5),p95Ms:quantile(.95),p99Ms:quantile(.99),elapsedMs:Math.round(duration*100)/100,requestsPerSecond:Math.round(total*100000/duration)/100}));
+    };
+    await measure('read-only',1,expected);
+    await measure('read-only',4,expected);
+    await measure('read-only',8,expected);
+    // Hold the real versioned writer transaction open while eight
+    // independent service-role clients read the previous committed head.
+    // Readers must neither see a partial new revision nor block until commit.
+    await unlock();const writer=await claim(b,other);assert.ok(writer);
+    await a.begin(async tx=>{
+      assert.equal(await finish(tx,writer,[],[obs(y,[topic])],other,true),true);
+      await measure('writer-uncommitted',8,expected);
+    });
+    const committed=await witness();
+    assert.ok(committed.every(x=>x&&x.revision===committed[0].revision&&x.revision!==expected[0].revision));
+    for(let i=0;i<cases.length;i++)assert.deepEqual(committed[i].members.map(m=>[m.identity,m.continuity]),expected[i].members.map(m=>[m.identity,m.continuity]));
+    await measure('after-writer-commit',8,committed);
+    console.log('PASS: concurrent indexed membership RPCs retain coherent old/new heads and exact source membership at full cap');
+  }finally{await Promise.allSettled(readers.map(db=>db.end({timeout:3})));}
+
   // Catalog uses the same lease and commits atomically with the index.
   const catalog=async(db,c=cfg)=>(await db.unsafe('SELECT public.atlas_ingestion_relay_catalog($1) AS v',[c]))[0].v;
   const catalogFinish=async(db,t,relays,c=cfg,rows=[])=> (await db.unsafe('SELECT public.atlas_ingestion_index_finish_catalog($1,$2::uuid,$3::jsonb,false,$4::jsonb,$5::jsonb,$6::jsonb) AS v',[c,t,rows===null?null:db.json(rows),rows===null?null:db.json(initial),db.json([]),db.json(relays)]))[0].v;
