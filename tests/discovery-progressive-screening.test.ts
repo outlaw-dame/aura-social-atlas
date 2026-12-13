@@ -7,7 +7,7 @@ describe('discovery progressive screening', () => {
     const code = src('src/components/social/useCuratedSpotlight.ts');
     expect(code).toContain('const owner = useHiddenAccounts(active)');
     expect(code).toContain("owner.status === 'ready' ? owner.policy : undefined");
-    expect(code).toContain('if (!identity || !policy) return []');
+    expect(code).toContain('if (!active || !identity || !policy) return []');
     expect(code).toContain('!viewer.isError && viewer.data?.moderation ? viewer.data.items : []');
   });
   test('independently cleared records can render, but missing owner or filter policy cannot', () => {

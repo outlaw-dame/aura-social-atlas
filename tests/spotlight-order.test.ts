@@ -29,7 +29,7 @@ describe('local story ordering',()=>{
   });
   test('mobile explicit ordering retains the verified creator card without nesting it in an external link',()=>{
     const source=readFileSync('src/components/f7/Discover.tsx','utf8');
-    const ranked=source.slice(source.indexOf("{order !== 'default' && rest.length"),source.indexOf("{order === 'default' && rest.length"));
+    const ranked=source.slice(source.indexOf("{presentationOrder !== 'default' && rest.length"),source.indexOf("{presentationOrder === 'default' && rest.length"));
     expect(ranked).toContain('rest.map(it => <article key={it.id}');
     expect(ranked).toContain('<ArticleCard article={asArticle(it)} />');
     expect(ranked).not.toContain('<ListItem');
@@ -46,7 +46,7 @@ describe('local story ordering',()=>{
     expect(spotlightPresentation(large,'recent').rest).toEqual(large.slice(0,13));
     for(const path of ['src/components/social/Spotlight.tsx','src/components/f7/Discover.tsx']){
       const source=readFileSync(path,'utf8');
-      expect(source).toContain('spotlightPresentation(items, order)');
+      expect(source).toContain('spotlightPresentation(matches');
       expect(source).not.toContain('items.filter(it => it.image)');
     }
   });
