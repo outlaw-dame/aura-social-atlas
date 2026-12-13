@@ -38,7 +38,7 @@ describe('optional ingestion Spotlight source',()=>{
     const ui=readFileSync('src/components/social/useCuratedSpotlight.ts','utf8');
     expect(ui).toContain("['spotlight-viewer', identity, 'ingestion']");
     expect(ui).toContain('ingestionScreen.cleared.has(e.subject.id)');
-    expect(ui).toContain('useStrictSpotlightFilters(filterable)');
+    expect(ui).toContain('useStrictSpotlightFilters(filterable,active)');
     const loading=ui.slice(ui.indexOf('loading: spotlightInitialLoading'),ui.indexOf('unavailable,',ui.indexOf('loading: spotlightInitialLoading'))+100);
     expect(loading).not.toContain('ingestion.');
   });
