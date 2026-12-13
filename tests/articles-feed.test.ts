@@ -12,7 +12,7 @@ describe('the Articles feed', () => {
   test('the Articles dot follows what the Articles tab shows', () => {
     const src = readFileSync('src/components/social/feed-tab-cache.ts', 'utf8');
     expect(src).toContain("getQueryData<InfiniteData<RecentArticlesResult>>(['bonfire-articles','feed'])");
-    expect(src).toContain('articles: newestOf(shownArticles)');
+    expect(src).toContain('articles:newestOf(paged&&!paged.error?paged.articles:articles?.articles)');
     expect(readFileSync('src/components/social/RecentArticles.tsx', 'utf8')).toContain("queryKey: ['bonfire-articles', 'feed']");
   });
   test('a cursor can’t change the query it goes into', () => {
