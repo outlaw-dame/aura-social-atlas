@@ -62,6 +62,11 @@ export function AccountButton() {
             </div>
           </Link>
         </DropdownMenuItem>
+        {identity.isFedizen && !identity.connected && (
+          <DropdownMenuItem asChild>
+            <Link to="/feeds">Open Feeds to connect Fedizen</Link>
+          </DropdownMenuItem>
+        )}
         <DropdownMenuSeparator />
         <DropdownMenuItem onSelect={() => void signOut()}>
           <LogOut className="size-4" aria-hidden />
