@@ -6,6 +6,7 @@ const recent:SpotlightSource={kind:'recent'};
 export const spotlightSelectionEnabled=()=>import.meta.env.VITE_ATLAS_INGESTION_SPOTLIGHT==='enabled'&&import.meta.env.VITE_ATLAS_INGESTION_SELECTION==='enabled';
 export const spotlightFollowedEnabled=()=>import.meta.env.VITE_ATLAS_INGESTION_SPOTLIGHT==='enabled'&&import.meta.env.VITE_ATLAS_INGESTION_FOLLOWED_FEED==='enabled';
 export const spotlightFollowedIncrementEnabled=()=>spotlightFollowedEnabled()&&import.meta.env.VITE_ATLAS_INGESTION_FOLLOWED_INCREMENTAL==='enabled';
+export const spotlightFollowedAppendEnabled=()=>spotlightFollowedIncrementEnabled()&&import.meta.env.VITE_ATLAS_INGESTION_FOLLOWED_APPEND==='enabled';
 /** Selection is explicit, per view/session, never an implicit follow or a
  * persisted preference. Draft input does not create a network request. */
 export function useSpotlightSource(){

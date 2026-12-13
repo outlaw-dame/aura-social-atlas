@@ -7,6 +7,7 @@ import {createIngestionReconciler} from '../src/components/social/ingestion-reco
 import {startFollowedRefresh} from '../src/components/social/followed-refresh';
 import {projectFollowedIncrement} from '../src/lib/ingestion-journal-client';
 import {admitFollowedRead,type FollowedReadLocks} from '../src/components/social/followed-tab-admission';
+import {followedWindowReceipts,pruneFollowedWindows} from '../src/lib/ingestion-followed-windows';
 import type {IngestionSpotlightResult} from '../src/lib/ingestion-spotlight';
 const owner='00000000-0000-4000-8000-000000000001',hub='00000000-0000-4000-8000-000000000002',now=100000,h=(c:string)=>c.repeat(64);
 const followed={kind:'followed'} as const,tag={kind:'tag',tag:'followed'} as const;
@@ -245,4 +246,34 @@ test('two live Followed controllers share optional admission without copying bod
     expect(second.getQueryData<IngestionSpotlightResult>(followKey)?.moderation).toBeNull();
     expect(second.getQueryState(followKey)?.dataUpdatedAt).toBe(now-1000);expect(full).toBe(0);
   }finally{controllers.forEach(r=>r.stop());observers.forEach(stop=>stop());first.clear();second.clear();}
+});
+
+test('atomic append, shared batch withdrawal and surviving single window use the same cache and cadence',async()=>{
+  const qc=new QueryClient();let time=now,appendReads=0,batchReads=0,singleReads=0,full=0,ordinary=0;
+  const prior={...data,sync:{...data.sync!,expiresAt:now+40000}};
+  qc.setQueryData(followKey,prior,{updatedAt:now-1000});
+  const observer=new QueryObserver(qc,{queryKey:followKey,queryFn:async()=>{full++;return data;},staleTime:Infinity,structuralSharing:false}),unsubscribe=observer.subscribe(()=>{});
+  const delta=(previous:string,revision:string,receipt:string)=>({state:'delta',previous,revision,withdraw:[],needsRead:true,receipt});
+  const r=createIngestionReconciler(qc,owner,()=>time,{queryKey:followKey,checkpointSlot:'selected',memoryOnly:true,withdrawUnproven:true,current:()=>true,positionCurrent:()=>true,
+    incrementalRead:async()=>{ordinary++;return replacement;},
+    appendRead:async receipt=>{appendReads++;expect(receipt).toBe(prior.sync.receipt);return {state:'append',revision:h('f'),withdrawal:delta(h('b'),h('f'),'survivor.'+h('e')),addition:replacement};},
+    batchRead:async receipts=>{batchReads++;expect(receipts).toEqual(['survivor.'+h('e'),replacement.sync!.receipt]);return {state:'batch',revision:h('a'),windows:[delta(h('f'),h('a'),'oldnext.'+h('e')),delta(h('f'),h('a'),'newnext.'+h('e'))]};},
+    read:async receipt=>{singleReads++;expect(receipt).toBe('newnext.'+h('e'));return delta(h('a'),h('9'),'newfinal.'+h('e'));},
+  });
+  try{
+    await r.receive(h('f'),{hub,offset:'batch2'});
+    const first=qc.getQueryData<IngestionSpotlightResult>(followKey)!;
+    expect(first.items.map(x=>x.item.id)).toEqual(['one','new']);expect(first.sync).toBeUndefined();
+    expect(followedWindowReceipts(first,time)?.receipts).toHaveLength(2);
+    time+=30000;await r.receive(h('a'),{hub,offset:'batch3'});
+    const second=qc.getQueryData<IngestionSpotlightResult>(followKey)!;
+    expect(second.items.map(x=>x.item.id)).toEqual(['one','new']);
+    time=now+60000;
+    expect(pruneFollowedWindows(second,time)?.items.map(x=>x.item.id)).toEqual(['new']);
+    await r.receive(h('9'),{hub,offset:'batch4'});
+    const third=qc.getQueryData<IngestionSpotlightResult>(followKey)!;
+    expect(third.items.map(x=>x.item.id)).toEqual(['new']);expect(followedWindowReceipts(third,time)?.receipts).toEqual(['newfinal.'+h('e')]);
+    expect(qc.getQueryState(followKey)?.dataUpdatedAt).toBe(now-1000);
+    expect([appendReads,batchReads,singleReads,ordinary,full]).toEqual([1,1,1,0,0]);
+  }finally{r.stop();unsubscribe();qc.clear();}
 });

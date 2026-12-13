@@ -7,12 +7,13 @@ import { useStrictSpotlightFilters } from './useIntelligence';
 import { useSpotlightOrder } from './useSpotlightOrder';
 import { orderClearedSpotlight, type SpotlightOrder } from '@/lib/semantic/spotlight-order';
 import { useHiddenAccounts } from './useVisibleItems';
-import { getSpotlight, getSpotlightTrends, getViewerSpotlight, getViewerIngestionSpotlight,getViewerIngestionJournal } from '@/lib/spotlight.functions';
+import { getSpotlight, getSpotlightTrends, getViewerSpotlight, getViewerIngestionSpotlight,getViewerIngestionJournal,getViewerIngestionJournalBatch,getViewerIngestionFollowedAppend } from '@/lib/spotlight.functions';
 import type { SpotlightItem } from '@/lib/spotlight';
 import type {IngestionSpotlightResult} from '@/lib/ingestion-spotlight';
 import {spotlightSourceKey,spotlightSourceIntent,followedReadDeadline,type SpotlightSource} from '@/lib/spotlight-source';
 import {semanticJournalSessionEpoch,semanticSessionCurrent} from '@/lib/semantic/session-fence';
-import {spotlightSelectionEnabled,spotlightFollowedEnabled,spotlightFollowedIncrementEnabled} from './SpotlightSourceControl';
+import {followedWindowNextExpiry,pruneFollowedWindows} from '@/lib/ingestion-followed-windows';
+import {spotlightSelectionEnabled,spotlightFollowedEnabled,spotlightFollowedIncrementEnabled,spotlightFollowedAppendEnabled} from './SpotlightSourceControl';
 import {createIngestionReconciler} from './ingestion-reconciliation';
 import {startFollowedRefresh} from './followed-refresh';
 import {registerSelectedDiscovery,selectedDiscoveryQueryKey} from './selected-discovery-reconciliation';
@@ -39,9 +40,10 @@ export function useCuratedSpotlight(selection:SpotlightSource={kind:'recent'}): 
   const viewerFn = useServerFn(getViewerSpotlight);
   const ingestionFn = useServerFn(getViewerIngestionSpotlight);
   const journalFn=useServerFn(getViewerIngestionJournal);
+  const appendFn=useServerFn(getViewerIngestionFollowedAppend),batchFn=useServerFn(getViewerIngestionJournalBatch);
   const identity = user?.id;
   const selected=selection.kind!=='recent',followed=selection.kind==='followed';
-  const incremental=followed&&spotlightFollowedIncrementEnabled();
+  const incremental=followed&&spotlightFollowedIncrementEnabled(),append=followed&&spotlightFollowedAppendEnabled();
   const epoch=identity?semanticJournalSessionEpoch(identity):null;
   const selectedKey=useMemo(()=>selectedDiscoveryQueryKey(identity,selection,epoch),[identity,spotlightSourceKey(selection),epoch]);
   const {order,setOrder}=useSpotlightOrder(identity);
@@ -118,9 +120,11 @@ export function useCuratedSpotlight(selection:SpotlightSource={kind:'recent'}): 
       positionCurrent:(revision,position)=>{const v=observedDiscoveryPosition(qc,identity);return v?.revision===revision&&v.position.hub===position.hub&&v.position.offset===position.offset;},
       read:receipt=>journalFn({data:{expectedAtlasUserId:identity,receipt,...spotlightSourceIntent(selection)}}),
       incrementalRead:incremental?receipt=>ingestionFn({data:{expectedAtlasUserId:identity,followed:true,incrementalReceipt:receipt}}):undefined,
+      appendRead:append?receipt=>appendFn({data:{expectedAtlasUserId:identity,followed:true,receipt}}):undefined,
+      batchRead:append?receipts=>batchFn({data:{expectedAtlasUserId:identity,followed:true,receipts}}):undefined,
     });
     return registerSelectedDiscovery(qc,identity,current,controller);
-  },[qc,identity,epoch,selected,followed,selectedKey,selection,ingestionEnabled,journalFn,incremental,ingestionFn]);
+  },[qc,identity,epoch,selected,followed,selectedKey,selection,ingestionEnabled,journalFn,incremental,ingestionFn,append,appendFn,batchFn]);
   // Replace (not supplement) the observer interval for Followed. Cache-only
   // journal/expiry writes cannot restart this absolute network-read deadline.
   useEffect(()=>{
@@ -132,10 +136,11 @@ export function useCuratedSpotlight(selection:SpotlightSource={kind:'recent'}): 
   useEffect(()=>{
     if(!followed||!identity||epoch===null||!ingestionEnabled||ingestion.data?.moderation!==true)return;
     const prior=ingestion.data,updatedAt=ingestion.dataUpdatedAt;
-    const deadline=followedReadDeadline(prior,updatedAt);
+    const deadline=Math.min(followedReadDeadline(prior,updatedAt),followedWindowNextExpiry(prior)??Infinity);
     const expire=()=>{
       if(Date.now()<deadline||!semanticSessionCurrent(identity,epoch)||qc.getQueryData(selectedKey)!==prior||qc.getQueryState(selectedKey)?.dataUpdatedAt!==updatedAt)return;
-      qc.setQueryData(selectedKey,{items:[],moderation:null,coverageLimited:true},{updatedAt});
+      const pruned=pruneFollowedWindows(prior,Date.now());
+      qc.setQueryData(selectedKey,pruned&&pruned!==prior?pruned:{items:[],moderation:null,coverageLimited:true},{updatedAt});
       void qc.invalidateQueries({queryKey:selectedKey,exact:true,refetchType:'none'},{cancelRefetch:false});
     };
     const timer=setTimeout(expire,Math.max(0,deadline-Date.now()));
@@ -144,8 +149,11 @@ export function useCuratedSpotlight(selection:SpotlightSource={kind:'recent'}): 
     if(typeof document!=='undefined')document.addEventListener('visibilitychange',expire);
     return ()=>{clearTimeout(timer);if(typeof document!=='undefined')document.removeEventListener('visibilitychange',expire);};
   },[qc,identity,epoch,followed,ingestionEnabled,ingestion.data,ingestion.dataUpdatedAt,selectedKey]);
-  const followedFresh=!followed||followedReadDeadline(ingestion.data,ingestion.dataUpdatedAt)>Date.now();
-  const ingestionEntries=useMemo(()=>ingestionEnabled && followedFresh && !ingestion.isError && ingestion.data?.moderation ? ingestion.data.items : [],[ingestionEnabled,followedFresh,ingestion.isError,ingestion.data]);
+  // A suspended tab's timer may be late. Screen only the currently live
+  // window subset even before the exact-query expiry write executes.
+  const display=followed&&ingestion.data?pruneFollowedWindows(ingestion.data)??ingestion.data:ingestion.data;
+  const followedFresh=!followed||followedReadDeadline(display,ingestion.dataUpdatedAt)>Date.now();
+  const ingestionEntries=useMemo(()=>ingestionEnabled && followedFresh && !ingestion.isError && display?.moderation ? display.items : [],[ingestionEnabled,followedFresh,ingestion.isError,display]);
   const ingestionSubjects=useMemo(()=>ingestionEntries.map(e=>e.subject),[ingestionEntries]);
   const ingestionScreen=useStrictSpotlightFilters(ingestionSubjects,ingestionEnabled);
   const ingestionItems=useMemo(()=>ingestionEntries.filter(e=>ingestionScreen.cleared.has(e.subject.id)).map(e=>e.item),[ingestionEntries,ingestionScreen.cleared]);
