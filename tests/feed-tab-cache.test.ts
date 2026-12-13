@@ -8,10 +8,10 @@ test('feed badge snapshots do not create queries or dispatch work, and isolate o
   try{
     expect(feedTabNewestSnapshot(qc,'one',['circle'],false)).toBe('{}');
     expect(qc.getQueryCache().getAll()).toHaveLength(0);
-    qc.setQueryData(['fedizen-home','one'],{connected:true,posts:[{createdAt:date}],notices:[]});
-    qc.setQueryData(['fedizen-foryou','two'],{posts:[{createdAt:date}]});
-    qc.setQueryData(['fedizen-circle-feed','one','circle'],{posts:[{createdAt:older}]});
-    qc.setQueryData(['fedizen-local','one'],{posts:[{createdAt:date}],kept:true});
+    qc.setQueryData(['fedizen-home','one'],{connected:true,posts:[{date:date}],notices:[]});
+    qc.setQueryData(['fedizen-foryou','two'],{posts:[{date:date}]});
+    qc.setQueryData(['fedizen-circle-feed','one','circle'],{posts:[{date:older}]});
+    qc.setQueryData(['fedizen-local','one'],{posts:[{date:date}],kept:true});
     const state=JSON.parse(feedTabNewestSnapshot(qc,'one',['circle'],false));
     expect(state.following).toBe(date);expect(state.foryou).toBeUndefined();expect(state.local).toBeUndefined();
     expect(state[circleFeed('circle')]).toBe(older);
