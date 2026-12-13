@@ -1,5 +1,6 @@
 import type {SpotlightItem} from '../spotlight';
-import {DISCOVERY_RANK_MAX,reciprocalRank,shingleResemblance} from './discovery-ranking';
+import {DISCOVERY_RANK_MAX,reciprocalRank} from './discovery-ranking';
+import {buildNearCopyIndex} from './near-copy';
 export type SpotlightOrder='default'|'recent'|'diverse';
 const publishedAt=(item:SpotlightItem)=>{const t=Date.parse(item.published??'');return Number.isFinite(t)?t:null;};
 const stamp=(item:SpotlightItem)=>publishedAt(item)??0;
@@ -22,15 +23,16 @@ export function orderClearedSpotlight(items:readonly SpotlightItem[],mode:Spotli
   const candidates=window.map(item=>({id:item.id,createdAt:stamp(item)}));
   const ranked=reciprocalRank(candidates,[{ids:window.map(x=>x.id),weight:2},{ids:recent.filter(x=>publishedAt(x)!==null).map(x=>x.id),weight:1}],40);
   const lookup=new Map(window.map(item=>[item.id,item]));
-  const text=new Map(ranked.map(x=>{const item=lookup.get(x.candidate.id)!;return [item.id,[item.title,item.description].join(' ').slice(0,1000)];}));
+  const resemblance=buildNearCopyIndex(ranked.map(x=>{const item=lookup.get(x.candidate.id)!;return {id:item.id,text:[item.title,item.description].join(' ')};}));
   const host=(item:SpotlightItem)=>{
     try{return new URL(item.url).hostname.toLowerCase();}catch{return '';}
   };
   const pool=ranked.map(x=>({item:lookup.get(x.candidate.id)!,score:x.score}));
   const max=pool[0]?.score||1;
   const selected:SpotlightItem[]=[],penalties=new Map<string,number>();
-  // Bounded MMR-style lexical/publisher diversity. Exact copies are not
-  // deleted. This is not semantic vector reranking or an engagement model.
+  // Bounded MMR-style lexical/publisher diversity. Precompute profiles;
+  // large heads use MinHash candidate selection with exact verification.
+  // No destructive dedup, vector inference or engagement model.
   while(pool.length){
     let best=0,score=-Infinity;
     for(let i=0;i<pool.length;i++){
@@ -41,7 +43,7 @@ export function orderClearedSpotlight(items:readonly SpotlightItem[],mode:Spotli
     selected.push(chosen);
     for(const p of pool){
       const samePublisher=host(chosen)&&host(chosen)===host(p.item)?.toLowerCase()?0.6:0;
-      const similarity=shingleResemblance(text.get(chosen.id)!,text.get(p.item.id)!)??0;
+      const similarity=resemblance.similarity(chosen.id,p.item.id)??0;
       penalties.set(p.item.id,Math.max(penalties.get(p.item.id)??0,samePublisher,similarity));
     }
   }

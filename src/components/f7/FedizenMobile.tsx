@@ -100,7 +100,7 @@ export function MobileFedizenFeed({visible=true}:{visible?:boolean}={}) {
   const f = useFedizen();
   const actions = useMobilePostActions();
   const list = useRef<HTMLDivElement>(null);
-  useFeedLatencyProbe({surface:'home-mobile',scope:f.userId,active:f.signedIn&&visible,ready:!!f.data?.connected&&!f.data.error&&!f.data.restored&&!f.data.savedAt,root:list});
+  const latencyRoot=useFeedLatencyProbe({surface:'home-mobile',scope:f.userId,active:f.signedIn&&visible,ready:!!f.data?.connected&&!f.data.error&&!f.data.restored&&!f.data.savedAt,root:list});
   const live = !!f.data?.connected && !f.data.error;
   const tl = useHomeTimeline(f.data, live, list, f.updatedAt, { restored: f.restored, drop: f.dropRestored });
   // Opens where the reader left Home, on this device or another (Fedizen's marker); keeps where they are.
@@ -119,7 +119,7 @@ export function MobileFedizenFeed({visible=true}:{visible?:boolean}={}) {
         {f.error && <p role="alert" style={{ color: 'var(--f7-theme-color)' }}>{f.error}</p>}
       </Block>
       : !tl.posts.length ? <Block strong inset>{f.data.error ? <>Fedizen couldn’t send your timeline right now. <Link onClick={f.retry}>Try again</Link></> : 'Your Fedizen timeline is empty.'}</Block>
-      : <div ref={list} className="atlas-home-list">
+      : <div ref={latencyRoot} className="atlas-home-list">
         {f.error && <Block strong inset><p role="alert" style={{ margin: 0 }}>{f.error}</p></Block>}
         {f.data.error && <Block strong inset>Fedizen couldn’t send your timeline right now. <Link onClick={f.retry}>Try again</Link></Block>}
         {f.data.savedAt && <Block strong inset><p role="status" style={{ margin: 0 }}>{savedNote(f.data.savedAt)} <Link onClick={f.retry}>Try again</Link></p></Block>}

@@ -30,7 +30,7 @@ export function FedizenFeed() {
   const f = useFedizen();
   const actions = useFeedPostActions();
   const list = useRef<HTMLDivElement>(null);
-  useFeedLatencyProbe({surface:'home-desktop',scope:f.userId,active:f.signedIn,ready:!!f.data?.connected&&!f.data.error&&!f.data.restored&&!f.data.savedAt,root:list});
+  const latencyRoot=useFeedLatencyProbe({surface:'home-desktop',scope:f.userId,active:f.signedIn,ready:!!f.data?.connected&&!f.data.error&&!f.data.restored&&!f.data.savedAt,root:list});
   const restSource = !!f.data?.connected && !f.data.error && selectBonfireHome(f.data, f.native).source !== 'native';
   const tl = useHomeTimeline(f.data, restSource, list, f.updatedAt, { restored: f.restored, drop: f.dropRestored });
   // Opens where the reader left Home, on this device or another (Fedizen's marker); keeps where they are.
@@ -76,7 +76,7 @@ export function FedizenFeed() {
     {actions.error && <p role="alert" className="mb-4 text-sm text-destructive">{actions.error}</p>}
     {f.data.savedAt && displayed.source !== 'native' && <p role="status" className="mb-4 text-sm text-muted-foreground">{savedNote(f.data.savedAt)} <Button variant="link" size="sm" className="px-1" onClick={f.retry}>Try again</Button></p>}
     {error && displayed.source !== 'native' && <p className="mb-4 text-sm text-muted-foreground">Fedizen couldn’t send your timeline right now. <Button variant="link" size="sm" className="px-1" onClick={f.retry}>Try again</Button></p>}
-    <div ref={list} className="space-y-6">
+    <div ref={latencyRoot} className="space-y-6">
       {/* New posts wait here until asked for (Bonfire: "Show N new activities"; Mastodon: "N new items"). */}
       {fresh && fresh.count > 0 && <div className="pointer-events-none sticky top-20 z-30 -mb-2 flex justify-center">
         <button type="button" onClick={fresh.reveal} aria-label={newPostsLabel(fresh.count, fresh.gap, fresh.faces)} disabled={nativeNew.revealing} style={{ '--atlas-pill-bg': 'var(--primary)' } as CSSProperties} className="pointer-events-auto flex h-10 items-center gap-2 rounded-full bg-primary pl-3.5 pr-1.5 text-sm font-medium text-primary-foreground shadow-lg transition hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">

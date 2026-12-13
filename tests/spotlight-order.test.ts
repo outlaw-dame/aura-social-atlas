@@ -51,3 +51,10 @@ describe('local story ordering',()=>{
     }
   });
 });
+
+test('near-copy diversity retains every distinct original and does not touch default or chronological order',()=>{
+  const base='A long public report on community-owned gardens and the practical work of improving neighborhood access to fresh food.';
+  const rows=[{...row('a','a.example'),description:base},{...row('b','b.example'),description:base},{...row('c','c.example'),description:'A distinct report on telescope observations and stellar spectroscopy in the southern hemisphere.'}];
+  expect(orderClearedSpotlight(rows,'default')).toEqual(rows);
+  const diverse=orderClearedSpotlight(rows,'diverse');expect(diverse.map(x=>x.id)).toEqual(['a','c','b']);expect(new Set(diverse)).toEqual(new Set(rows));
+});

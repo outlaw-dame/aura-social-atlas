@@ -1,4 +1,5 @@
 import { dot, normalize } from './vectors';
+import {characterShingles,shingleJaccard} from './near-copy';
 
 export const DISCOVERY_RANK_MAX=200;
 const MAX_RESULTS=40, MAX_LANES=8, MAX_DIM=2048, RRF_K=60;
@@ -68,14 +69,5 @@ export function relatedDiscovery(query:Float32Array,candidates:readonly RankCand
  * Candidate-pair resemblance only; never a basis for destructive dedup.
  * Short text abstains, distinct opinions can have similar wording. */
 export function shingleResemblance(a:string,b:string):number|null{
-  const shingles=(text:string)=>{
-    const chars=Array.from(text.normalize('NFKC').toLowerCase().replace(/\s+/gu,' ').trim().slice(0,6000));
-    if(chars.length<40)return null;
-    const s=new Set<string>();
-    for(let i=0;i<=chars.length-5;i++)s.add(chars.slice(i,i+5).join(''));
-    return s;
-  };
-  const x=shingles(a),y=shingles(b);if(!x||!y)return null;
-  let common=0;for(const s of x)if(y.has(s))common++;
-  return common/(x.size+y.size-common);
+  return shingleJaccard(characterShingles(a,6000),characterShingles(b,6000));
 }
