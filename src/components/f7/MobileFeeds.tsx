@@ -37,7 +37,7 @@ export function MobileFeeds({ visible = true }: { /** Whether the Feeds dock tab
       </button>)}
       {user && <button type="button" className="atlas-feed-tab-add" onClick={() => setPinning(true)} aria-label="Pin a circle to Feeds"><Icon ios="f7:plus" md="material:add" /></button>}
     </div>
-    {feed === 'following' && <MobileFedizenFeed />}
+    {feed === 'following' && <MobileFedizenFeed visible={visible} />}
     {feed === 'foryou' && <MobileForYou />}
     {feed === 'articles' && <MobileRecentArticles full />}
     {feed === 'local' && <MobileLocalFeed />}

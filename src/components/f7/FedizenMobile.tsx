@@ -1,3 +1,4 @@
+import {useFeedLatencyProbe} from '@/components/social/useFeedLatencyProbe';
 import { useFollowRequests } from '@/components/social/useOwnPosts';
 import { NewPostFaces } from '@/components/social/NewPostFaces';
 import { newPostsLabel } from '@/lib/new-post-faces';
@@ -95,10 +96,11 @@ export function MobileRecentArticles({ full = false }: { full?: boolean }) {
   </>;
 }
 
-export function MobileFedizenFeed() {
+export function MobileFedizenFeed({visible=true}:{visible?:boolean}={}) {
   const f = useFedizen();
   const actions = useMobilePostActions();
   const list = useRef<HTMLDivElement>(null);
+  useFeedLatencyProbe({surface:'home-mobile',scope:f.userId,active:f.signedIn&&visible,ready:!!f.data?.connected&&!f.data.error&&!f.data.restored&&!f.data.savedAt,root:list});
   const live = !!f.data?.connected && !f.data.error;
   const tl = useHomeTimeline(f.data, live, list, f.updatedAt, { restored: f.restored, drop: f.dropRestored });
   // Opens where the reader left Home, on this device or another (Fedizen's marker); keeps where they are.

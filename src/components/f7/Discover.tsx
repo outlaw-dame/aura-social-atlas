@@ -28,9 +28,9 @@ function Source({ it }: { it: SpotlightItem }) {
  * and activities known to the signed-in Bonfire instance, featured stories with pictures to swipe through, then the rest as rows. Stories open on
  * their site; verified creators open in Atlas.
  */
-export function MobileSpotlight() {
+export function MobileSpotlight({visible=true}:{visible?:boolean}={}) {
   const source=useSpotlightSource();
-  const { items, loading: isLoading, unavailable, checking, screeningUnavailable,order,setOrder,coverageLimited,sourcesUnavailable,refresh } = useCuratedSpotlight(source.selection);
+  const { items, loading: isLoading, unavailable, checking, screeningUnavailable,order,setOrder,coverageLimited,sourcesUnavailable,refresh } = useCuratedSpotlight(source.selection,{surface:'spotlight-mobile',visible});
   const { featured, rest } = spotlightPresentation(items, order);
   return <>
     <BlockTitle><span className="atlas-blocktitle-icon"><Icon ios="f7:flame" md="material:local_fire_department" /> Spotlight</span></BlockTitle>

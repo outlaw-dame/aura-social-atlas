@@ -3,6 +3,7 @@ import { ArrowUpRight, Link2, RefreshCw } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle, AlertDialogTrigger } from '@/components/ui/alert-dialog';
 import { useFedizen } from './useFedizen';
+import {useFeedLatencyProbe} from './useFeedLatencyProbe';
 import { PublicFedizenFeed } from './PublicFedizenFeed';
 import { selectBonfireHome } from '@/lib/bonfire-native-presentation';
 import { CollectionLinks } from './CollectionsDesktop';
@@ -29,6 +30,7 @@ export function FedizenFeed() {
   const f = useFedizen();
   const actions = useFeedPostActions();
   const list = useRef<HTMLDivElement>(null);
+  useFeedLatencyProbe({surface:'home-desktop',scope:f.userId,active:f.signedIn,ready:!!f.data?.connected&&!f.data.error&&!f.data.restored&&!f.data.savedAt,root:list});
   const restSource = !!f.data?.connected && !f.data.error && selectBonfireHome(f.data, f.native).source !== 'native';
   const tl = useHomeTimeline(f.data, restSource, list, f.updatedAt, { restored: f.restored, drop: f.dropRestored });
   // Opens where the reader left Home, on this device or another (Fedizen's marker); keeps where they are.
