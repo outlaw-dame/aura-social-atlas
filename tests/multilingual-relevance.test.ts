@@ -44,3 +44,20 @@ test('Japanese prolonged sound marks remain in the Katakana run without false st
  const docs=[{id:'relevant',text:'近所のスーパーが開店',createdAt:1},{id:'unrelated',text:'ユーザーの設定',createdAt:2}];
  expect(bm25Discovery('スーパー',docs).map(x=>x.id)).toEqual(['relevant']);
 });
+
+test('mixed vector coverage reports paired model comparisons over identical queries and languages',()=>{
+ const paired=q('vector','holdout',.9);
+ const lexicalOnly={id:'lexical',language:'en',split:'holdout',query:'garden',documents:[{id:'a',text:'garden',grade:3},{id:'z',text:'other',grade:0}]};
+ const french={...lexicalOnly,id:'fr',language:'fr',query:'jardin'};
+ const report=evaluateRelevance(validateJudgedQueries([paired,lexicalOnly,french]),'holdout');
+ expect(report.queries).toBe(3);expect(report.languages).toBe(2);
+ expect(report.macro.baseline?.queries).toBe(3);expect(report.macro.hybrid?.queries).toBe(1);
+ expect(report.vectorCoverage).toEqual({queries:3,withVectors:1,byLanguage:{en:{queries:2,withVectors:1},fr:{queries:1,withVectors:0}}});
+ expect(report.pairedDense.queries).toBe(1);expect(report.pairedDense.languages).toBe(1);
+ expect(Object.values(report.pairedDense.macro).map(x=>x.queries)).toEqual([1,1,1,1]);
+ expect(report.pairedDense.macro).toEqual(evaluateRelevance(validateJudgedQueries([paired]),'holdout').macro);
+ expect(report.pairedDense.byLanguage.fr).toBeUndefined();
+ const noModel=evaluateRelevance(validateJudgedQueries([lexicalOnly]),'holdout');
+ expect(noModel.pairedDense).toEqual({queries:0,languages:0,byLanguage:Object.create(null),macro:{}});
+ expect(calibrateRelevance(validateJudgedQueries([paired])).chosen).toBeNull();
+});
