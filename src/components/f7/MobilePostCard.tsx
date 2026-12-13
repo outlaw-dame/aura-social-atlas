@@ -138,7 +138,7 @@ function MobilePostCardBody({ post: p, actions, reasons, inTag, mode = 'feed' }:
   // Tapping the post (not a link or control in it) opens its conversation, as Mastodon, Bluesky and Phanpy do.
   const opens = mode !== 'focus' && isStatusId(p.statusId);
   // Framework7's Card doesn't take onClick; a layout-less wrapper catches the tap as it bubbles.
-  return <div className="atlas-post-hit" onClick={opens ? e => { if (isPostClick(e)) openPost(p); } : undefined}>
+  return <div className="atlas-post-hit" data-atlas-feed-card="true" onClick={opens ? e => { if (isPostClick(e)) openPost(p); } : undefined}>
   <Card outline className={cx('atlas-post-card', mode === 'focus' && 'atlas-thread-focus')}>
     <CardContent>
       {mode === 'feed' && <FollowedTagLine tags={tagLine} />}

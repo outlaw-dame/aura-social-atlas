@@ -106,7 +106,7 @@ function FeedPostCardBody({ post: p, actions, reasons, inTag, mode = 'feed' }: {
   // Clicking the post (not a link or control in it) opens its conversation, as Mastodon, Bluesky and Phanpy do.
   const opens = mode !== 'focus' && isStatusId(p.statusId);
   const open = () => { rememberSeed(p); void navigate({ to: '/post/$id', params: { id: p.statusId! } }); };
-  return <article className={cn('border-b border-border pb-4', opens && 'atlas-post-opens', mode === 'focus' && 'atlas-thread-focus')} data-status-id={p.statusId}
+  return <article className={cn('border-b border-border pb-4', opens && 'atlas-post-opens', mode === 'focus' && 'atlas-thread-focus')} data-status-id={p.statusId} data-atlas-feed-card="true"
     onClick={opens ? e => { if (isPostClick(e)) open(); } : undefined}>
     {mode === 'feed' && <FollowedTagLine tags={tagLine} />}
     {mode === 'feed' && <ReasonChips reasons={reasons} />}

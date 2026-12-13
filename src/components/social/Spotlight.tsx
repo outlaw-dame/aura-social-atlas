@@ -73,9 +73,9 @@ function Carousel({ items }: { items: SpotlightItem[] }) {
   </div>;
 }
 
-export function Spotlight() {
+export function Spotlight({visible=true}:{visible?:boolean}={}) {
   const source=useSpotlightSource();
-  const { items, loading: isLoading, unavailable, checking, screeningUnavailable, sourcesUnavailable, coverageLimited, refresh,order,setOrder } = useCuratedSpotlight(source.selection);
+  const { items, loading: isLoading, unavailable, checking, screeningUnavailable, sourcesUnavailable, coverageLimited, refresh,order,setOrder } = useCuratedSpotlight(source.selection,{surface:'spotlight-desktop',visible});
   return <section aria-labelledby="spotlight-heading" className="mb-12 min-w-0 max-w-full">
     <div className="mb-5 flex items-baseline justify-between"><h2 id="spotlight-heading" className="flex items-center gap-2 font-serif text-2xl italic"><Flame className="size-5 text-accent" />Spotlight</h2><label className="text-sm text-muted-foreground">Story order <select className="ml-2 rounded border bg-background p-1" value={order} onChange={e=>setOrder(e.target.value as typeof order)}><option value="default">Default</option><option value="recent">Recent first</option><option value="diverse">More variety</option></select></label></div>
     <SpotlightSourceControl source={source}/>
