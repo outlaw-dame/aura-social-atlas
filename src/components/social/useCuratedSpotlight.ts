@@ -1,4 +1,6 @@
 import { useEffect,useMemo } from 'react';
+import {useFeedLatencyProbe} from './useFeedLatencyProbe';
+import type {FeedLatencySurface} from '@/lib/feed-latency';
 import { useQuery,useQueryClient } from '@tanstack/react-query';
 import {captureFullDiscoveryRead,attachFullDiscoveryRead,seedScreenedDiscoveryRead} from './discovery-checkpoint-seed';
 import { useServerFn } from '@tanstack/react-start';
@@ -23,7 +25,7 @@ import { selectModeratedSpotlight, spotlightFilterPost, spotlightInitialLoading 
 /** Public candidates and owner-bound samples are screened against the shared
  * owner policy query. No public cache may contain a user policy or bearer.
  * Moderator failure means zero cards; optional source failure need not. */
-export function useCuratedSpotlight(selection:SpotlightSource={kind:'recent'}): {
+export function useCuratedSpotlight(selection:SpotlightSource={kind:'recent'},diagnostics?:{surface:FeedLatencySurface;visible:boolean}): {
   items: SpotlightItem[];
   loading: boolean;
   unavailable: boolean;
@@ -177,6 +179,8 @@ export function useCuratedSpotlight(selection:SpotlightSource={kind:'recent'}): 
     void seedScreenedDiscoveryRead(qc,identity,ingestion.data,items,ingestionScreen,screening).catch(()=>undefined);
   },[qc,identity,ingestionEnabled,ingestion.isError,ingestion.isFetching,ingestion.data,items,ingestionScreen,screening,selected]);
   const unavailable = !identity || owner.status === 'unavailable' || (owner.status === 'ready' && !policy);
+  useFeedLatencyProbe({surface:diagnostics?.surface??'spotlight-desktop',scope:identity?JSON.stringify([identity,epoch,spotlightSourceKey(selection)]):undefined,active:!!identity&&diagnostics?.visible===true,
+    ready:!unavailable&&owner.status==='ready'&&(selected?ingestionEnabled&&ingestion.data?.moderation===true:!!viewer.data?.moderation&&!!shared.data),committed:!unavailable&&items.length>0});
   return {
     items,order,setOrder,
     // Initial owner policy and public Articles may be essential, but trending

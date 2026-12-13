@@ -338,7 +338,7 @@ export default function AtlasMobileApp() {
                 <MobilePostSearch q={query} />
                 {!query.trim() && <>
                   <Block className="px-3"><GatewayDiscovery /></Block>
-                  {wide ? <Block className="atlas-d-spotlight"><div className="atlas-desktop-embed"><Spotlight /></div></Block> : <MobileSpotlight />}
+                  {wide ? <Block className="atlas-d-spotlight"><div className="atlas-desktop-embed"><Spotlight visible={title==='Discover'} /></div></Block> : <MobileSpotlight visible={title==='Discover'} />}
                   <MobileRecentArticles />
                 </>}
                 {!wide && <MobileVoicesToKnow />}
