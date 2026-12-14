@@ -1,3 +1,4 @@
+import {liveOffRetryable,nextLiveRetryDelay,currentLiveConnection} from '../src/components/social/live-connection-fence';
 import { describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import type { QueryClient } from '@tanstack/react-query';
@@ -50,4 +51,21 @@ describe('moderation invalidation', () => {
     expect(fence).toContain('!stopped&&!signal.aborted&&controller?.signal===signal&&sessionCurrent');
     expect(client).toContain('revokeOriginReplies(qc, user.id)');
   });
+});
+
+test('temporary off signals recover with bounded backoff, definitive or unknown outcomes stop',()=>{
+ expect(liveOffRetryable('unavailable')).toBe(true);expect(liveOffRetryable('authorization-unverified')).toBe(true);
+ for(const reason of ['expired','not-connected','unknown',undefined,null,{}])expect(liveOffRetryable(reason)).toBe(false);
+ let wait=2000;const schedule=[];for(let i=0;i<8;i++){schedule.push(wait);wait=nextLiveRetryDelay(wait);}
+ expect(schedule).toEqual([2000,4000,8000,16000,32000,60000,60000,60000]);
+ const old=new AbortController(),replacement=new AbortController();old.abort();
+ expect(currentLiveConnection(old.signal,replacement,false,true)).toBe(false);
+ expect(currentLiveConnection(replacement.signal,replacement,false,true)).toBe(true);
+ const client=readFileSync('src/components/social/LiveUpdates.tsx','utf8');
+ expect(client).toContain('off=!liveOffRetryable(d.reason)');
+ expect(client).toContain('ctrl?.abort();ctrl=null;');
+ expect(client).toContain('retireDiscoveryJournal(qc,user.id)');
+ expect(client).toContain("window.addEventListener('pageshow',restored)");
+ expect(client).toContain("window.removeEventListener('pageshow',restored)");
+ expect(client).not.toContain('wait = 2000;\n      res.subscribeJson');
 });

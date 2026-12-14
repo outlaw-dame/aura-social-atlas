@@ -14,7 +14,7 @@ import { createIngestionReconciler, discoveryBatchRevision } from './ingestion-r
 import {observeDiscoveryPosition,clearDiscoveryPosition,observedDiscoveryPosition,retireDiscoveryJournal} from './discovery-journal-fence';
 import {watchDiscoveryCheckpointPolicy} from './discovery-checkpoint-seed';
 import {receiveSelectedDiscovery} from './selected-discovery-reconciliation';
-import {currentLiveConnection} from './live-connection-fence';
+import {currentLiveConnection,liveOffRetryable,nextLiveRetryDelay} from './live-connection-fence';
 import { revokeOriginReplies } from './originRepliesCache';
 
 /**
@@ -107,6 +107,12 @@ export function LiveUpdates() {
       void qc.invalidateQueries({ queryKey: ['fedizen-messages', user.id] });
       window.dispatchEvent(new Event(LIVE_NOTICE_EVENT));
     };
+    const scheduleReconnect=():void=>{
+      clearTimeout(timer);
+      if(stop||document.hidden||off)return;
+      timer=setTimeout(()=>void connect(),wait);
+      wait=nextLiveRetryDelay(wait);
+    };
     const handle = (event: string, data: string) => {
       let d: Record<string, unknown>;
       try { d = JSON.parse(data) as Record<string, unknown>; } catch { return; }
@@ -134,7 +140,16 @@ export function LiveUpdates() {
         window.dispatchEvent(new Event(LIVE_NOTICE_EVENT));
       } else if (event === 'message') void qc.invalidateQueries({ queryKey: ['fedizen-messages', user.id] });
       else if (event === 'unseen' && typeof d.count === 'number') set({ unseen: d.count });
-      else if (event === 'off') { off = true; void revokeOriginReplies(qc, user.id).catch(() => undefined); } // Access ended: drop cached owner moderation.
+      else if (event === 'off') {
+        // Temporary verification/transport failures are not a permanent
+        // disconnect. Withdraw existing evidence on EVERY off signal.
+        off=!liveOffRetryable(d.reason);
+        retireDiscoveryJournal(qc,user.id);
+        ctrl?.abort();ctrl=null;
+        set({connected:false,posts:false,unseen:null,hub:null});
+        void revokeOriginReplies(qc,user.id).catch(()=>undefined);
+        scheduleReconnect();
+      }
     };
     const bearer = async (signal:AbortSignal) => {
       if(!connectionCurrent(signal))throw Error('Live connection retired');
@@ -164,7 +179,7 @@ export function LiveUpdates() {
       });
       if(!connectionCurrent(signal))return 'not-now';
       set({ connected: true, hub: id, ...(typeof posts === 'boolean' ? { posts } : {}) });
-      wait = 2000;
+      // Opening a hub transport is not proof that its upstream is ready.
       res.subscribeJson(batch => {
         if (!connectionCurrent(signal)) return;
         // Dispatch ordinary events in their original order. Reconcile
@@ -179,7 +194,7 @@ export function LiveUpdates() {
       await res.closed.finally(() => {if(connectionCurrent(signal)){retireDiscoveryJournal(qc,user.id);set({ hub: null });}});
       return 'read';
     };
-    const connect = async () => {
+    const connect = async ():Promise<void> => {
       if (stop || document.hidden || off || (ctrl&&!ctrl.signal.aborted)) return;
       clearTimeout(timer);
       const controller=new AbortController();ctrl=controller;
@@ -207,16 +222,18 @@ export function LiveUpdates() {
       } catch { /* dropped, or aborted: reconnect below */ }
       if(!connectionCurrent(signal))return;
       ctrl=null;set({ connected: false,hub:null });
-      if (!stop && !document.hidden && !off) { timer = setTimeout(() => void connect(), wait); wait = Math.min(60_000, wait * 2); }
+      scheduleReconnect();
     };
     const visible = () => {
       if (document.hidden) { retireDiscoveryJournal(qc,user.id);ctrl?.abort(); clearTimeout(timer); set({ connected: false, hub: null }); }
-      else if (!ctrl || ctrl.signal.aborted) { wait = 2000; void connect(); }
+      else if (!off && (!ctrl || ctrl.signal.aborted)) { void connect(); }
     };
     void connect();
     document.addEventListener('visibilitychange', visible);
     window.addEventListener('online', visible);
-    return () => { stop = true; unwatch();discovery.stop(); ctrl?.abort(); clearTimeout(timer); document.removeEventListener('visibilitychange', visible); window.removeEventListener('online', visible); set({ connected: false, posts: false, unseen: null, hub: null }); };
+    const restored=(event:PageTransitionEvent)=>{if(event.persisted)visible();};
+    window.addEventListener('pageshow',restored);
+    return () => { stop = true; unwatch();discovery.stop(); ctrl?.abort(); clearTimeout(timer); document.removeEventListener('visibilitychange', visible); window.removeEventListener('online', visible); window.removeEventListener('pageshow',restored); set({ connected: false, posts: false, unseen: null, hub: null }); };
   }, [user, qc,journalFn,sessionEpoch,journalEpoch]);
   return null;
 }
