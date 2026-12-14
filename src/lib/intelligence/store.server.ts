@@ -114,7 +114,7 @@ export function arrange(role: Role, picks: Pick[]): Pick[] {
  */
 export async function withAi<T>(userId: string, role: Role, job: (c: Credential, model: string, deepMatching: boolean) => Promise<T>): Promise<{ value: T } | { problem: AiProblem }> {
   let s: SettingsRow, keys: KeyRow[];
-  try { s = await readSettings(userId); keys = await savedKeys(userId); } catch (e) { return { problem: e instanceof VaultError ? problem(e) : 'storage' }; }
+  try { s = await readSettings(userId); if(!s.enabled)return {problem:'not-ready'}; keys = await savedKeys(userId); } catch (e) { return { problem: e instanceof VaultError ? problem(e) : 'storage' }; }
   return runWithKeys(s, keys, id => credentialById(userId, id), role, job);
 }
 

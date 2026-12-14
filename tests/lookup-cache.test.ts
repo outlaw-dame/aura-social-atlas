@@ -6,6 +6,8 @@ type Row = { kind: string; key: string; value: unknown; expires_at: string };
 let rows: Row[] = [];
 let fail: { code: string } | null = null;
 let slow = 0;
+let reads=0,aborted=0,writes=0,concurrentWrites=0,maxWrites=0;
+let holdWrite:Promise<void>|null=null;
 const fakeDb = {
   from: () => {
     const q: { kind?: string; keys?: string[]; after?: string } = {};
@@ -13,19 +15,28 @@ const fakeDb = {
       select: () => chain,
       eq: (_c: string, v: string) => { q.kind = v; return chain; },
       in: (_c: string, v: string[]) => { q.keys = v; return chain; },
-      gt: async (_c: string, v: string) => {
-        if (slow) await new Promise(r => setTimeout(r, slow));
-        if (fail) return { data: null, error: fail };
-        return { data: rows.filter(r => r.kind === q.kind && q.keys!.includes(r.key) && r.expires_at > v), error: null };
-      },
-      upsert: async (rs: Row[]) => { if (fail) return { error: fail }; for (const r of rs) { rows = rows.filter(x => !(x.kind === r.kind && x.key === r.key)); rows.push(r); } return { error: null }; },
-      delete: () => ({ lt: async () => ({ error: null }) }),
+      gt: (_c:string,v:string)=>({abortSignal:async(signal:AbortSignal)=>{
+        reads++;
+        if(slow)await new Promise<void>(resolve=>{
+          const timer=setTimeout(resolve,slow);
+          signal.addEventListener('abort',()=>{aborted++;clearTimeout(timer);resolve();},{once:true});
+        });
+        if(signal.aborted)return {data:null,error:{code:'aborted'}};
+        if(fail)return {data:null,error:fail};
+        return {data:rows.filter(r=>r.kind===q.kind&&q.keys!.includes(r.key)&&r.expires_at>v),error:null};
+      }}),
+      upsert: (rs:Row[])=>({abortSignal:async()=>{
+        writes++;concurrentWrites++;maxWrites=Math.max(maxWrites,concurrentWrites);
+        try{if(holdWrite)await holdWrite;if(fail)return {error:fail};for(const r of rs){rows=rows.filter(x=>!(x.kind===r.kind&&x.key===r.key));rows.push(r);}return {error:null};}
+        finally{concurrentWrites--;}
+      }}),
+      delete:()=>({lt:()=>({abortSignal:async()=>({error:null})})}),
     };
     return chain;
   },
 };
 
-beforeEach(() => { rows = []; fail = null; slow = 0; _resetLookups(); _setLookupDb(async () => fakeDb); });
+beforeEach(() => { rows = []; fail = null; slow = 0;reads=aborted=writes=concurrentWrites=maxWrites=0;holdWrite=null; _resetLookups(); _setLookupDb(async () => fakeDb); });
 
 describe('public lookups kept in Supabase across sleeps', () => {
   test('written in a batch and read back until they expire', async () => {
@@ -73,4 +84,20 @@ describe('public lookups kept in Supabase across sleeps', () => {
     expect(sql).toMatch(/enable row level security/);
     expect(sql).toMatch(/revoke all on public\.atlas_lookup_cache from anon, authenticated/);
   });
+});
+
+test('slow optional cache reads are aborted and concurrency is capped',async()=>{
+ slow=2000;
+ const all=await Promise.all(Array.from({length:12},(_,i)=>readLookups('avatar',['key'+i])));
+ expect(all.every(m=>m.size===0)).toBe(true);expect(reads).toBe(4);expect(aborted).toBe(4);
+ slow=0;await readLookups('avatar',['healthy']);expect(reads).toBe(5);
+});
+test('local writes serialize and coalesce duplicate keys without stale overwrite',async()=>{
+ let release!:()=>void;holdWrite=new Promise<void>(resolve=>{release=resolve;});
+ writeLookup('avatar','same',{v:1},60_000);const first=_flushLookups();
+ await Promise.resolve();await Promise.resolve();
+ const value={v:2};writeLookup('avatar','same',value,60_000);value.v=99;
+ for(let i=0;i<800;i++)writeLookup('avatar','same',{v:3},60_000);
+ const overlapping=_flushLookups();expect(writes).toBe(1);release();await Promise.all([first,overlapping]);holdWrite=null;
+ await _flushLookups();expect(maxWrites).toBe(1);expect(writes).toBe(2);expect(rows).toHaveLength(1);expect(rows[0]?.value).toEqual({v:3});
 });
