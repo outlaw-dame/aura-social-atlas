@@ -1,5 +1,5 @@
 import { Link } from '@tanstack/react-router';
-import { CircleUserRound, LogOut } from 'lucide-react';
+import { CircleUserRound, LogOut, RefreshCw } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import {
   DropdownMenu,
@@ -62,6 +62,7 @@ export function AccountButton() {
             </div>
           </Link>
         </DropdownMenuItem>
+        {identity.isFedizen&&!identity.viewer&&<DropdownMenuItem disabled={identity.checking} onSelect={()=>void identity.refresh()}><RefreshCw className="size-4" aria-hidden />{identity.checking?'Checking Fedizen…':'Retry Fedizen profile'}</DropdownMenuItem>}
         <DropdownMenuSeparator />
         <DropdownMenuItem onSelect={() => void signOut()}>
           <LogOut className="size-4" aria-hidden />

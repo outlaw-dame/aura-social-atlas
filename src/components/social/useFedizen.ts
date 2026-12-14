@@ -1,3 +1,4 @@
+import {createReadRecovery,homeReadDegraded} from '@/lib/fedizen-read-recovery';
 import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useServerFn } from '@tanstack/react-start';
 import { useCallback, useEffect, useRef, useState } from 'react';
@@ -12,6 +13,7 @@ import { mergeNativeBonfirePages, nativeCardsToRead, nextNativeHomeCursor, withN
 import { isEmbeddedPreview } from '@/lib/bonfire-auth';
 
 /** Personal, server-authorized Fedizen feed; cached only under the Atlas user ID. */
+const homeRecovery=createReadRecovery([30_000,60_000,120_000]);
 export function useFedizen() {
   const { user } = useAtlasAuth();
   const qc = useQueryClient();
@@ -42,7 +44,12 @@ export function useFedizen() {
     gcTime: 0,
     retry: false,
     refetchOnMount: 'always',
-    refetchOnWindowFocus: false,
+    // Recover only an unavailable first page on foreground/online events.
+    // Healthy Home keeps its existing incremental refresh path.
+    refetchOnWindowFocus:q=>homeReadDegraded(q.state)?'always':false,
+    refetchOnReconnect:q=>homeReadDegraded(q.state)?'always':false,
+    refetchInterval:q=>homeRecovery(q,homeReadDegraded(q.state)),
+    refetchIntervalInBackground:false,
   });
   // React Query may contain an earlier successful result from another
   // mounted feed observer. Never render its bodies while the current owner
