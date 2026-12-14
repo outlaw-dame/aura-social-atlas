@@ -1,3 +1,4 @@
+import {checkedArticlePage,nextArticleCursor,articleCursorRepeated} from '@/lib/article-pagination';
 import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
 import { useMemo, useState, type ReactNode } from 'react';
 import { useServerFn } from '@tanstack/react-start';
@@ -28,14 +29,14 @@ const when = (d?: string) => d ? new Date(d).toLocaleDateString(undefined, { mon
  * Fedizen's articles: a short preview (Discover), or the Articles feed itself (`full`), every page loaded so far
  * with a button for the next 20 (Fedizen's articles feed, paged by its cursor).
  */
-export function useArticles(full: boolean) {
-  const preview = useQuery({ queryKey: ['bonfire-articles'], queryFn: () => getRecentArticles(), staleTime: 5 * 60_000, enabled: !full });
+export function useArticles(full: boolean,active=true) {
+  const preview = useQuery({ queryKey: ['bonfire-articles'], queryFn: async () => checkedArticlePage(await getRecentArticles()), staleTime: 5 * 60_000, enabled: active&&!full,retry:false });
   const feed = useInfiniteQuery({
     queryKey: ['bonfire-articles', 'feed'],
-    queryFn: ({ pageParam }) => getRecentArticles({ data: pageParam ? { after: pageParam } : {} }),
+    queryFn: async ({ pageParam }) => checkedArticlePage(await getRecentArticles({ data: pageParam ? { after: pageParam } : {} })),
     initialPageParam: undefined as string | undefined,
-    getNextPageParam: last => (last.error ? undefined : last.next),
-    staleTime: 5 * 60_000, enabled: full,
+    getNextPageParam: (last,_pages,_lastParam,pageParams) => nextArticleCursor(last,pageParams),
+    staleTime: 5 * 60_000, enabled: active&&full,retry:false,
   });
   const pages = useMemo(() => feed.data?.pages ?? [], [feed.data]);
   const loaded = useMemo(() => {
@@ -43,20 +44,23 @@ export function useArticles(full: boolean) {
     return full ? pages.flatMap(p => p.articles).filter(a => (seen.has(a.id) ? false : (seen.add(a.id), true))) : preview.data?.articles ?? NO_ARTICLES;
   }, [full, pages, preview.data]);
   // Your filters, blocked servers, and the people you block or mute on Fedizen apply to articles as to posts.
-  const visible = useVisibleItems(loaded, articleSubject);
+  const visible = useVisibleItems(loaded, articleSubject,'public','rollout',active);
   const all = visible.shown;
+  const cursorRepeated=full&&articleCursorRepeated(pages.at(-1),feed.data?.pageParams??[]);
+  const moreFailed=full&&feed.isFetchNextPageError&&pages.length>0;
+  const more=active&&full&&feed.hasNextPage?()=>{if(!feed.isFetching)void feed.fetchNextPage({cancelRefetch:false});}:undefined;
   return {
     articles: all,
     hidden: visible.hidden,
     /** Your block and mute lists: articles wait for them ('checking') and pause without them ('unavailable'). */
     moderation: visible.status, retryModeration: visible.retry,
-    isLoading: full ? feed.isLoading : preview.isLoading,
-    failed: full ? feed.isError || (pages.length === 1 && !!pages[0]!.error) : preview.isError || !!preview.data?.error,
-    retry: () => (full ? feed.refetch() : preview.refetch()),
-    more: full && feed.hasNextPage ? () => feed.fetchNextPage() : undefined,
-    loadingMore: feed.isFetchingNextPage,
-    moreFailed: full && pages.length > 1 && !!pages[pages.length - 1]!.error,
-    end: full && pages.length > 0 && !feed.hasNextPage && !pages[pages.length - 1]!.error,
+    isLoading: active&&(full ? feed.isPending : preview.isPending),
+    offline:active&&(full?feed.fetchStatus==='paused'&&feed.isPending:preview.fetchStatus==='paused'&&preview.isPending),
+    failed: full ? feed.isError&&!moreFailed : preview.isError,
+    retry: () => (full ? feed.refetch({cancelRefetch:false}) : preview.refetch({cancelRefetch:false})),
+    more,loadingMore: feed.isFetchingNextPage,
+    moreFailed,cursorRepeated,
+    end: full && pages.length > 0 && !feed.hasNextPage && !cursorRepeated,
   };
 }
 
@@ -107,7 +111,8 @@ export function RecentArticles({ full = false }: { full?: boolean }) {
   const active = open && a$.moderation === 'ready' ? a$.articles.find(a => a.id === open.id && a.url === open.url) : undefined;
   return <section aria-labelledby="recent-articles-heading" className="mb-12">
     <div className="mb-5 flex items-baseline justify-between"><h2 id="recent-articles-heading" className="flex items-center gap-2 font-serif text-2xl italic"><BookOpen className="size-5 text-accent" />{full ? 'Articles' : 'Recent articles'}</h2><span className="text-[10px] uppercase text-muted-foreground">Live from Fedizen</span></div>
-    {a$.isLoading ? <p className="text-sm text-muted-foreground">Loading articles from Fedizen…</p>
+    {a$.offline ? <p role="status" className="text-sm text-muted-foreground">Waiting for a network connection.</p>
+      : a$.isLoading ? <p role="status" className="text-sm text-muted-foreground">Loading articles from Fedizen…</p>
       : a$.moderation === 'checking' ? <p className="text-sm text-muted-foreground">Checking who you block and mute…</p>
       : a$.moderation === 'unavailable' ? <p className="text-sm text-muted-foreground">Atlas couldn’t verify your complete moderation policy, so articles are paused. <Button variant="link" size="sm" className="px-1" onClick={() => a$.retryModeration()}>Try again</Button></p>
       : a$.failed ? <p className="text-sm text-muted-foreground">Fedizen couldn’t be reached right now. <Button variant="link" size="sm" className="px-1" onClick={() => a$.retry()}>Try again</Button></p>
@@ -120,9 +125,10 @@ export function RecentArticles({ full = false }: { full?: boolean }) {
           <p className="mt-3 flex items-center gap-2 text-xs text-muted-foreground">{a.avatar && <img src={a.avatar} alt="" referrerPolicy="no-referrer" loading="lazy" onError={e => { e.currentTarget.style.display = 'none'; }} className="size-5 atlas-avatar object-cover" />}<span className="truncate">{a.author}</span><span>· {when(a.date)}</span></p>
         </button>
       </article>)}</div>}
-    {full && !a$.isLoading && !a$.failed && a$.moderation === 'ready' && (articles.length > 0 || a$.hidden > 0) && <div className="mt-8 flex justify-center" aria-live="polite">
-      {a$.more ? <Button variant="outline" className="rounded-full" disabled={a$.loadingMore} onClick={() => a$.more?.()}>{a$.loadingMore ? 'Loading…' : 'More articles'}</Button>
-        : a$.moreFailed ? <p className="text-sm text-muted-foreground">Fedizen couldn’t send more articles right now. <Button variant="link" size="sm" className="px-1" onClick={() => a$.retry()}>Try again</Button></p>
+    {full && !a$.isLoading && !a$.failed && a$.moderation === 'ready' && (articles.length > 0 || a$.hidden > 0 || a$.more || a$.cursorRepeated) && <div className="mt-8 flex justify-center" aria-live="polite">
+      {a$.moreFailed ? <p className="text-sm text-muted-foreground">Fedizen couldn’t send more articles right now. <Button variant="link" size="sm" className="px-1" disabled={a$.loadingMore} onClick={() => a$.more?.()}>Try again</Button></p>
+        : a$.more ? <Button variant="outline" className="rounded-full" disabled={a$.loadingMore} onClick={() => a$.more?.()}>{a$.loadingMore ? 'Loading…' : 'More articles'}</Button>
+        : a$.cursorRepeated ? <p className="text-sm text-muted-foreground">Fedizen repeated a page. More articles could not be verified. <Button variant="link" size="sm" onClick={() => a$.retry()}>Refresh</Button></p>
         : a$.end ? <p className="text-sm text-muted-foreground">That’s every article Fedizen knows of.</p> : null}
     </div>}
     {active && <div className="social-backdrop fixed inset-0 z-[60] grid place-items-center px-4 py-6" onClick={() => setOpen(null)}>

@@ -32,7 +32,8 @@ describe('the Articles feed', () => {
   });
   test('the Articles tab shows every page loaded, with More articles; Discover keeps its preview', () => {
     expect(readFileSync('src/components/social/FeedsView.tsx', 'utf8')).toContain("{feed === 'articles' && <RecentArticles full />}");
-    expect(readFileSync('src/components/f7/MobileFeeds.tsx', 'utf8')).toContain("{feed === 'articles' && <MobileRecentArticles full />}");
+    expect(readFileSync('src/components/f7/MobileFeeds.tsx', 'utf8')).toContain("{feed === 'articles' && <MobileRecentArticles full visible={visible} />}");
+    expect(readFileSync('src/components/f7/AtlasMobileApp.tsx','utf8')).toContain("<MobileRecentArticles visible={title==='Discover'} />");
     const desk = readFileSync('src/components/social/RecentArticles.tsx', 'utf8');
     expect(desk).toContain('const articles = full ? a$.articles : a$.articles.slice(0, 9);');
     expect(desk).toContain("'More articles'");
