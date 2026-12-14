@@ -14,7 +14,7 @@ import { isEmbeddedPreview } from '@/lib/bonfire-auth';
 
 /** Personal, server-authorized Fedizen feed; cached only under the Atlas user ID. */
 const homeRecovery=createReadRecovery([30_000,60_000,120_000]);
-export function useFedizen() {
+export function useFedizen(active=true) {
   const { user } = useAtlasAuth();
   const qc = useQueryClient();
   const home = useServerFn(getFedizenHome), start = useServerFn(startFedizenConnect), drop = useServerFn(disconnectFedizen);
@@ -39,7 +39,7 @@ export function useFedizen() {
       if (!id) throw new Error('Atlas user is not signed in.');
       return home({ data: { expectedAtlasUserId: id } });
     },
-    enabled: !!id,
+    enabled: active && !!id,
     staleTime: 0,
     gcTime: 0,
     retry: false,
@@ -95,7 +95,7 @@ export function useFedizen() {
     },
     getNextPageParam: (_last, pages, _lastParam, pageParams) =>
       nextNativeHomeCursor(pages, pageParams),
-    enabled: shouldRequestNativeBonfireHome(!!id, safeHome),
+    enabled: active && shouldRequestNativeBonfireHome(!!id, safeHome),
     // No provider-certified revision for prior native GraphQL Home pages.
     // A previous mount/query observer's success cannot authorize them.
     staleTime: 0, gcTime: 0, refetchOnMount: 'always',
@@ -129,7 +129,7 @@ export function useFedizen() {
       }
       return r;
     },
-    enabled: !!id && toRead.length > 0 && !!safeHome,
+    enabled: active && !!id && toRead.length > 0 && !!safeHome,
     // A prior enrichment from GraphQL/REST may have become invisible after
     // an external edit, delete, circle/membership or moderator action.
     staleTime: 0, gcTime: 0, refetchOnMount: 'always',
@@ -164,16 +164,17 @@ export function useFedizen() {
   } : freshNative && nativeView ? { ...freshNative, posts: nativeView.posts } : freshNative;
   const nativeUnchecked = nativeView?.unchecked ?? 0;
   useEffect(() => {
-    if (!nativeUnchecked || nativeChecks >= VERIFY_PAGES || !nativeQuery.hasNextPage || nativeQuery.isFetching || nativeQuery.isFetchNextPageError) return;
+    if (!active || !nativeUnchecked || nativeChecks >= VERIFY_PAGES || !nativeQuery.hasNextPage || nativeQuery.isFetching || nativeQuery.isFetchNextPageError) return;
     setNativeChecks(c => c + 1);
     void nativeQuery.fetchNextPage();
-  }, [nativeUnchecked, nativeChecks, nativeQuery.hasNextPage, nativeQuery.isFetching, nativeQuery.isFetchNextPageError]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [active, nativeUnchecked, nativeChecks, nativeQuery.hasNextPage, nativeQuery.isFetching, nativeQuery.isFetchNextPageError]); // eslint-disable-line react-hooks/exhaustive-deps
 
   return {
     signedIn: !!id,
     /** The Atlas account Home belongs to (positions and markers are kept under it). */
     userId: id,
-    loading: !!id && !restoredHome && (q.isLoading || (!safeHome && q.isFetching)),
+    loading: !!id && active && !restoredHome && (q.isPending || (!safeHome && q.isFetching)),
+    offline: q.fetchStatus==='paused' && !safeHome,
     data: safeHome ?? restoredHome,
     /** When the first page was fetched (or, for a kept copy, when it was kept). */
     updatedAt: safeHome ? q.dataUpdatedAt : restored ? restoredAt : 0,
@@ -203,7 +204,7 @@ export function useFedizen() {
     actionBusy,
     embedded,
     queryError: q.isError,
-    retry: () => { void q.refetch(); if (shouldRequestNativeBonfireHome(!!id, safeHome)) void nativeQuery.refetch(); },
+    retry: () => { if(!active)return;void q.refetch({cancelRefetch:false}); if (shouldRequestNativeBonfireHome(!!id, safeHome)) void nativeQuery.refetch({cancelRefetch:false}); },
     connect: async () => {
       if (!id || pending.current) return;
       pending.current = true;
@@ -280,5 +281,5 @@ export function useFedizenMessages(enabled = true) {
     queryFn: () => { if (!id) throw new Error('Atlas user is not signed in.'); return read({ data: { expectedAtlasUserId: id } }); },
     enabled: !!id && enabled, staleTime: 30_000,
   });
-  return { data: q.data, loading: !!user && enabled && q.isLoading, queryError: q.isError, retry: () => { void q.refetch(); } };
+  return { data: q.data, loading: !!user && enabled && q.isPending, offline:enabled&&q.fetchStatus==='paused', queryError: q.isError, retry: () => { if(enabled)void q.refetch({cancelRefetch:false}); } };
 }

@@ -34,3 +34,9 @@ export function moderationReadDegraded(s:{status:string;data?:{state:string}}):b
 export function homeReadDegraded(s:{status:string;data?:{connected:boolean;error?:string}}):boolean{
   return s.status==='error'||(s.data?.connected===true&&s.data.error==='unavailable');
 }
+
+/** Recent Spotlight's optional personalized sample may recover independently
+ * of the mandatory shared policy. */
+export function spotlightReadDegraded(s:{status:string;data?:{moderation?:unknown}}):boolean{
+  return s.status==='error'||(s.status==='success'&&!s.data?.moderation);
+}

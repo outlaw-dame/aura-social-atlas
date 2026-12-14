@@ -1,3 +1,4 @@
+import {createReadRecovery,spotlightReadDegraded} from '@/lib/fedizen-read-recovery';
 import { useEffect,useMemo } from 'react';
 import {useFeedLatencyProbe} from './useFeedLatencyProbe';
 import type {FeedLatencySurface} from '@/lib/feed-latency';
@@ -25,6 +26,7 @@ import { selectModeratedSpotlight, spotlightFilterPost, spotlightInitialLoading 
 /** Public candidates and owner-bound samples are screened against the shared
  * owner policy query. No public cache may contain a user policy or bearer.
  * Moderator failure means zero cards; optional source failure need not. */
+const spotlightRecovery=createReadRecovery([30_000,60_000,120_000],120_000,true);
 export function useCuratedSpotlight(selection:SpotlightSource={kind:'recent'},diagnostics?:{surface:FeedLatencySurface;visible:boolean}): {
   items: SpotlightItem[];
   loading: boolean;
@@ -77,8 +79,8 @@ export function useCuratedSpotlight(selection:SpotlightSource={kind:'recent'},di
       if (!identity) throw new Error('No active Atlas session');
       return viewerFn({ data: { expectedAtlasUserId: identity } });
     },
-    enabled: active&&!!identity&&!selected, staleTime: 30_000, retry: false,
-    refetchOnWindowFocus: 'always', refetchInterval: q => q.state.data && !q.state.data.moderation && q.state.dataUpdateCount < 4 ? 30_000 * 2 ** Math.max(0, q.state.dataUpdateCount - 1) : 2 * 60_000, refetchIntervalInBackground: false,
+    enabled: active&&!!identity&&!selected, staleTime:q=>spotlightReadDegraded(q.state)?0:30_000, retry:false,
+    refetchOnWindowFocus:'always',refetchOnReconnect:true,refetchInterval:q=>spotlightRecovery(q,spotlightReadDegraded(q.state)),refetchIntervalInBackground:false,
   });
 
   // Use only the current owner's successful policy read. Viewer sampling
@@ -195,7 +197,7 @@ export function useCuratedSpotlight(selection:SpotlightSource={kind:'recent'},di
     unavailable,
     sourcesUnavailable: selected?!!(!ingestionEnabled||ingestion.isError||ingestion.data?.sourceUnavailable||(ingestion.data&&!ingestion.data.moderation)):!!(viewer.isError || (viewer.data && !viewer.data.moderation) || shared.isError || shared.data?.sourceUnavailable || trends.isError || viewer.data?.sourceUnavailable || (ingestionEnabled&&(ingestion.isError||ingestion.data?.sourceUnavailable))),
     coverageLimited: policy?.domainCoverage === 'unavailable'||(ingestionEnabled&&ingestion.data?.coverageLimited===true),
-    refresh: () => { if(!active)return;owner.retry(); if(!selected){void viewer.refetch();void shared.refetch();void trends.refetch();} if (ingestionEnabled) void ingestion.refetch(); },
+    refresh: () => { if(!active)return;owner.retry(); if(!selected){void viewer.refetch({cancelRefetch:false});void shared.refetch({cancelRefetch:false});void trends.refetch({cancelRefetch:false});} if (ingestionEnabled) void ingestion.refetch({cancelRefetch:false}); },
     retryModeration:()=>{if(active)owner.retry();},
     checking: screening.checking && !items.length,
     screeningUnavailable: screening.unavailable && !items.length,
