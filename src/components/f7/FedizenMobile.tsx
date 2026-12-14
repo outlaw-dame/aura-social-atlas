@@ -97,11 +97,11 @@ export function MobileRecentArticles({ full = false }: { full?: boolean }) {
 }
 
 export function MobileFedizenFeed({visible=true}:{visible?:boolean}={}) {
-  const f = useFedizen();
+  const f = useFedizen(visible);
   const actions = useMobilePostActions();
   const list = useRef<HTMLDivElement>(null);
   const latencyRoot=useFeedLatencyProbe({surface:'home-mobile',scope:f.userId,active:f.signedIn&&visible,ready:!!f.data?.connected&&!f.data.error&&!f.data.restored&&!f.data.savedAt,root:list});
-  const live = !!f.data?.connected && !f.data.error;
+  const live = visible && !!f.data?.connected && !f.data.error;
   const tl = useHomeTimeline(f.data, live, list, f.updatedAt, { restored: f.restored, drop: f.dropRestored });
   // Opens where the reader left Home, on this device or another (Fedizen's marker); keeps where they are.
   useReadingPosition(f.userId, 'home', tl.posts, list, live, { has: tl.hasOlder, loading: tl.loadingOlder, load: tl.loadOlder });
@@ -111,6 +111,7 @@ export function MobileFedizenFeed({visible=true}:{visible?:boolean}={}) {
   return <>
     {actions.error && <Block strong inset><p role="alert" style={{ margin: 0 }}>{actions.error}</p></Block>}
     {!f.signedIn ? <Block strong inset>Sign in to Atlas to see your Fedizen feed. <Link href="/auth" external>Sign in</Link></Block>
+      : f.offline ? <Block strong inset>Waiting for a network connection to check Fedizen.</Block>
       : f.loading ? <Block strong inset>Loading your Fedizen feed…</Block>
       : f.queryError ? <Block strong inset>Atlas couldn’t check your Fedizen connection. <Link onClick={f.retry}>Try again</Link></Block>
       : !f.data?.connected || f.data.error === 'expired' ? <Block strong inset>
@@ -122,13 +123,14 @@ export function MobileFedizenFeed({visible=true}:{visible?:boolean}={}) {
       : <div ref={latencyRoot} className="atlas-home-list">
         {f.error && <Block strong inset><p role="alert" style={{ margin: 0 }}>{f.error}</p></Block>}
         {f.data.error && <Block strong inset>Fedizen couldn’t send your timeline right now. <Link onClick={f.retry}>Try again</Link></Block>}
+        {f.data.restored && <Block strong inset><p role="status" style={{margin:0}}>Showing the kept timeline while Fedizen is checked.</p></Block>}
         {f.data.savedAt && <Block strong inset><p role="status" style={{ margin: 0 }}>{savedNote(f.data.savedAt)} <Link onClick={f.retry}>Try again</Link></p></Block>}
         {/* New posts wait here until asked for (Bonfire: "Show N new activities"; Mastodon: "N new items"). */}
         {tl.newCount > 0 && <div className="atlas-new-posts"><button type="button" onClick={tl.reveal} aria-label={newPostsLabel(tl.newCount, tl.gap, tl.faces)}><Icon ios="f7:arrow_up" md="material:arrow_upward" />{tl.faces.length ? <NewPostFaces faces={tl.faces} /> : <span>{tl.newCount === 1 ? '1 new post' : `${tl.newCount}${tl.gap ? '+' : ''} new posts`}</span>}</button></div>}
         {tl.posts.map(p => <div key={p.id} data-post-id={p.id}><MobilePostCard post={p} actions={actions} /></div>)}
         {tl.hasOlder && <MobileOlderFooter sentinel={tl.sentinel} loading={tl.loadingOlder} failed={tl.olderFailed} retry={() => void tl.loadOlder()} />}
       </div>}
-    {(!f.signedIn || (!f.loading && (!f.data?.connected || f.data.error === 'expired'))) && <MobilePublicFedizen />}
+    {visible&&(!f.signedIn || (!f.loading && !f.queryError && (!f.data?.connected || f.data.error === 'expired'))) && <MobilePublicFedizen />}
     {/* As desktop's Following: Atlas can stop using the Fedizen account (the grant is revoked at Fedizen too). */}
     {f.signedIn && f.data?.connected && <Block className="atlas-disconnect">
       <Link onClick={() => f7.dialog.create({ title: 'Disconnect Fedizen?', text: 'Atlas will stop reading and acting for your Fedizen account until you connect again.', buttons: [{ text: 'Cancel' }, { text: 'Disconnect', color: 'red', strong: true, onClick: () => void f.disconnect() }] }).open()} className={f.actionBusy ? 'disabled' : undefined}>{f.actionBusy ? 'Disconnecting…' : 'Disconnect Fedizen'}</Link>
@@ -184,9 +186,12 @@ export function FollowRequestsPage() {
 
 /** Activity tab: the person's real Fedizen notifications. `visible`: the tab is on screen (marks them read). */
 export function MobileActivity({ visible = false }: { visible?: boolean }) {
-  const f = useFedizen();
+  const f = useFedizen(visible);
+  if(!visible)return null;
   if (!f.signedIn) return <Block strong inset>Sign in to Atlas to see who followed, mentioned or boosted you. <Link href="/auth" external>Sign in</Link></Block>;
+  if(f.offline)return <Block strong inset>Waiting for a network connection to check Fedizen.</Block>;
   if (f.loading) return <Block strong inset>Loading your activity…</Block>;
+  if(f.queryError)return <Block strong inset>Atlas couldn’t check your Fedizen connection. <Link onClick={f.retry}>Try again</Link></Block>;
   if (!f.data?.connected || f.data.error === 'expired') return <Block strong inset>
     <p style={{ marginTop: 0 }}>{f.data?.error === 'expired' ? 'Fedizen ended Atlas’s access. Connect again to see your activity.' : 'Connect your Fedizen account to see your notifications here, and to join groups and follow people from Atlas.'}</p>
     {f.embedded ? <Button fill round external target="_blank" href={`${window.location.origin}/app`}>Open Atlas in a new tab to connect</Button> : <Button fill round onClick={f.connect}>Connect Fedizen</Button>}
@@ -239,11 +244,13 @@ export function MobilePublicFedizen() {
 
 /** Phone: Messages, opened from the top right. Direct conversations from Fedizen (Mastodon's conversations API, served by Bonfire). */
 export function MessagesPopup({ opened, onClose }: { opened: boolean; onClose: () => void }) {
-  const f = useFedizen();
+  const f = useFedizen(opened);
   const m = useFedizenMessages(opened && !!f.data?.connected);
   const list = m.data?.conversations ?? [];
-  const body = !f.signedIn ? <Block strong inset>Sign in to Atlas to read your direct messages. <Link href="/auth" external>Sign in</Link></Block>
+  const body = !opened?null:!f.signedIn ? <Block strong inset>Sign in to Atlas to read your direct messages. <Link href="/auth" external>Sign in</Link></Block>
+    : f.offline||m.offline ? <Block strong inset>Waiting for a network connection.</Block>
     : f.loading || m.loading ? <Block strong inset>Loading your messages…</Block>
+    : f.queryError ? <Block strong inset>Atlas couldn’t check your Fedizen connection. <Link onClick={f.retry}>Try again</Link></Block>
     : !f.data?.connected || f.data.error === 'expired' || m.data?.error === 'expired' ? <Block strong inset>
       <p style={{ marginTop: 0 }}>{f.data?.connected ? 'Fedizen ended Atlas’s access. Connect again to read your messages.' : 'Connect your Fedizen account to read your direct messages here.'}</p>
       {f.embedded ? <Button fill round external target="_blank" href={`${window.location.origin}/app`}>Open Atlas in a new tab to connect</Button> : <Button fill round onClick={f.connect}>Connect Fedizen</Button>}

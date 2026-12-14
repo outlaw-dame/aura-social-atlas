@@ -1,5 +1,5 @@
 import {expect,test} from 'bun:test';
-import {createReadRecovery,viewerReadDegraded,viewerStatus,homeReadDegraded,moderationReadDegraded} from '../src/lib/fedizen-read-recovery';
+import {createReadRecovery,viewerReadDegraded,viewerStatus,homeReadDegraded,moderationReadDegraded,spotlightReadDegraded} from '../src/lib/fedizen-read-recovery';
 const settled=(dataUpdateCount:number,errorUpdateCount=0,status:'success'|'error'='success')=>({status,fetchStatus:'idle' as const,dataUpdateCount,errorUpdateCount});
 test('repeated successful refreshes do not exhaust a new outage recovery budget',()=>{
  const interval=createReadRecovery([20,40,80],false,true);
@@ -34,4 +34,13 @@ test('temporary unavailability is not proof of disconnect or authorization',()=>
  expect(homeReadDegraded({status:'success',data:{connected:true,error:'unavailable'}})).toBe(true);
  expect(moderationReadDegraded({status:'error',data:{state:'ready'}})).toBe(true);
  expect(moderationReadDegraded({status:'success',data:{state:'unavailable'}})).toBe(true);
+});
+
+test('recent Spotlight recovers after arbitrary successful refreshes without treating missing policy as ready',()=>{
+ const recover=createReadRecovery([30,60,120],120,true);const q={state:settled(42)};
+ expect(recover(q,spotlightReadDegraded({status:'success',data:{moderation:true}}))).toBe(120);
+ q.state=settled(43);expect(recover(q,spotlightReadDegraded({status:'success',data:{moderation:null}}))).toBe(30);
+ q.state=settled(43,1,'error');expect(recover(q,spotlightReadDegraded({status:'error',data:{moderation:true}}))).toBe(60);
+ q.state=settled(44);expect(recover(q,false)).toBe(120);
+ q.state=settled(45);expect(recover(q,true)).toBe(30);
 });

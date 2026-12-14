@@ -61,10 +61,10 @@ export function useHomeTimeline(data: FedizenHome | undefined, enabled: boolean,
   const posts = view ? view.posts : fresh;
   const unchecked = view && freshReady ? view.unchecked : 0;
   useEffect(() => {
-    if (!unchecked || olderChecks >= VERIFY_PAGES || !older.hasMore || older.loading || older.failed) return;
+    if (!enabled || !unchecked || olderChecks >= VERIFY_PAGES || !older.hasMore || older.loading || older.failed) return;
     setOlderChecks(c => c + 1);
     void loadOlder();
-  }, [unchecked, olderChecks, older.hasMore, older.loading, older.failed, loadOlder]);
+  }, [enabled, unchecked, olderChecks, older.hasMore, older.loading, older.failed, loadOlder]);
   // What may be kept on the device again: not kept posts Fedizen hasn't answered for yet.
   const keepable = useMemo(() => {
     if (!view?.uncheckedIds.length) return posts;
