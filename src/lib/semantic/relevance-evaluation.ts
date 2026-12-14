@@ -49,15 +49,14 @@ function scores(q:JudgedQuery,threshold:number):Partial<Record<Lane,Metric>>{
 }
 type Aggregate=Metric&{queries:number};
 const mean=(rows:Metric[]):Aggregate=>({queries:rows.length,ndcg:rows.reduce((s,r)=>s+r.ndcg,0)/rows.length,mrr:rows.reduce((s,r)=>s+r.mrr,0)/rows.length,recall:rows.reduce((s,r)=>s+r.recall,0)/rows.length});
-export function evaluateRelevance(queries:readonly JudgedQuery[],split:JudgedQuery['split'],threshold=.55){
-  if(!Number.isFinite(threshold)||threshold<0||threshold>1)throw Error('invalid threshold');
-  const subset=queries.filter(q=>q.split===split),byLanguage:Record<string,Partial<Record<Lane,Aggregate>>>=Object.create(null);
-  const grouped=new Map<string,Partial<Record<Lane,Metric[]>>>();
-  for(const q of subset){
-    const group=grouped.get(q.language)??{};
-    for(const [lane,metric] of Object.entries(scores(q,threshold)) as [Lane,Metric][]) (group[lane]??=[]).push(metric);
-    grouped.set(q.language,group);
-  }
+type Grouped=Map<string,Partial<Record<Lane,Metric[]>>>;
+function accumulate(grouped:Grouped,language:string,metrics:Partial<Record<Lane,Metric>>){
+  const group=grouped.get(language)??{};
+  for(const [lane,metric] of Object.entries(metrics) as [Lane,Metric][]) (group[lane]??=[]).push(metric);
+  grouped.set(language,group);
+}
+function summarize(grouped:Grouped){
+  const byLanguage:Record<string,Partial<Record<Lane,Aggregate>>>=Object.create(null);
   for(const [language,lanes] of [...grouped].sort(([a],[b])=>a.localeCompare(b))){
     byLanguage[language]=Object.fromEntries(Object.entries(lanes).map(([lane,rows])=>[lane,mean(rows)]));
   }
@@ -66,14 +65,38 @@ export function evaluateRelevance(queries:readonly JudgedQuery[],split:JudgedQue
     const rows=Object.values(byLanguage).flatMap(x=>x[lane]?[x[lane]!]:[]);
     if(rows.length)macro[lane]={...mean(rows),queries:rows.reduce((s,x)=>s+x.queries,0)};
   }
-  return {split,threshold,queries:subset.length,languages:grouped.size,byLanguage,macro};
+  return {languages:grouped.size,byLanguage,macro};
+}
+export function evaluateRelevance(queries:readonly JudgedQuery[],split:JudgedQuery['split'],threshold=.55){
+  if(!Number.isFinite(threshold)||threshold<0||threshold>1)throw Error('invalid threshold');
+  const subset=queries.filter(q=>q.split===split);
+  const grouped:Grouped=new Map(),paired:Grouped=new Map();
+  const coverage=new Map<string,{queries:number;withVectors:number}>();
+  let withVectors=0;
+  for(const q of subset){
+    // Score each query once. Baseline and lexical may use every query,
+    // but a model comparison must use exactly the same judged pools.
+    const metrics=scores(q,threshold);
+    accumulate(grouped,q.language,metrics);
+    const count=coverage.get(q.language)??{queries:0,withVectors:0};
+    count.queries++;
+    if(metrics.dense!==undefined&&metrics.hybrid!==undefined){
+      count.withVectors++;withVectors++;
+      accumulate(paired,q.language,metrics);
+    }
+    coverage.set(q.language,count);
+  }
+  const pairedSummary=summarize(paired);
+  return {split,threshold,queries:subset.length,...summarize(grouped),
+    vectorCoverage:{queries:subset.length,withVectors,byLanguage:Object.fromEntries([...coverage].sort(([a],[b])=>a.localeCompare(b)))},
+    pairedDense:{queries:withVectors,...pairedSummary}};
 }
 /** Choose on calibration only. Holdout cannot influence the threshold.
  * A tie chooses the stricter floor. Never alter runtime config. */
 export function calibrateRelevance(queries:readonly JudgedQuery[]){
   const grid=[.35,.45,.55,.65,.75];
   const trials=grid.map(threshold=>evaluateRelevance(queries,'calibration',threshold));
-  const ranked=trials.filter(x=>x.macro.hybrid).sort((a,b)=>b.macro.hybrid!.ndcg-a.macro.hybrid!.ndcg||b.threshold-a.threshold);
+  const ranked=trials.filter(x=>x.pairedDense.macro.hybrid).sort((a,b)=>b.pairedDense.macro.hybrid!.ndcg-a.pairedDense.macro.hybrid!.ndcg||b.threshold-a.threshold);
   const chosen=ranked[0]?.threshold??null;
-  return {chosen,calibration:trials.map(x=>({threshold:x.threshold,macro:x.macro})),holdout:evaluateRelevance(queries,'holdout',chosen??.55)};
+  return {chosen,calibration:trials.map(x=>({threshold:x.threshold,macro:x.macro,vectorCoverage:x.vectorCoverage,pairedDense:x.pairedDense})),holdout:evaluateRelevance(queries,'holdout',chosen??.55)};
 }
