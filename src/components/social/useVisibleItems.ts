@@ -78,20 +78,21 @@ export function uniqueVerifiedSubjects(subjects: VerifiedDiscoverySubject[], all
   return subjects.filter(subject => counts.get(subject.id) === 1 && allows(subject));
 }
 
-export function useVisibleItems<T>(items: readonly T[], subjectOf: (item: T) => VerifiedDiscoverySubject, place: FilterPlace = 'public', mode: 'strict' | 'rollout' = 'rollout') {
-  const hidden = useHiddenAccounts();
+export function useVisibleItems<T>(items: readonly T[], subjectOf: (item: T) => VerifiedDiscoverySubject, place: FilterPlace = 'public', mode: 'strict' | 'rollout' = 'rollout',enabled=true) {
+  const hidden = useHiddenAccounts(enabled);
   const strict = strictDiscoveryEnabled(mode, hidden.signedIn, import.meta.env.VITE_ATLAS_STRICT_DISCOVERY_MODERATION);
-  const subjects = useMemo(() => items.map(subjectOf), [items, subjectOf]);
+  const subjects = useMemo(() => enabled?items.map(subjectOf):NO_SUBJECTS, [items, subjectOf,enabled]);
   const out = useFilteredOut(strict ? NO_SUBJECTS : subjects, place);
   const allows = useMemo(() => compileVerifiedDiscoveryPolicy(hidden.policy), [hidden.policy]);
   const strictSubjects = useMemo(() => strict && hidden.status === 'ready' ? uniqueVerifiedSubjects(subjects, allows) : NO_SUBJECTS, [strict, hidden.status, subjects, allows]);
   const eligibleIds = useMemo(() => new Set(strictSubjects.map(subject => subject.id)), [strictSubjects]);
-  const screened = useStrictSpotlightFilters(strictSubjects, strict);
+  const screened = useStrictSpotlightFilters(strictSubjects, enabled&&strict);
   const coverageLimited = strict && hidden.policy?.domainCoverage !== 'complete';
   const status: HiddenStatus = hidden.status !== 'ready' ? hidden.status :
     strict && (coverageLimited || screened.unavailable) ? 'unavailable' :
     strict && screened.checking ? 'checking' : 'ready';
   const shown = useMemo(() => {
+    if(!enabled)return [] as T[];
     if (strict) {
       if (hidden.status !== 'ready' || coverageLimited || !screened.policyReady) return [] as T[];
       // A pending/failed candidate must not hold up independently cleared cards.
@@ -100,7 +101,7 @@ export function useVisibleItems<T>(items: readonly T[], subjectOf: (item: T) => 
     if (status !== 'ready') return [] as T[];
     if (!out.size && !hidden.people.size) return [...items];
     return items.filter((_, i) => keepItem(subjects[i]!, out, hidden.people));
-  }, [items, subjects, out, status, hidden.people, strict, eligibleIds, screened.cleared, hidden.status, coverageLimited, screened.policyReady]);
+  }, [items, subjects, out, status, hidden.people, strict, eligibleIds, screened.cleared, hidden.status, coverageLimited, screened.policyReady,enabled]);
   return {
     shown, hidden: status === 'ready' ? items.length - shown.length : 0,
     // Existing readers render only at ready. A nonempty independently cleared

@@ -41,7 +41,7 @@ export function MobileFeeds({ visible = true }: { /** Whether the Feeds dock tab
     </div>
     {feed === 'following' && <MobileFedizenFeed visible={visible} />}
     {feed === 'foryou' && <MobileForYou visible={visible} />}
-    {feed === 'articles' && <MobileRecentArticles full />}
+    {feed === 'articles' && <MobileRecentArticles full visible={visible} />}
     {feed === 'local' && <MobileLocalFeed />}
     {circleId && <MobileCircleFeed id={circleId} title={pinned.find(c => c.id === circleId)?.title ?? 'Circle'} />}
     <PinCirclesPopup opened={pinning} onClose={() => setPinning(false)} />
