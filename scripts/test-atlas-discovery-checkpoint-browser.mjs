@@ -251,6 +251,10 @@ try{
   }
   console.log('PASS: real Chromium React latency probe — late kept root, cold DOM mutation, filter gap, hidden dock and once-per-activation');
   console.log(JSON.stringify({event:'atlas.feed_latency.browser_fixture',samples:all}));
+  const recovery=await latency.run('return await f.recoveryScenario();');
+  assert.deepEqual(recovery,{priorUpdates:16,hiddenRequests:0,foregroundRequests:1,secondRecoveryRequests:1,healthyExtraRequests:0});
+  console.log('PASS: actual browser query observers recover after prior successful updates and suspension, share recovery, stop when healthy');
+  console.log(JSON.stringify({event:'atlas.fedizen_recovery.browser_fixture',...recovery}));
 }finally{
   for(const s of sockets)try{s.close();}catch{}
   server.stop(true);

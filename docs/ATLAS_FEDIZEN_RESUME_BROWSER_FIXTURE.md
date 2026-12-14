@@ -1,0 +1,2 @@
+# Fedizen recovery browser fixture
+Uses real Chromium and two TanStack Query observers over one synthetic owner query. Simulates focus suspension through TanStack's public focus manager, not an iOS OS-level suspension. Seeds 16 successful updates before a failure; verifies zero background interval reads, a shared foreground recovery, another recovery after success, and no continued healthy polling. Short fixture delays replace production backoff. No real accounts or provider requests. This is a regression proof for query scheduling, not live provider session acceptance.
