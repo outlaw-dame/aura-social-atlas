@@ -91,7 +91,7 @@ describe('wiring', () => {
     expect(voices).toContain("moderation.status !== 'ready' || eligibleInCategory");
     expect(src('src/components/f7/Discover.tsx')).toContain("v.moderationStatus === 'unavailable'");
     const articles = src('src/components/social/RecentArticles.tsx');
-    expect(articles).toContain('const visible = useVisibleItems(loaded, articleSubject,'public','rollout',active);');
+    expect(articles).toContain("const visible = useVisibleItems(loaded, articleSubject,'public','rollout',active);");
     expect(src('src/lib/discovery-subjects.ts')).toContain('paragraphs: [a.title, a.summary, ...a.paragraphs]');
     expect(src('src/components/f7/FedizenMobile.tsx')).toContain("a$.moderation === 'unavailable'");
     const relay = src('src/components/social/GatewayDiscovery.tsx');
