@@ -32,11 +32,11 @@ function safeRoute(route: string): string {
   return route;
 }
 type Counter = {
-  total: number; rateLimited: number; errors: number;
+  total: number; rateLimited: number; errors: number; unauthorized: number; forbidden: number;
   totalMs: number; maxMs: number; histogram: number[];
 };
 export type FedizenRouteMetric = {
-  route: string; requests: number; rateLimited: number; errors: number;
+  route: string; requests: number; rateLimited: number; errors: number; unauthorized: number; forbidden: number;
   meanMs: number; maxMs: number; p50UpperMs: number | null;
   p95UpperMs: number | null; p99UpperMs: number | null;
 };
@@ -44,13 +44,13 @@ export type FedizenRouteMetric = {
 export type LocalReadRefusal = 'cooldown' | 'capacity' | 'stale' | 'budget';
 export type FedizenReadReport = {
   windowMs: number; requests: number; rateLimited: number;
-  errors: number; routes: FedizenRouteMetric[];
+  errors: number; unauthorized: number; forbidden: number; routes: FedizenRouteMetric[];
   /** Caller-visible local refusals; never confused with real upstream 429s. */
   localRefusals: Record<LocalReadRefusal, number>;
   /** The `budget` refusals by class (fedizen-instance-budget.ts), when any: which kind of read found no room. */
   budgetByClass?: Partial<Record<'priority' | 'ordinary' | 'detail' | 'background', number>>;
 };
-const empty = (): Counter => ({ total: 0, rateLimited: 0, errors: 0,
+const empty = (): Counter => ({ total: 0, rateLimited: 0, errors: 0, unauthorized:0, forbidden:0,
   totalMs: 0, maxMs: 0, histogram: new Array(HISTOGRAM_MS.length + 1).fill(0) });
 function percentileUpper(counts: number[], fraction: number, total: number): number | null {
   const target = Math.ceil(total * fraction);
@@ -72,7 +72,7 @@ export class FedizenReadMetrics {
   private budgetByClass: Partial<Record<'priority' | 'ordinary' | 'detail' | 'background', number>> = {};
   constructor(
     private readonly emit: (report: FedizenReadReport) => void = report =>
-      console.info('Fedizen read metrics (aggregated, redacted)', report),
+      console.info('Fedizen read metrics (aggregated, redacted) '+JSON.stringify(report)),
     private readonly windowMs = FEDIZEN_READ_METRICS_WINDOW_MS,
   ) {}
 
@@ -113,6 +113,8 @@ export class FedizenReadMetrics {
     const ms = Math.min(MAX_LATENCY_MS, Math.max(0, Math.round(elapsedMs)));
     counter.total++;
     if (status === 429) counter.rateLimited++;
+    if (status === 401) counter.unauthorized++;
+    if (status === 403) counter.forbidden++;
     if (status === 0 || status >= 500) counter.errors++;
     counter.totalMs += ms;
     counter.maxMs = Math.max(counter.maxMs, ms);
@@ -129,7 +131,7 @@ export class FedizenReadMetrics {
       this.counters.size === 0 && !Object.values(this.localRefusals).some(Boolean)
     )) return null;
     const routes = Array.from(this.counters, ([route, c]): FedizenRouteMetric => ({
-      route, requests: c.total, rateLimited: c.rateLimited, errors: c.errors,
+      route, requests: c.total, rateLimited: c.rateLimited, errors: c.errors, unauthorized:c.unauthorized, forbidden:c.forbidden,
       meanMs: Math.round(c.totalMs / c.total), maxMs: c.maxMs,
       p50UpperMs: percentileUpper(c.histogram, .5, c.total),
       p95UpperMs: percentileUpper(c.histogram, .95, c.total),
@@ -140,6 +142,8 @@ export class FedizenReadMetrics {
       requests: routes.reduce((n, r) => n + r.requests, 0),
       rateLimited: routes.reduce((n, r) => n + r.rateLimited, 0),
       errors: routes.reduce((n, r) => n + r.errors, 0),
+      unauthorized:routes.reduce((n,r)=>n+r.unauthorized,0),
+      forbidden:routes.reduce((n,r)=>n+r.forbidden,0),
       routes,
       localRefusals: { ...this.localRefusals },
       ...(Object.keys(this.budgetByClass).length ? { budgetByClass: { ...this.budgetByClass } } : {}),
