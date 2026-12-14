@@ -31,13 +31,13 @@ function Source({ it }: { it: SpotlightItem }) {
  */
 export function MobileSpotlight({visible=true}:{visible?:boolean}={}) {
   const source=useSpotlightSource();
-  const { items, loading: isLoading, unavailable, checking, screeningUnavailable,order,setOrder,coverageLimited,sourcesUnavailable,refresh } = useCuratedSpotlight(source.selection,{surface:'spotlight-mobile',visible});
+  const { items, loading: isLoading, unavailable, checking, screeningUnavailable,order,setOrder,coverageLimited,sourcesUnavailable,refresh,retryModeration } = useCuratedSpotlight(source.selection,{surface:'spotlight-mobile',visible});
   return <>
     <BlockTitle><span className="atlas-blocktitle-icon"><Icon ios="f7:flame" md="material:local_fire_department" /> Spotlight</span></BlockTitle>
     <BlockFooter><label>Story order <select value={order} onChange={e=>setOrder(e.target.value as typeof order)}><option value="default">Default</option><option value="recent">Recent first</option><option value="diverse">More variety</option></select></label></BlockFooter>
     {source.enabled&&<Block><SpotlightSourceControl source={source}/></Block>}
     {isLoading ? <Block strong inset>Finding public stories and verifying your moderation settings…</Block>
-      : unavailable ? <Block strong inset>Spotlight is paused until your account's moderation settings are available.</Block>
+      : unavailable ? <Block strong inset>Spotlight is paused until your account's moderation settings are available. <Link onClick={retryModeration}>Retry moderation</Link></Block>
       : screeningUnavailable ? <Block strong inset>Spotlight cannot verify all of your keyword or semantic filters right now. Your preferences remain enforced; check Settings → Intelligence and Moderation.</Block>
       : checking ? <Block strong inset>Checking eligible stories against your keyword and semantic preferences…</Block>
       : !items.length ? <Block strong inset>{sourcesUnavailable?'Some story sources are temporarily unavailable.':source.selection.kind==='followed'&&coverageLimited?'No eligible stories in your followed sources’ current coverage. More sources may be sampled later.':source.selection.kind!=='recent'&&coverageLimited?'No eligible stories in this selected source’s current coverage. It may not be available yet.':'No eligible public stories were found in the available sources after applying your settings.'} <Link onClick={refresh}>Try again</Link></Block>

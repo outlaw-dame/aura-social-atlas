@@ -148,7 +148,7 @@ export function ProfileView({ onEditProfile, onOpenCollection, onOpenGroup }: { 
         <h1 className="atlas-bsky-name">{name}</h1>
         <p className="atlas-bsky-handle">{identity.handle}</p>
         {identity.viewer?.profileUrl && <a href={identity.viewer.profileUrl} target="_blank" rel="noopener noreferrer" className="atlas-bsky-handle">View your verified Fedizen profile</a>}
-        {identity.isFedizen && !identity.viewer && <p className="atlas-bsky-handle">Fedizen profile not verified. No substitute photo is shown.</p>}
+        {identity.isFedizen && !identity.viewer && <p className="atlas-bsky-handle">Your Atlas session is signed in. Fedizen account details need verification. <button type="button" className="underline" disabled={identity.checking} onClick={()=>void identity.refresh()}>Retry profile</button></p>}
         <p className="atlas-bsky-counts">
           <span><strong>{identity.counts?.followers ?? '—'}</strong> followers</span>
           <span><strong>{identity.counts?.following ?? '—'}</strong> following</span>

@@ -34,6 +34,7 @@ export function useCuratedSpotlight(selection:SpotlightSource={kind:'recent'},di
   sourcesUnavailable: boolean;
   coverageLimited: boolean;
   refresh: () => void;
+  retryModeration:()=>void;
   order: SpotlightOrder;
   setOrder: (value:SpotlightOrder)=>void;
 } {
@@ -195,6 +196,7 @@ export function useCuratedSpotlight(selection:SpotlightSource={kind:'recent'},di
     sourcesUnavailable: selected?!!(!ingestionEnabled||ingestion.isError||ingestion.data?.sourceUnavailable||(ingestion.data&&!ingestion.data.moderation)):!!(viewer.isError || (viewer.data && !viewer.data.moderation) || shared.isError || shared.data?.sourceUnavailable || trends.isError || viewer.data?.sourceUnavailable || (ingestionEnabled&&(ingestion.isError||ingestion.data?.sourceUnavailable))),
     coverageLimited: policy?.domainCoverage === 'unavailable'||(ingestionEnabled&&ingestion.data?.coverageLimited===true),
     refresh: () => { if(!active)return;owner.retry(); if(!selected){void viewer.refetch();void shared.refetch();void trends.refetch();} if (ingestionEnabled) void ingestion.refetch(); },
+    retryModeration:()=>{if(active)owner.retry();},
     checking: screening.checking && !items.length,
     screeningUnavailable: screening.unavailable && !items.length,
   };

@@ -1,3 +1,4 @@
+import {createReadRecovery,moderationReadDegraded} from '@/lib/fedizen-read-recovery';
 import { useMemo } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { useServerFn } from '@tanstack/react-start';
@@ -37,6 +38,7 @@ const NO_ONE: ReadonlySet<string> = new Set();
  * Everyone you block or mute on Fedizen — the complete lists, every page, read exactly as Spotlight reads them and
  * shared with it (getHiddenAccounts). Signed out, or without Fedizen connected, there is no one.
  */
+const moderationRecovery=createReadRecovery([30_000,60_000,120_000,180_000],180_000,true);
 export function useHiddenAccounts(enabled=true) {
   const { user } = useAtlasAuth();
   const id = user?.id;
@@ -46,10 +48,11 @@ export function useHiddenAccounts(enabled=true) {
     queryFn: () => { if (!id) throw new Error('Atlas user is not signed in.'); return read({ data: { expectedAtlasUserId: id } }); },
     enabled: enabled&&!!id,
     // The server keeps them 3 minutes; a change made on Fedizen itself shows within that, as in Spotlight.
-    staleTime: 60_000, refetchInterval: q => q.state.data?.state === 'unavailable' && q.state.dataUpdateCount < 4 ? 30_000 * 2 ** Math.max(0, q.state.dataUpdateCount - 1) : 3 * 60_000, refetchIntervalInBackground: false, refetchOnWindowFocus: 'always', retry: 1, retryDelay: 5_000,
+    staleTime: q=>moderationReadDegraded(q.state)?0:60_000,
+    refetchInterval:q=>moderationRecovery(q,moderationReadDegraded(q.state)),refetchIntervalInBackground:false,refetchOnWindowFocus:'always',refetchOnReconnect:true,retry:false,
   });
   const { status, people } = useMemo(() => hiddenFrom(!!id, q.data, q.isError), [id, q.data, q.isError]);
-  return { status, people, signedIn: !!id, policy: status === 'ready' && id && q.data?.state === 'ready' ? q.data.policy : undefined, retry: () => void q.refetch() };
+  return { status, people, signedIn: !!id, policy: status === 'ready' && id && q.data?.state === 'ready' ? q.data.policy : undefined, retry: () => void q.refetch({cancelRefetch:false}) };
 }
 
 /**

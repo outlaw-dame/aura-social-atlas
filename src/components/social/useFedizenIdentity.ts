@@ -1,3 +1,4 @@
+import {createReadRecovery,viewerReadDegraded,viewerStatus} from '@/lib/fedizen-read-recovery';
 import { useQuery } from '@tanstack/react-query';
 import { useServerFn } from '@tanstack/react-start';
 import { getFedizenViewer, getRelayFollows } from '@/lib/fedizen.functions';
@@ -10,6 +11,7 @@ import { useAtlasAuth } from './AuthState';
  * local profile remains separate for local-only settings and non-Fedizen users.
  * Query keys include the Supabase subject and are cleared on account switch.
  */
+const viewerRecovery=createReadRecovery([20_000,40_000,80_000,120_000],false,true);
 export function useFedizenIdentity() {
   const { user, profile } = useAtlasAuth();
   const viewerFn = useServerFn(getFedizenViewer);
@@ -20,14 +22,15 @@ export function useFedizenIdentity() {
       return viewerFn({ data: { expectedAtlasUserId: user.id } });
     },
     enabled: !!user,
-    staleTime: 90_000,
-    retry: 2,
-    retryDelay: attempt => Math.min(15_000, 2_000 * 2 ** attempt),
-    refetchInterval: q => q.state.data?.connected && !q.state.data.viewer && q.state.dataUpdateCount < 4 ? 20_000 * 2 ** Math.max(0, q.state.dataUpdateCount - 1) : false,
+    staleTime: q => viewerReadDegraded(q.state)?0:90_000,
+    retry: false,
+    refetchInterval: q => viewerRecovery(q,viewerReadDegraded(q.state)),
     refetchIntervalInBackground: false,
-    refetchOnWindowFocus: true,
+    refetchOnWindowFocus: q => viewerReadDegraded(q.state)?'always':true,
+    refetchOnReconnect: true,
   });
   const viewer = query.isSuccess ? query.data?.viewer ?? null : null;
+  const status=viewerStatus(query);
   // FediBuzz relays the account follows (hashtags' relays, followed behind the scenes): plumbing, not people, so the
   // following count Atlas shows leaves them out (src/lib/fedibuzz-follows.server.ts).
   const relaysFn = useServerFn(getRelayFollows);
@@ -46,12 +49,14 @@ export function useFedizenIdentity() {
     connected: query.data?.connected === true,
     avatar,
     name: viewer?.name || profile?.display_name || user?.email || 'Your profile',
-    handle: viewer?.handle || (isFedizen ? 'Fedizen profile not verified' : user?.email || ''),
+    status,
+    checking:query.isFetching,
+    handle: viewer?.handle || (isFedizen ? (status==='checking'?'Checking Fedizen connection…':status==='not-connected'?'Fedizen connection not confirmed':'Fedizen profile temporarily unavailable') : user?.email || ''),
     counts: viewer ? {
       followers: viewer.followers,
       following: viewer.following === null ? null : Math.max(0, viewer.following - relayCount),
       posts: viewer.posts,
     } : null,
-    refresh: () => query.refetch(),
+    refresh: () => query.refetch({cancelRefetch:false}),
   };
 }

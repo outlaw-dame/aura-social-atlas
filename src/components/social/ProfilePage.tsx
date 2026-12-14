@@ -139,7 +139,7 @@ export function ProfilePage({ initialSection = 'Activity', onOpenCollection }: {
       <h1 className="mt-3 font-serif text-4xl leading-tight [overflow-wrap:anywhere]">{name}</h1>
       <p className="mt-1 text-sm text-muted-foreground [overflow-wrap:anywhere]">{identity.handle}</p>
       {identity.viewer?.profileUrl && <a href={identity.viewer.profileUrl} target="_blank" rel="noopener noreferrer" className="mt-1 inline-block text-xs text-accent hover:underline">View your verified Fedizen profile</a>}
-      {identity.isFedizen && !identity.viewer && <p className="mt-2 text-xs text-muted-foreground">Fedizen's account details are unavailable or have not yet been verified. No substitute profile picture is shown.</p>}
+      {identity.isFedizen && !identity.viewer && <p className="mt-2 text-xs text-muted-foreground">Your Atlas session is signed in. Fedizen account details need verification. <button type="button" className="underline" disabled={identity.checking} onClick={()=>void identity.refresh()}>Retry profile</button></p>}
       <p className="mt-3 flex flex-wrap gap-4 text-sm text-muted-foreground">
         <span><strong className="mr-1 font-semibold text-foreground">{identity.counts?.followers ?? '—'}</strong>followers</span>
         <span><strong className="mr-1 font-semibold text-foreground">{identity.counts?.following ?? '—'}</strong>following</span>
