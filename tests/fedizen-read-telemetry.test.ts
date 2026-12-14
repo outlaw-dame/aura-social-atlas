@@ -123,3 +123,16 @@ describe('process-local privacy-preserving Fedizen upstream telemetry', () => {
     expect(t.flush(2_700)?.requests).toBe(1);
   });
 });
+
+test('separates upstream authorization refusals from rate limits, transport failures and local refusals',()=>{
+ const metrics=new FedizenReadMetrics(()=>{});
+ const now=1000;
+ for(const status of [200,401,403,429,503,0])metrics.record('/api/v1/accounts/verify_credentials',status,80,now);
+ metrics.record('/api/v1/mutes',403,90,now);
+ metrics.recordRefusal('stale',now);
+ const report=metrics.flush(now+100);
+ expect(report).toMatchObject({requests:7,unauthorized:1,forbidden:2,rateLimited:1,errors:2,localRefusals:{stale:1}});
+ expect(report?.routes.find(r=>r.route==='/api/v1/accounts/verify_credentials')).toMatchObject({requests:6,unauthorized:1,forbidden:1,rateLimited:1,errors:2});
+ metrics.record('/api/v1/accounts/verify_credentials',200,80,now+101);
+ expect(metrics.flush(now+102)).toMatchObject({unauthorized:0,forbidden:0});
+});
