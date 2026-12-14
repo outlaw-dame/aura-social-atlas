@@ -123,6 +123,7 @@ export function MobileFedizenFeed({visible=true}:{visible?:boolean}={}) {
       : <div ref={latencyRoot} className="atlas-home-list">
         {f.error && <Block strong inset><p role="alert" style={{ margin: 0 }}>{f.error}</p></Block>}
         {f.data.error && <Block strong inset>Fedizen couldn’t send your timeline right now. <Link onClick={f.retry}>Try again</Link></Block>}
+        {f.data.restored && <Block strong inset><p role="status" style={{margin:0}}>Showing the kept timeline while Fedizen is checked.</p></Block>}
         {f.data.savedAt && <Block strong inset><p role="status" style={{ margin: 0 }}>{savedNote(f.data.savedAt)} <Link onClick={f.retry}>Try again</Link></p></Block>}
         {/* New posts wait here until asked for (Bonfire: "Show N new activities"; Mastodon: "N new items"). */}
         {tl.newCount > 0 && <div className="atlas-new-posts"><button type="button" onClick={tl.reveal} aria-label={newPostsLabel(tl.newCount, tl.gap, tl.faces)}><Icon ios="f7:arrow_up" md="material:arrow_upward" />{tl.faces.length ? <NewPostFaces faces={tl.faces} /> : <span>{tl.newCount === 1 ? '1 new post' : `${tl.newCount}${tl.gap ? '+' : ''} new posts`}</span>}</button></div>}

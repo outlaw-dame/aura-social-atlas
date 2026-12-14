@@ -8,5 +8,5 @@ test('mobile hidden Home, Activity and Messages do not independently admit Home 
  const h=readFileSync('src/components/social/useFedizen.ts','utf8');
  expect(h).toContain('enabled: active && !!id');expect(h).toContain('enabled: active && shouldRequestNativeBonfireHome');
  expect(h).toContain('enabled: active && !!id && toRead.length');expect(h).toContain('!active || !nativeUnchecked');
- expect(h).toContain("offline: q.fetchStatus==='paused' && !safeHome");
+ expect(h).toContain("offline: q.fetchStatus==='paused' && !safeHome && !restoredHome");
 });

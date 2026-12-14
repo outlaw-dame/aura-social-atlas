@@ -174,7 +174,7 @@ export function useFedizen(active=true) {
     /** The Atlas account Home belongs to (positions and markers are kept under it). */
     userId: id,
     loading: !!id && active && !restoredHome && (q.isPending || (!safeHome && q.isFetching)),
-    offline: q.fetchStatus==='paused' && !safeHome,
+    offline: q.fetchStatus==='paused' && !safeHome && !restoredHome,
     data: safeHome ?? restoredHome,
     /** When the first page was fetched (or, for a kept copy, when it was kept). */
     updatedAt: safeHome ? q.dataUpdatedAt : restored ? restoredAt : 0,
