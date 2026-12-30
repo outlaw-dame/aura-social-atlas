@@ -2,7 +2,7 @@
 // Identity sign-in only: the backend exchanges the code with Fedizen and
 // issues an Atlas session. Fedizen API tokens never reach the browser.
 
-/** Lovable Cloud's single custom OIDC provider id (the "custom:" prefix is required). */
+/** Configured Supabase custom OIDC provider id (the "custom:" prefix is required). */
 export const BONFIRE_PROVIDER = 'custom:app-oidc' as const;
 export const BONFIRE_ISSUER = 'https://fedizen.net';
 /** Least-privilege scopes for identity: no read/write/admin Bonfire API access. */
@@ -34,7 +34,7 @@ export function friendlyBonfireError(message: string): string {
   if (m.includes('invalid_client') || m.includes('exchange external code') || m.includes('unable to exchange'))
     return 'Fedizen didn’t accept Atlas’s app details when finishing sign-in. The site owner needs to check the Fedizen client ID, secret and return address.';
   if (m.includes('email'))
-    return 'Fedizen didn’t share an email address, which Atlas needs to create your account.';
+    return 'Fedizen didn’t share the email needed to finish your sign-in.';
   if (m.includes('nonce') || m.includes('id token') || m.includes('id_token') || m.includes('issuer') || m.includes('audience'))
     return 'Fedizen’s sign-in reply couldn’t be verified. Please try again; if it keeps happening the site owner needs to check the setup.';
   if (m.includes('state') || m.includes('flow') || m.includes('code verifier') || m.includes('pkce'))

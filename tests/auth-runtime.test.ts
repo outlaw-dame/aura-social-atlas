@@ -32,7 +32,11 @@ describe('Atlas Supabase-only deployment authentication', () => {
     const route = readFileSync('src/routes/auth.tsx', 'utf8');
     expect(route).toContain("import { supabase } from '@/integrations/supabase/client'");
     expect(route).toContain("import('@/lib/bonfire-signin')");
-    expect(route).toContain("provider: 'google'");
+    expect(route).not.toContain("provider: 'google'");
+    expect(route).not.toContain('signInWithPassword');
+    expect(route).not.toContain('signUp(');
+    expect(route).not.toContain('AVATAR_PRESETS');
+    expect(route).toContain('Continue with Bonfire (Fedizen.net)');
     expect(route).not.toContain("integrations/lovable");
     expect(route).not.toContain('Continue with Lovable');
     expect(route).not.toContain('lovable.auth');

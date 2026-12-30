@@ -1,6 +1,6 @@
 import { describe, expect, test, beforeEach, afterEach } from 'bun:test';
 import { readFileSync } from 'node:fs';
-import { avatarFromVerifiedFedizenActor, parseFedizenViewer, signedInThroughFedizen } from '../src/lib/fedizen-viewer';
+import { avatarFromVerifiedFedizenActor, fedizenIdentityPresentation, fedizenSignInIdentity, parseFedizenViewer, signedInThroughFedizen } from '../src/lib/fedizen-viewer';
 import { readVerifiedFedizenViewer, verifyFedizenReadGrant } from '../src/lib/fedizen.server';
 
 import { resetRateLimitState } from '../src/lib/fedizen-rate-limit';
@@ -76,6 +76,45 @@ describe('verified social identity presentation', () => {
     expect(signedInThroughFedizen({ app_metadata: { providers: ['email', 'custom:app-oidc'] } })).toBe(true);
     expect(signedInThroughFedizen({ app_metadata: { provider: 'email' } })).toBe(false);
     expect(signedInThroughFedizen(null)).toBe(false);
+  });
+
+  test('OIDC sign-in renders the Bonfire identity before a viewer read, without local metadata', () => {
+    const identity = { provider: 'custom:app-oidc', identity_data: {
+      iss: 'https://fedizen.net', preferred_username: 'reader', name: 'Reader', picture: account.avatar,
+    } };
+    expect(fedizenIdentityPresentation(null, [identity])).toEqual({
+      name: 'Reader', handle: '@reader@fedizen.net', avatar: account.avatar,
+    });
+    expect(fedizenIdentityPresentation(null, [{ provider: 'email', identity_data: identity.identity_data }])).toEqual({
+      name: 'Bonfire account', handle: '', avatar: null,
+    });
+    expect(fedizenSignInIdentity([identity, identity])).toBeNull();
+    expect(fedizenSignInIdentity([{ ...identity, identity_data: { ...identity.identity_data, preferred_username: 'other@example.org' } }])).toBeNull();
+    expect(fedizenSignInIdentity([{ ...identity, identity_data: { ...identity.identity_data, iss: 'https://other.example' } }])).toBeNull();
+    for (const picture of ['javascript:alert(1)', 'http://fedizen.net/a', 'https://localhost/a', 'https://fedizen.net/images/avatar.png']) {
+      expect(fedizenSignInIdentity([{ ...identity, identity_data: { ...identity.identity_data, picture } }])?.avatar).toBeNull();
+    }
+    const viewer = parseFedizenViewer(account)!;
+    expect(fedizenIdentityPresentation(viewer, [identity])).toEqual({
+      name: viewer.name, handle: viewer.handle, avatar: viewer.avatar,
+    });
+    expect(fedizenIdentityPresentation({ ...viewer, avatar: null }, [identity]).avatar).toBeNull();
+  });
+
+  test('account and profile surfaces never substitute Atlas-local social details', () => {
+    const hook = readFileSync('src/components/social/useFedizenIdentity.ts', 'utf8');
+    expect(hook).toContain('fedizenIdentityPresentation(viewer, user?.identities)');
+    expect(hook).not.toContain('profile?.display_name');
+    expect(hook).not.toContain('avatarPreset');
+    expect(hook).not.toContain('user?.email');
+    for (const file of ['src/components/social/ProfilePage.tsx', 'src/components/f7/ProfileView.tsx']) {
+      const source = readFileSync(file, 'utf8');
+      expect(source).not.toContain('profile?.bio');
+      expect(source).not.toContain('Atlas account created');
+      expect(source).not.toContain('Your Atlas session is signed in');
+      expect(source).not.toContain('updateProfile({ bio:');
+    }
+    expect(readFileSync('src/components/social/AccountButton.tsx', 'utf8')).not.toContain('Checking Fedizen');
   });
 
   test('real viewer transport uses fixed verified credential path and rejects upstream failures', async () => {
