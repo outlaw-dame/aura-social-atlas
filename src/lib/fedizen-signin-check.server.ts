@@ -1,7 +1,7 @@
 /**
  * Staging-only check for the single-step "Sign in with Fedizen" plan: can ONE Fedizen authorization give Atlas both
  * who the person is (OIDC ID token) and API access (read write follow)? It runs for a signed-in Atlas account, once,
- * and answers only yes/no questions. The grant it gets is revoked straight away and never stored; no token, claim,
+ * and answers only yes/no questions. The grant it gets is submitted for immediate revocation and never stored; no token, claim,
  * handle or email is returned or logged. Gated by ATLAS_FEDIZEN_ACCEPTANCE_PROBES (fedizen-signin-check.functions).
  */
 import { FEDIZEN } from './fedizen-feed';
@@ -123,6 +123,7 @@ export async function startSigninCheck(userId: string, redirectUri: string, sess
 }
 
 /** Redacted capability evidence, never an authorization decision. */
+type Cleanup = 'absent' | 'accepted' | 'accepted on retry' | 'network' | 'timeout' | 'rate limited' | 'server error' | 'rejected' | 'unexpected status';
 export type SigninCheckAnswers = {
   tokenEndpoint: 'ok' | 'refused' | 'unreachable';
   accessToken: boolean;
@@ -143,6 +144,8 @@ export type SigninCheckAnswers = {
   matchesConnectedAccount: boolean | null;
   emailInIdToken: boolean;
   emailVerified: boolean | null;
+  accessCleanup: Cleanup;
+  refreshCleanup: Cleanup;
   revoked: boolean;
 };
 
@@ -151,16 +154,28 @@ const localName = (v: unknown) => typeof v === 'string'
 const token = (v: unknown): string | null => typeof v === 'string' && v.length > 0 && v.length <= 8192 && !/[\x00-\x20\x7f]/.test(v) ? v : null;
 const id = (v: unknown): string | null => typeof v === 'string' && v.length > 0 && v.length <= 256 && !/[\x00-\x20\x7f]/.test(v) ? v : null;
 
-async function revokeCheckToken(value: string, kind: 'access_token' | 'refresh_token', app: App): Promise<boolean> {
+async function revokeOnce(value: string, kind: 'access_token' | 'refresh_token', app: App): Promise<{ outcome: Cleanup; retry: boolean }> {
+  const signal = AbortSignal.timeout(2500);
   try {
     const r = await checkDeps.fetch(`${FEDIZEN}/oauth/revoke`, {
-      method: 'POST', redirect: 'manual', cache: 'no-store', signal: AbortSignal.timeout(8000),
+      method: 'POST', redirect: 'manual', cache: 'no-store', signal,
       headers: { 'content-type': 'application/x-www-form-urlencoded', accept: 'application/json', 'user-agent': FEDIZEN_USER_AGENT },
       body: new URLSearchParams({ token: value, token_type_hint: kind, client_id: app.client_id, client_secret: app.client_secret }),
     });
     await r.body?.cancel().catch(() => undefined);
-    return r.ok;
-  } catch { return false; }
+    if (r.status === 200) return { outcome: 'accepted', retry: false };
+    if (r.status === 429) return { outcome: 'rate limited', retry: false };
+    if (r.status >= 500) return { outcome: 'server error', retry: !r.headers.has('retry-after') && [500, 502, 503, 504].includes(r.status) };
+    return { outcome: r.status >= 400 ? 'rejected' : 'unexpected status', retry: false };
+  } catch { return { outcome: signal.aborted ? 'timeout' : 'network', retry: true }; }
+}
+
+async function revokeCheckToken(value: string, kind: 'access_token' | 'refresh_token', app: App): Promise<Cleanup> {
+  const first = await revokeOnce(value, kind, app);
+  if (!first.retry) return first.outcome;
+  await new Promise(resolve => setTimeout(resolve, 250 + Math.floor(Math.random() * 150)));
+  const second = await revokeOnce(value, kind, app);
+  return second.outcome === 'accepted' ? 'accepted on retry' : second.outcome;
 }
 
 export async function finishSigninCheck(
@@ -181,7 +196,7 @@ export async function finishSigninCheck(
     scopeGranted: 'not-stated', refreshToken: false, matchesSignedInSubject: null, userInfoSubjectMatches: null,
     restVerifyCredentials: false, restHome: false, graphqlMe: false, sameAccountByUsername: null,
     subMatchesRestAccountId: null, subMatchesGraphqlAccountId: null, restAndGraphqlSameId: null,
-    matchesConnectedAccount: null, emailInIdToken: false, emailVerified: null, revoked: false,
+    matchesConnectedAccount: null, emailInIdToken: false, emailVerified: null, accessCleanup: 'absent', refreshCleanup: 'absent', revoked: false,
   };
   const r = await checkDeps.fetch(FEDIZEN_OIDC.token, {
     method: 'POST', redirect: 'manual', cache: 'no-store', signal: AbortSignal.timeout(10_000),
@@ -257,11 +272,12 @@ export async function finishSigninCheck(
   } finally {
     // Always attempt cleanup, independently for both returned tokens, even
     // on malformed ID tokens, wrong identity, or later probe/storage failure.
-    const revoked = await Promise.all([
-      access ? revokeCheckToken(access, 'access_token', app) : null,
-      refresh ? revokeCheckToken(refresh, 'refresh_token', app) : null,
-    ]);
-    answers.revoked = (!!access || !!refresh) && revoked.every(v => v !== false);
+    // A pair may share provider state. Retire renewal authority first, then
+    // always attempt the access token, even when refresh cleanup failed.
+    if (refresh) answers.refreshCleanup = await revokeCheckToken(refresh, 'refresh_token', app);
+    if (access) answers.accessCleanup = await revokeCheckToken(access, 'access_token', app);
+    answers.revoked = (!!access || !!refresh) && [answers.refreshCleanup, answers.accessCleanup]
+      .every(v => v === 'absent' || v === 'accepted' || v === 'accepted on retry');
     console.info('Fedizen single sign-in check', answers);
   }
 }

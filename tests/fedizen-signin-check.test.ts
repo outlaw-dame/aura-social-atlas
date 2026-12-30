@@ -106,7 +106,7 @@ describe('Single-step sign-in check',()=>{
       tokenEndpoint:'ok',accessToken:true,bearerToken:true,idToken:true,idTokenCheck:'valid',scopeGranted:'all',refreshToken:true,
       matchesSignedInSubject:true,userInfoSubjectMatches:true,restVerifyCredentials:true,restHome:true,graphqlMe:true,
       sameAccountByUsername:true,subMatchesRestAccountId:true,subMatchesGraphqlAccountId:true,restAndGraphqlSameId:true,
-      matchesConnectedAccount:true,emailInIdToken:true,emailVerified:true,revoked:true,
+      matchesConnectedAccount:true,emailInIdToken:true,emailVerified:true,refreshCleanup:'accepted',accessCleanup:'accepted',revoked:true,
     });
     expect(homeCalls).toBe(1);
     expect(revokes().some(b=>b.includes(ACCESS))).toBe(true);expect(revokes().some(b=>b.includes(REFRESH))).toBe(true);
@@ -123,6 +123,28 @@ describe('Single-step sign-in check',()=>{
     expect(await finish('normal')).toEqual({ok:false,error:'expired'});
     expect(tables.fedizen_oauth_states).toHaveLength(2);
     expect(calls.some(c=>c.url.endsWith('/openid/token'))).toBe(false);
+  });
+  test('refresh rejection still cleans access and never retries permanent errors',async()=>{
+    const {state,nonce}=await start();tokenReply=()=>grant(nonce);
+    const base=checkDeps.fetch;const order:string[]=[];
+    checkDeps.fetch=async(url,init)=>{
+      if(!url.endsWith('/oauth/revoke'))return base(url,init);
+      const hint=new URLSearchParams(String(init?.body)).get('token_type_hint')!;
+      order.push(hint);
+      return new Response(null,{status:hint==='refresh_token'?400:200});
+    };
+    const out=await finish(state);
+    expect(order).toEqual(['refresh_token','access_token']);
+    expect(out.ok&&out.answers).toMatchObject({refreshCleanup:'rejected',accessCleanup:'accepted',revoked:false});
+  });
+  test('one transient retry, no immediate retry on provider throttling',async()=>{
+    const {state,nonce}=await start();tokenReply=()=>grant(nonce);
+    const base=checkDeps.fetch;let n=0;
+    checkDeps.fetch=async(url,init)=>url.endsWith('/oauth/revoke')
+      ?new Response(null,{status:[503,200,429][n++]!}):base(url,init);
+    const out=await finish(state);
+    expect(n).toBe(3);
+    expect(out.ok&&out.answers).toMatchObject({refreshCleanup:'accepted on retry',accessCleanup:'rate limited',revoked:false});
   });
   test('forged ID token and valid different subject cannot read resource metadata or Home; both revoke',async()=>{
     const first=await start();tokenReply=()=>grant('wrong');
