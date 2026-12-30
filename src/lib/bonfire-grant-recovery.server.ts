@@ -53,7 +53,7 @@ export async function inspectTemporaryGrant(owner: string, sessionId: unknown, p
   return withOwnerReadDispatch(owner, grant, batch, async () => {
     if (!await batch.mayPublish() || !await verifyFedizenReadGrant(token, fetch, subject)) return 'unavailable';
     async function request(target?: string): Promise<ReturnType<typeof recoveryMatch> | 'missing' | 'denied' | 'unavailable'> {
-      if (!batch || !await spendFedizenBudget('rest', fedizenInstanceBudget) ||
+      if (!client || !batch || !await spendFedizenBudget('rest', fedizenInstanceBudget) ||
           !await (target ? batch.mayWrite() : batch.mayPublish()) ||
           waitLeft(key) > 0 || fedizenInstanceBudget.isCoolingDown()) throw Error('Unavailable');
       const response = await fetch(FEDIZEN + '/api/v1/tokens' + (target ? '/' + target + '/invalidate' : '?limit=40'), {
