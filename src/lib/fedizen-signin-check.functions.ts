@@ -34,3 +34,17 @@ export const finishSigninCheck = createServerFn({ method: 'POST' }).middleware([
     try { return await finish(context.userId, context.claims.session_id, data.code, data.state); }
     catch { return { ok: false as const, error: 'client' as const }; }
   });
+
+export const recoverSigninCheck = createServerFn({ method: 'POST' }).middleware([requireSupabaseAuth])
+  .inputValidator(d => z.object({ expectedAtlasUserId: z.string().uuid(), proof: z.string().regex(/^[a-f0-9]{64}$/).optional() }).strict().parse(d))
+  .handler(async ({ data, context }) => {
+    assertFedizenSessionIntent(data.expectedAtlasUserId, context.userId);
+    const { getRequest } = await import('@tanstack/react-start/server');
+    const origin = 'https://atlas-staging.damonoutlaw.xyz';
+    if (!enabled() || getRequest().headers.get('origin') !== origin ||
+        !allowedCallback(origin, origin, process.env['ATLAS_FEDIZEN_CALLBACK_ORIGINS'] ?? '')) return 'unavailable';
+    try {
+      const { inspectTemporaryGrant } = await import('./bonfire-grant-recovery.server');
+      return await inspectTemporaryGrant(context.userId, context.claims.session_id, data.proof);
+    } catch { return data.proof ? 'uncertain' : 'unavailable'; }
+  });

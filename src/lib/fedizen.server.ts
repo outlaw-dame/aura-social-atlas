@@ -221,8 +221,11 @@ async function readVerifiedFedizenPayload(token: string, fetcher: typeof fetch):
 export async function verifyFedizenReadGrant(
   token: string,
   fetcher: typeof fetch = fetch,
+  expectedSubject?: string,
 ): Promise<string | null> {
-  return parseFedizenAccount(await readVerifiedFedizenPayload(token, fetcher));
+  const payload = await readVerifiedFedizenPayload(token, fetcher);
+  if (expectedSubject !== undefined && (!expectedSubject || (payload as { id?: unknown } | null)?.id !== expectedSubject)) return null;
+  return parseFedizenAccount(payload);
 }
 
 /** UI-safe fields only, sourced directly from the authenticated social provider. */
@@ -285,6 +288,15 @@ export async function finishConnect(userId: string, code: string, state: string,
   const st = await consumeOAuthState(db, userId, sessionId, state);
   const age = st ? Date.now() - new Date(st.created_at).getTime() : NaN;
   if (!st || !Number.isFinite(age) || age < 0 || age > 15 * 60_000) return { ok: false as const, error: 'This connection link expired. Please try again.' };
+  // Qualify exact subject binding on acceptance deployments before rollout.
+  // Resolve server-owned identity before redeeming a single-use provider code.
+  let expectedSubject: string | undefined;
+  if (process.env['ATLAS_FEDIZEN_ACCEPTANCE_PROBES'] === 'enabled') {
+    const { signedInBonfireSubject } = await import('./bonfire-subject.server');
+    const subject = await signedInBonfireSubject(userId).catch(() => null);
+    if (!subject) return { ok: false as const, error: 'Could not verify your Bonfire sign-in. Start again.' };
+    expectedSubject = subject;
+  }
   const app = await appFor(st.redirect_uri);
   const exchange = await redeemFedizenReadCode(code, st.redirect_uri, st.code_verifier, app);
   if (exchange.kind !== 'ok') {
@@ -296,7 +308,7 @@ export async function finishConnect(userId: string, code: string, state: string,
     };
   }
   const { grant } = exchange;
-  const handle = await verifyFedizenReadGrant(grant.access_token);
+  const handle = await verifyFedizenReadGrant(grant.access_token, fetch, expectedSubject);
   if (!handle) return { ok: false as const, error: 'Fedizen could not verify the connected account. Connect again.' };
   if (!ingestionConsentMatches(ingestionConsentFor(userId, process.env), handle, grant.scope))
     return { ok: false as const, error: 'The designated ingestion connection requires the configured account and an explicitly read-only grant.' };

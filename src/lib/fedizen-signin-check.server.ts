@@ -9,7 +9,8 @@ import { FEDIZEN_USER_AGENT } from './fedizen-http';
 import { readBoundedFedizenJson } from './fedizen-bounded-json';
 import { fedizenOAuthStateKey, fedizenOAuthStatePattern, validFedizenOAuthCallback } from './fedizen-oauth-state';
 import { consumeOAuthState, parseFedizenOAuthApp } from './fedizen.server';
-import { BONFIRE_PROVIDER } from './bonfire-auth';
+import { verifiedBonfireSubject } from './bonfire-subject.server';
+export { verifiedBonfireSubject };
 import { FEDIZEN_OIDC, SINGLE_SIGNIN_SCOPE, nonceFor, verifyIdToken, type IdTokenProblem } from './fedizen-oidc.server';
 
 export const SIGNIN_CHECK_PATH = '/fedizen-sign-in-check';
@@ -39,14 +40,6 @@ export const checkDeps = {
   },
 };
 
-export function verifiedBonfireSubject(identities: readonly { provider: string; identity_data?: Record<string, unknown> }[] | null | undefined): string | null {
-  const matched = identities?.filter(i => i.provider === BONFIRE_PROVIDER);
-  if (matched?.length !== 1) return null;
-  const data = matched[0].identity_data;
-  return data?.iss === FEDIZEN && typeof data.sub === 'string' && data.sub.length > 0 &&
-    data.sub.length <= 256 && !/[\x00-\x1f\x7f]/.test(data.sub) ? data.sub : null;
-}
-
 const json = async (r: Response, max = 65_536): Promise<Record<string, unknown> | null> => {
   if (!r.ok) { await r.body?.cancel().catch(() => undefined); return null; }
   try {
@@ -65,6 +58,10 @@ async function isolatedCheckClient(app: App, redirectUri: string): Promise<boole
   ]);
   return !other.error && !linked.error && !other.data && !linked.data;
 }
+export async function checkClientId(redirectUri: string) {
+  return (await storedClient(redirectUri))?.client_id ?? null;
+}
+
 async function storedClient(redirectUri: string): Promise<App | null> {
   const db = await checkDeps.db();
   const { data, error } = await db.from('fedizen_oauth_apps').select('client_id, client_secret').eq('redirect_uri', redirectUri).maybeSingle();
