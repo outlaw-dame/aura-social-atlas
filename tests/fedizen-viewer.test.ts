@@ -102,6 +102,11 @@ describe('verified social identity presentation', () => {
   });
 
   test('account and profile surfaces never substitute Atlas-local social details', () => {
+    const auth = readFileSync('src/components/social/AuthState.tsx', 'utf8');
+    expect(auth).toContain(".select('featured_hashtags')");
+    expect(auth).not.toContain('display_name');
+    expect(auth).not.toContain('avatar_key');
+    expect(auth).not.toContain('created_at');
     const hook = readFileSync('src/components/social/useFedizenIdentity.ts', 'utf8');
     expect(hook).toContain('fedizenIdentityPresentation(viewer, user?.identities)');
     expect(hook).not.toContain('profile?.display_name');
