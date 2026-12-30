@@ -152,7 +152,7 @@ export default function AtlasMobileApp() {
   const { appearance } = useSocial();
   // The assistant answers with the person's own key on Atlas's server; on/off follows the account (useAssistant).
   const assistantEnabled = useAssistant().on;
-  const auth = useAtlasAuth() as { user?: { email?: string } | null; profile?: { display_name: string | null; avatar_key: string | null } | null; signOut?: () => Promise<void> };
+  const auth = useAtlasAuth();
   const identity = useFedizenIdentity();
   const [query, setQuery] = useState('');
   const [composeOpen, setComposeOpen] = useState(false);
@@ -168,7 +168,9 @@ export default function AtlasMobileApp() {
     const tab = APP_OPEN[open].tab;
     f7ready(() => { try { showTab(tab); } catch { /* not ready */ } });
   }, []);
-  const [editProfileOpen, setEditProfileOpen] = useState(false);
+  const [editProfileOwner, setEditProfileOwner] = useState<string | null>(null);
+  const editOwner = auth.user && identity.viewer ? `${auth.user.id}:${identity.viewer.id}` : null;
+  useEffect(() => { setEditProfileOwner(null); }, [editOwner]);
   const [collectionOpen, setCollectionOpen] = useState<{ collection?: Collection; id?: string; link?: string } | null>(null);
   const [groupOpen, setGroupOpen] = useState<Group | null>(null);
   // Pushed pages (a hashtag's feed) live in the stack view laid over the tabs; see navigation.ts.
@@ -364,7 +366,7 @@ export default function AtlasMobileApp() {
             </Tab>
 
             <Tab id="tab-profile" className="page-content" onTabShow={() => setTitle('Profile')}>
-              <ProfileView onEditProfile={() => setEditProfileOpen(true)} onOpenCollection={c => setCollectionOpen({ collection: c })} onOpenGroup={setGroupOpen} />
+              <ProfileView onEditProfile={() => setEditProfileOwner(editOwner)} onOpenCollection={c => setCollectionOpen({ collection: c })} onOpenGroup={setGroupOpen} />
             </Tab>
 
             <Tab id="tab-settings" className="page-content" onTabShow={() => setTitle('Settings')}>
@@ -382,7 +384,7 @@ export default function AtlasMobileApp() {
           </Tabs>
         </Page>
       </View>
-      <EditProfileSheet opened={editProfileOpen} onClose={() => setEditProfileOpen(false)} />
+      <EditProfileSheet key={editOwner ?? 'no-profile'} opened={!!editOwner && editProfileOwner === editOwner} onClose={() => setEditProfileOwner(null)} />
       <GroupPopup group={groupOpen} onClose={() => setGroupOpen(null)} onOpen={setGroupOpen} />
       <CollectionPopup opened={!!collectionOpen} onClose={() => setCollectionOpen(null)} collection={collectionOpen?.collection} id={collectionOpen?.id} link={collectionOpen?.link} />
       <ComposeSheet opened={composeOpen} onClose={() => setComposeOpen(false)} />

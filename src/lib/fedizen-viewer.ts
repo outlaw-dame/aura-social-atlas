@@ -2,9 +2,9 @@
  * Presentation-only projection of the connected account returned by Fedizen's
  * authenticated Mastodon-compatible verify_credentials endpoint.
  *
- * This is never derived from OIDC display metadata or the Atlas-local avatar
- * preset. The server checks the returned handle against the stored, previously
- * verified delegated-grant owner before it exposes this projection.
+ * The verified resource profile is never derived from OIDC metadata. The
+ * server checks its handle against the stored delegated-grant owner. The
+ * separate sign-in presentation below is never used for resource access.
  */
 import { isPublicHttpsUrl } from './article-author';
 
@@ -63,8 +63,77 @@ export function parseFedizenViewer(payload: unknown): FedizenViewer | null {
   };
 }
 
-/** Preserve Atlas custom avatars for local logins, never show an assigned
- * memoji as though it were the actual verified Fedizen profile picture. */
+type ProviderIdentity = { provider: string; identity_data?: Record<string, unknown> };
+
+/** Memory-only portrait cache key: exact active Atlas session, Fedizen issuer
+ * subject, and canonical sign-in handle. Nothing here confers API access. */
+export function fedizenPortraitCacheKey(
+  owner: string | undefined, sessionMarker: string | null, identities: readonly ProviderIdentity[] | null | undefined,
+): readonly ['fedizen-signin-portrait', string, string, string, string] | null {
+  if (!owner || !sessionMarker) return null;
+  const matches = identities?.filter(i => i.provider === 'custom:app-oidc');
+  if (matches?.length !== 1) return null;
+  const claims = matches[0]?.identity_data;
+  const identity = fedizenSignInIdentity(identities);
+  const sub = claims?.sub;
+  if (!identity || claims?.iss !== 'https://fedizen.net' ||
+      typeof sub !== 'string' || !sub || sub.length > 256 || /[\x00-\x1f]/.test(sub)) return null;
+  return ['fedizen-signin-portrait', owner, sessionMarker, sub, identity.handle.toLowerCase()];
+}
+
+/** A disabled observer keeps this memory alive while the account UI is mounted,
+ * without any provider request, focus refetch, retry, or polling. */
+export function fedizenPortraitQueryOptions(key: ReturnType<typeof fedizenPortraitCacheKey>) {
+  return {
+    queryKey: key ?? ['fedizen-signin-portrait', 'no-session'] as const,
+    queryFn: async (): Promise<string | null> => null,
+    enabled: false as const,
+    staleTime: Infinity,
+  };
+}
+
+/** Only a public avatar from the exact matching grant-verified actor may be
+ * kept as the sign-in portrait. A current missing avatar is authoritative. */
+export function matchingFedizenPortrait(
+  viewer: Pick<FedizenViewer, 'handle' | 'avatar'>, key: ReturnType<typeof fedizenPortraitCacheKey>,
+): string | null {
+  return key && viewer.handle.toLowerCase() === key[4] ? httpsUrl(viewer.avatar) : null;
+}
+
+/**
+ * Presentation only: use the one Fedizen OIDC identity supplied by Supabase,
+ * never editable user_metadata, email, an Atlas profile, or a generated avatar.
+ * OIDC identity does not establish a delegated API grant or profile authority.
+ */
+export function fedizenSignInIdentity(identities: readonly ProviderIdentity[] | null | undefined): Pick<FedizenViewer, 'name' | 'handle' | 'avatar'> | null {
+  const matching = identities?.filter(i => i.provider === 'custom:app-oidc');
+  if (matching?.length !== 1) return null;
+  const data = matching[0]?.identity_data;
+  if (!data || (data.iss !== undefined && data.iss !== 'https://fedizen.net')) return null;
+  const username = typeof data.preferred_username === 'string'
+    ? /^@?([a-z0-9_.-]{1,64})(?:@fedizen\.net)?$/i.exec(data.preferred_username.trim())?.[1]
+    : null;
+  if (!username) return null;
+  const picture = httpsUrl(data.picture);
+  const avatar = picture && new URL(picture).hostname === 'fedizen.net' &&
+    new URL(picture).pathname === '/images/avatar.png' ? null : picture;
+  return { name: displayName(data.name, username), handle: '@' + username + '@fedizen.net', avatar };
+}
+
+/**
+ * The verified resource profile remains authoritative for its grant. During
+ * loading, suspension, errors or missing consent, show only the provider's
+ * sign-in presentation (or neutral identity), not a second local account.
+ */
+export function fedizenIdentityPresentation(
+  viewer: Pick<FedizenViewer, 'name' | 'handle' | 'avatar'> | null,
+  identities?: readonly ProviderIdentity[] | null,
+): Pick<FedizenViewer, 'name' | 'handle' | 'avatar'> {
+  if (viewer) return { name: viewer.name, handle: viewer.handle, avatar: viewer.avatar };
+  return fedizenSignInIdentity(identities) ?? { name: 'Bonfire account', handle: '', avatar: null };
+}
+
+/** Detect a Fedizen-linked Auth subject; not evidence of a resource grant. */
 export function signedInThroughFedizen(user: {
   app_metadata?: { provider?: string; providers?: string[] };
   identities?: { provider: string }[];

@@ -34,16 +34,16 @@ const emptySections: Record<Section, { ios: string; md: string; title: string; d
   Circles: { ios: 'f7:circle_grid_hex', md: 'material:bubble_chart', title: 'No circles yet', detail: 'Circles group the people you know, like colleagues, friends or locals, so you choose who sees and replies to each post. Circles you make on Fedizen will appear here.' },
 };
 
-/** Edit sheet: with Fedizen connected, your Fedizen name, bio, website and location (Bonfire's updateUser), plus
-    Atlas's featured hashtags; otherwise Atlas's own bio and featured hashtags. Rendered at app level:
+/** Edit sheet: Fedizen owns name, bio, website and location (Bonfire's updateUser).
+    Only featured hashtags remain an Atlas preference. Rendered at app level:
     Framework7 sheets nested inside a popup break the popup's swipe handler. */
 export function EditProfileSheet({ opened, onClose }: { opened: boolean; onClose: () => void }) {
-  const { profile, updateProfile } = useAtlasAuth();
+  const { user, profile, updateProfile } = useAtlasAuth();
   const identity = useFedizenIdentity();
   const fedizen = useMyFedizenProfile(identity.connected, () => { void identity.refresh(); });
-  const remote = identity.connected ? fedizen.profile : null;
+  const remote = identity.connected && identity.viewer ? fedizen.profile : null;
   const [name, setName] = useState('');
-  const [bio, setBio] = useState(profile?.bio ?? '');
+  const [bio, setBio] = useState('');
   const [website, setWebsite] = useState('');
   const [location, setLocation] = useState('');
   const [tags, setTags] = useState((profile?.featured_hashtags ?? []).map(t => `#${t}`).join(' '));
@@ -53,24 +53,21 @@ export function EditProfileSheet({ opened, onClose }: { opened: boolean; onClose
   useEffect(() => {
     if (opened) {
       setName(remote?.name ?? '');
-      setBio(remote ? remote.bio : profile?.bio ?? '');
+      setBio(remote?.bio ?? '');
       setWebsite(remote?.website ?? '');
       setLocation(remote?.location ?? '');
       setTags((profile?.featured_hashtags ?? []).map(t => `#${t}`).join(' '));
     }
-  }, [opened, remote]);
+  }, [opened, remote, user?.id]);
 
   const websiteOk = !website.trim() || isWebsite(website.trim());
   const save = async () => {
+    if (!remote || !fedizen.canWrite) return;
     setSaving(true);
     try {
-      if (remote) {
-        const r = await fedizen.save({ name: name.trim(), bio: bio.trim(), website: website.trim(), location: location.trim() });
-        if (!r.ok) { f7.toast.show({ text: r.message, closeTimeout: 2400 }); return; }
-        await updateProfile({ featured_hashtags: extractHashtags(tags) });
-      } else {
-        await updateProfile({ bio: bio.trim() || null, featured_hashtags: extractHashtags(tags) });
-      }
+      const r = await fedizen.save({ name: name.trim(), bio: bio.trim(), website: website.trim(), location: location.trim() });
+      if (!r.ok) { f7.toast.show({ text: r.message, closeTimeout: 2400 }); return; }
+      await updateProfile({ featured_hashtags: extractHashtags(tags) });
       onClose();
     } catch {
       f7.toast.show({ text: 'Could not save — try again', closeTimeout: 1600 });
@@ -83,16 +80,16 @@ export function EditProfileSheet({ opened, onClose }: { opened: boolean; onClose
     <Sheet opened={opened} onSheetClosed={onClose} backdrop style={{ height: 'auto', maxHeight: '90%' }} swipeToClose>
       <Block>
         <div style={{ fontWeight: 600, fontSize: 17, marginBottom: 4 }}>Edit profile</div>
-        {identity.connected && !remote && <div style={{ fontSize: 13, opacity: 0.6 }}>{fedizen.loading ? 'Loading your Fedizen profile…' : fedizen.problem}</div>}
+        {!remote && <div style={{ fontSize: 13, opacity: 0.6 }}>{fedizen.problem ?? 'Fedizen profile details are not available.'}</div>}
       </Block>
       {remote && <Block style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8, marginTop: 0 }}>
         {(['avatar', 'banner'] as const).map(kind => <ProfileImagePicker key={kind} kind={kind} busy={fedizen.uploading === kind} onPick={file => fedizen.saveImage(kind, file)}
-          button={(open, busy, label) => <Button tonal small round disabled={busy || !!fedizen.uploading} onClick={open}>{label}</Button>} />)}
+          button={(open, busy, label) => <Button tonal small round disabled={!fedizen.canWrite || busy || !!fedizen.uploading} onClick={open}>{label}</Button>} />)}
       </Block>}
       <List strong inset>
         {remote && <ListInput type="text" label="Name" floatingLabel value={name} maxlength={NAME_MAX} onInput={(e: any) => setName(e.target.value)} />}
-        <ListInput type="textarea" label="Bio" floatingLabel placeholder="Tell people what you share…" value={bio} maxlength={remote ? BIO_MAX : 300}
-          onInput={(e: any) => setBio(e.target.value)} resizable />
+        {remote && <ListInput type="textarea" label="Bio" floatingLabel placeholder="Tell people what you share…" value={bio} maxlength={BIO_MAX}
+          onInput={(e: any) => setBio(e.target.value)} resizable />}
         {remote && <ListInput type="url" label="Website" floatingLabel placeholder="example.org" value={website} maxlength={WEBSITE_MAX} inputmode="url"
           onInput={(e: any) => setWebsite(e.target.value)} errorMessage="Enter a web address, like example.org." errorMessageForce={!websiteOk} />}
         {remote && <ListInput type="text" label="Location" floatingLabel value={location} maxlength={LOCATION_MAX} onInput={(e: any) => setLocation(e.target.value)} />}
@@ -101,7 +98,7 @@ export function EditProfileSheet({ opened, onClose }: { opened: boolean; onClose
       </List>
       <Block style={{ display: 'flex', gap: 8 }}>
         <Button tonal style={{ flex: 1 }} onClick={onClose}>Cancel</Button>
-        <Button fill style={{ flex: 1 }} disabled={saving || (identity.connected && !remote) || (!!remote && (!name.trim() || !websiteOk))} onClick={save}>{saving ? 'Saving…' : 'Save'}</Button>
+        <Button fill style={{ flex: 1 }} disabled={saving || !remote || !fedizen.canWrite || !name.trim() || !websiteOk} onClick={save}>{saving ? 'Saving…' : 'Save'}</Button>
       </Block>
     </Sheet>
   );
@@ -113,7 +110,7 @@ export function ProfileView({ onEditProfile, onOpenCollection, onOpenGroup }: { 
   const { user, profile, signOut } = useAtlasAuth();
   const identity = useFedizenIdentity();
   const fedizen = useMyFedizenProfile(identity.connected);
-  const remote = identity.connected ? fedizen.profile : null;
+  const remote = identity.connected && identity.viewer ? fedizen.profile : null;
   const [section, setSection] = useState<Section>('Activity');
   const [filter, setFilter] = useState<ActivityFilter>(DEFAULT_ACTIVITY_FILTER);
   const empty = emptySections[section];
@@ -143,12 +140,13 @@ export function ProfileView({ onEditProfile, onOpenCollection, onOpenGroup }: { 
       <header className="atlas-bsky-head">
         <div className="atlas-bsky-row">
           <IdentityAvatar className="atlas-bsky-avatar" src={identity.avatar} name={identity.name} alt="Your profile avatar" />
-          <Button small round tonal className="atlas-bsky-edit" onClick={onEditProfile}>Edit profile</Button>
+          <Button small round tonal className="atlas-bsky-edit" disabled={!remote || !fedizen.canWrite} onClick={onEditProfile}>Edit profile</Button>
         </div>
         <h1 className="atlas-bsky-name">{name}</h1>
-        <p className="atlas-bsky-handle">{identity.handle}</p>
+        {identity.handle && <p className="atlas-bsky-handle">{identity.handle}</p>}
         {identity.viewer?.profileUrl && <a href={identity.viewer.profileUrl} target="_blank" rel="noopener noreferrer" className="atlas-bsky-handle">View your verified Fedizen profile</a>}
-        {identity.isFedizen && !identity.viewer && <p className="atlas-bsky-handle">Your Atlas session is signed in. Fedizen account details need verification. <button type="button" className="underline" disabled={identity.checking} onClick={()=>void identity.refresh()}>Retry profile</button></p>}
+        {identity.status === 'not-connected' && <p className="atlas-bsky-handle">Allow Fedizen feed access in Feeds to view and edit your profile.</p>}
+        {identity.status === 'unavailable' && !identity.checking && <p className="atlas-bsky-handle">Profile details temporarily unavailable. <button type="button" className="underline" onClick={()=>void identity.refresh()}>Try again</button></p>}
         <p className="atlas-bsky-counts">
           <span><strong>{identity.counts?.followers ?? '—'}</strong> followers</span>
           <span><strong>{identity.counts?.following ?? '—'}</strong> following</span>
@@ -160,11 +158,7 @@ export function ProfileView({ onEditProfile, onOpenCollection, onOpenGroup }: { 
             {remote.location && <span><Icon ios="f7:placemark" md="material:place" />{remote.location}</span>}
             {remote.website && isWebsite(remote.website) && <a className="external" target="_blank" rel="noopener noreferrer me" href={/^https?:/i.test(remote.website) ? remote.website : `https://${remote.website}`}><Icon ios="f7:link" md="material:link" />{remote.website.replace(/^https?:\/\//i, '').replace(/\/$/, '')}</a>}
           </p>}
-        </> : identity.connected ? (fedizen.problem && <p className="atlas-bsky-bio atlas-profile-bio-empty">{fedizen.problem}</p>)
-          : profile?.bio ? <p className="atlas-bsky-bio">{linkifyHashtags(profile.bio)}</p> : null}
-        {profile?.created_at && (
-          <p className="atlas-bsky-joined"><Icon ios="f7:calendar" md="material:calendar_month" /> Atlas account created {new Date(profile.created_at).toLocaleDateString('en-US', { month: 'long', year: 'numeric' })}</p>
-        )}
+        </> : identity.viewer && fedizen.problem ? <p className="atlas-bsky-bio atlas-profile-bio-empty">{fedizen.problem}</p> : null}
       </header>
 
       <div className="atlas-bsky-tabs" role="tablist" aria-label="Profile sections">

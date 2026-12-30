@@ -27,11 +27,11 @@ export function AccountButton() {
         size="sm"
         variant="ghost"
         className="social-avatar h-8 shrink-0"
-        aria-label="Sign in or create an account"
+        aria-label="Sign in with Bonfire"
       >
         <Link to="/auth">
           <CircleUserRound className="size-4" aria-hidden />
-          <span className="sr-only">Sign in or create an account</span>
+          <span className="sr-only">Sign in with Bonfire</span>
         </Link>
       </Button>
     );
@@ -62,7 +62,12 @@ export function AccountButton() {
             </div>
           </Link>
         </DropdownMenuItem>
-        {identity.isFedizen&&!identity.viewer&&<DropdownMenuItem disabled={identity.checking} onSelect={()=>void identity.refresh()}><RefreshCw className="size-4" aria-hidden />{identity.checking?'Checking Fedizen…':'Retry Fedizen profile'}</DropdownMenuItem>}
+        {identity.status === 'not-connected' && <DropdownMenuItem asChild>
+          <Link to="/feeds">Allow Fedizen feed access</Link>
+        </DropdownMenuItem>}
+        {identity.status === 'unavailable' && !identity.checking && <DropdownMenuItem onSelect={() => void identity.refresh()}>
+          <RefreshCw className="size-4" aria-hidden />Retry profile details
+        </DropdownMenuItem>}
         <DropdownMenuSeparator />
         <DropdownMenuItem onSelect={() => void signOut()}>
           <LogOut className="size-4" aria-hidden />

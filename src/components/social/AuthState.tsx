@@ -1,4 +1,4 @@
-// Session state for Atlas accounts. One subscription, shared through context.
+// Internal Atlas session and client preferences. Social identity belongs to Bonfire.
 import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { clearKeptFeeds } from '@/lib/kept-feeds';
@@ -12,12 +12,9 @@ import {startDiscoveryPeerRetirement} from './discovery-peer-retirement';
 import {withdrawDiscoveryPeer} from './originRepliesCache';
 import type { Session, User } from '@supabase/supabase-js';
 
+// The legacy profiles table remains the storage location for client-only preferences.
 export type AtlasProfile = {
-  display_name: string | null;
-  avatar_key: string | null;
-  bio: string | null;
   featured_hashtags: string[];
-  created_at: string;
 };
 
 type AuthState = {
@@ -26,7 +23,7 @@ type AuthState = {
   profile: AtlasProfile | null;
   loading: boolean;
   signOut: () => Promise<void>;
-  updateProfile: (patch: Partial<Pick<AtlasProfile, 'display_name' | 'avatar_key' | 'bio' | 'featured_hashtags'>>) => Promise<void>;
+  updateProfile: (patch: Partial<AtlasProfile>) => Promise<void>;
 };
 
 const AuthContext = createContext<AuthState | null>(null);
@@ -73,6 +70,7 @@ export function AtlasAuthProvider({ children }: { children: ReactNode }) {
         // remove the old optional query without starting any provider read.
         if(uid&&prior!==null&&semanticSessionEpoch(uid)!==prior){
           retireDiscoveryJournal(queryClient,uid);
+          queryClient.removeQueries({queryKey:['fedizen-signin-portrait',uid]});
           const key={queryKey:['spotlight-viewer',uid,'ingestion']};
           void queryClient.cancelQueries(key).catch(()=>undefined);
           queryClient.setQueriesData(key,{items:[],moderation:null});
@@ -111,7 +109,7 @@ export function AtlasAuthProvider({ children }: { children: ReactNode }) {
     }
     supabase
       .from('profiles')
-      .select('display_name, avatar_key, bio, featured_hashtags, created_at')
+      .select('featured_hashtags')
       .eq('id', userId)
       .maybeSingle()
       .then(({ data }) => {
@@ -139,9 +137,9 @@ export function AtlasAuthProvider({ children }: { children: ReactNode }) {
     if (!userId) return;
     const { data, error } = await supabase
       .from('profiles')
-      .update(patch)
+      .update({ featured_hashtags: patch.featured_hashtags })
       .eq('id', userId)
-      .select('display_name, avatar_key, bio, featured_hashtags, created_at')
+      .select('featured_hashtags')
       .single();
     if (error) throw error;
     setProfileRecord({ userId, profile: data as AtlasProfile });
