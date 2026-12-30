@@ -62,6 +62,19 @@ describe('Fedizen ID tokens', () => {
     expect(await check({ ...good(nonce), sub: '' })).toEqual({ ok: false, problem: 'no-subject' });
   });
 
+  test('rejects invalid authorized party, missing issue time, premature token and wrong access token hash', async () => {
+    const s = await signer('ES256','e1'); keys = [s.jwk];
+    const nonce = await nonceFor('v'), base = good(nonce);
+    const verify = async (claims: object, accessToken?: string) => verifyIdToken(await s.sign({}, claims), { clientId:'atlas-client', nonce, accessToken });
+    expect(await verify({...base, azp:'other'})).toEqual({ok:false,problem:'azp'});
+    expect(await verify({...base, iat:undefined})).toEqual({ok:false,problem:'issued-at'});
+    expect(await verify({...base, nbf: NOW/1000+61})).toEqual({ok:false,problem:'not-yet-valid'});
+    const access = 'access-fixture';
+    const hash = b64u(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(access))).slice(0,16));
+    expect((await verify({...base,at_hash:hash},access)).ok).toBe(true);
+    expect(await verify({...base,at_hash:hash},'wrong')).toEqual({ok:false,problem:'access-token-hash'});
+  });
+
   test('a token signed by another key, an unknown alg or a tampered body is refused', async () => {
     const published = await signer('RS256', 'r1'), stranger = await signer('RS256', 'r1');
     keys = [published.jwk];

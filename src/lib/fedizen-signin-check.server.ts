@@ -6,6 +6,10 @@
  */
 import { FEDIZEN } from './fedizen-feed';
 import { FEDIZEN_USER_AGENT } from './fedizen-http';
+import { readBoundedFedizenJson } from './fedizen-bounded-json';
+import { fedizenOAuthStateKey, fedizenOAuthStatePattern, validFedizenOAuthCallback } from './fedizen-oauth-state';
+import { consumeOAuthState, parseFedizenOAuthApp } from './fedizen.server';
+import { BONFIRE_PROVIDER } from './bonfire-auth';
 import { FEDIZEN_OIDC, SINGLE_SIGNIN_SCOPE, nonceFor, verifyIdToken, type IdTokenProblem } from './fedizen-oidc.server';
 
 export const SIGNIN_CHECK_PATH = '/fedizen-sign-in-check';
@@ -26,38 +30,54 @@ export const checkDeps = {
     const r = await fedizenGet(token, '/api/v1/timelines/home?limit=20');
     return r.status === 200 && !r.failure && !r.issues?.length;
   },
-  /** Mints and at once signs out one Supabase session for this account (question 6). */
-  mintSession: async (email: string): Promise<boolean> => {
+  /** Server-owned provider identity, not the browser's metadata or email. */
+  expectedSubject: async (owner: string): Promise<string | null> => {
     const db = await checkDeps.db();
-    const link = await db.auth.admin.generateLink({ type: 'magiclink', email });
-    const hashed = link.data?.properties?.hashed_token;
-    if (link.error || !hashed) return false;
-    const { createClient } = await import('@supabase/supabase-js');
-    const url = process.env['SUPABASE_URL'], key = process.env['SUPABASE_PUBLISHABLE_KEY'];
-    if (!url || !key) return false;
-    const client = createClient(url, key, { auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false } });
-    const { data, error } = await client.auth.verifyOtp({ token_hash: hashed, type: 'magiclink' });
-    const ok = !error && !!data.session?.access_token;
-    // Only the session just made; the person's own sessions are untouched.
-    if (data.session) await client.auth.signOut({ scope: 'local' }).catch(() => undefined);
-    return ok;
+    const { data, error } = await db.auth.admin.getUserById(owner);
+    if (error || data.user?.id !== owner) return null;
+    return verifiedBonfireSubject(data.user.identities);
   },
 };
 
+export function verifiedBonfireSubject(identities: readonly { provider: string; identity_data?: Record<string, unknown> }[] | null | undefined): string | null {
+  const matched = identities?.filter(i => i.provider === BONFIRE_PROVIDER);
+  if (matched?.length !== 1) return null;
+  const data = matched[0].identity_data;
+  return data?.iss === FEDIZEN && typeof data.sub === 'string' && data.sub.length > 0 &&
+    data.sub.length <= 256 && !/[\x00-\x1f\x7f]/.test(data.sub) ? data.sub : null;
+}
+
 const json = async (r: Response, max = 65_536): Promise<Record<string, unknown> | null> => {
-  const t = await r.text().catch(() => '');
-  if (!t || t.length > max) return null;
-  try { const v = JSON.parse(t); return v && typeof v === 'object' && !Array.isArray(v) ? v : null; } catch { return null; }
+  if (!r.ok) { await r.body?.cancel().catch(() => undefined); return null; }
+  try {
+    const v = await readBoundedFedizenJson(r, max);
+    return v && typeof v === 'object' && !Array.isArray(v) ? v as Record<string, unknown> : null;
+  } catch { return null; }
 };
-const asApp = (v: Record<string, unknown> | null): App | null =>
-  v && typeof v.client_id === 'string' && v.client_id && v.client_id.length < 4096 && typeof v.client_secret === 'string' && v.client_secret && v.client_secret.length < 8192
-    ? { client_id: v.client_id, client_secret: v.client_secret } : null;
+
+/** Refuse any diagnostic client used by a different callback or a durable
+ * resource grant; revocation must never target an ordinary Atlas client. */
+async function isolatedCheckClient(app: App, redirectUri: string): Promise<boolean> {
+  const db = await checkDeps.db();
+  const [other, linked] = await Promise.all([
+    db.from('fedizen_oauth_apps').select('redirect_uri').eq('client_id', app.client_id).neq('redirect_uri', redirectUri).limit(1).maybeSingle(),
+    db.from('fedizen_connections').select('user_id').eq('client_id', app.client_id).limit(1).maybeSingle(),
+  ]);
+  return !other.error && !linked.error && !other.data && !linked.data;
+}
+async function storedClient(redirectUri: string): Promise<App | null> {
+  const db = await checkDeps.db();
+  const { data, error } = await db.from('fedizen_oauth_apps').select('client_id, client_secret').eq('redirect_uri', redirectUri).maybeSingle();
+  if (error) throw new Error('Check client unavailable');
+  const app = parseFedizenOAuthApp(data);
+  if (app && !(await isolatedCheckClient(app, redirectUri))) throw new Error('Check client is not isolated');
+  return app;
+}
 
 /** The client for this check's callback: kept from before, else registered through /api/v1/apps, else RFC 7591. */
 async function clientFor(redirectUri: string): Promise<{ app: App; how: Registration } | null> {
   const db = await checkDeps.db();
-  const { data } = await db.from('fedizen_oauth_apps').select('client_id, client_secret').eq('redirect_uri', redirectUri).maybeSingle();
-  const kept = asApp(data as Record<string, unknown> | null);
+  const kept = await storedClient(redirectUri);
   if (kept) return { app: kept, how: 'stored' };
   const post = (url: string, body: unknown) => checkDeps.fetch(url, {
     method: 'POST', redirect: 'manual', cache: 'no-store', signal: AbortSignal.timeout(10_000),
@@ -66,29 +86,34 @@ async function clientFor(redirectUri: string): Promise<{ app: App; how: Registra
   }).catch(() => null);
   let how: Registration = 'mastodon-apps';
   let r = await post(`${FEDIZEN}/api/v1/apps`, { client_name: 'Atlas sign-in check', redirect_uris: redirectUri, scopes: SINGLE_SIGNIN_SCOPE, website: new URL(redirectUri).origin });
-  let app = r?.ok ? asApp(await json(r)) : null;
+  let app = r ? parseFedizenOAuthApp(await json(r)) : null;
   if (!app) {
     how = 'dynamic-registration';
     r = await post(FEDIZEN_OIDC.register, {
       client_name: 'Atlas sign-in check', redirect_uris: [redirectUri], grant_types: ['authorization_code', 'refresh_token'],
       response_types: ['code'], scope: SINGLE_SIGNIN_SCOPE, token_endpoint_auth_method: 'client_secret_post',
     });
-    app = r?.ok ? asApp(await json(r)) : null;
+    app = r ? parseFedizenOAuthApp(await json(r)) : null;
   }
-  if (!app) return null;
+  if (!app || !(await isolatedCheckClient(app, redirectUri))) return null;
   let saved = await db.from('fedizen_oauth_apps').upsert({ redirect_uri: redirectUri, ...app, scopes: SINGLE_SIGNIN_SCOPE });
   if (saved.error?.code === '42703') saved = await db.from('fedizen_oauth_apps').upsert({ redirect_uri: redirectUri, ...app });
   if (saved.error) return null;
   return { app, how };
 }
 
-export async function startSigninCheck(userId: string, redirectUri: string): Promise<{ url: string; registration: Registration } | { url: null; error: 'registration' | 'storage' }> {
+export async function startSigninCheck(userId: string, redirectUri: string, sessionId: unknown): Promise<{ url: string; registration: Registration } | { url: null; error: 'registration' | 'storage' | 'identity' }> {
+  const state = random(24), verifier = random(48);
+  const key = await fedizenOAuthStateKey('check', userId, sessionId, state);
+  if (!key || !validFedizenOAuthCallback(redirectUri, 'check')) return { url: null, error: 'storage' };
+  if (!(await checkDeps.expectedSubject(userId).catch(() => null))) return { url: null, error: 'identity' };
   const client = await clientFor(redirectUri).catch(() => null);
   if (!client) return { url: null, error: 'registration' };
-  const state = random(24), verifier = random(48);
   const challenge = b64url(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(verifier)));
   const db = await checkDeps.db();
-  const { error } = await db.from('fedizen_oauth_states').insert({ state, user_id: userId, code_verifier: verifier, redirect_uri: redirectUri });
+  const { error: clearError } = await db.from('fedizen_oauth_states').delete().eq('user_id', userId).like('redirect_uri', fedizenOAuthStatePattern('check'));
+  if (clearError) return { url: null, error: 'storage' };
+  const { error } = await db.from('fedizen_oauth_states').insert({ state: key, user_id: userId, code_verifier: verifier, redirect_uri: redirectUri });
   if (error) return { url: null, error: 'storage' };
   const q = new URLSearchParams({
     client_id: client.app.client_id, redirect_uri: redirectUri, response_type: 'code', scope: SINGLE_SIGNIN_SCOPE,
@@ -97,43 +122,66 @@ export async function startSigninCheck(userId: string, redirectUri: string): Pro
   return { url: `${FEDIZEN_OIDC.authorize}?${q}`, registration: client.how };
 }
 
-/** The six questions from the plan, plus what they rest on. Booleans and fixed words only. */
+/** Redacted capability evidence, never an authorization decision. */
 export type SigninCheckAnswers = {
   tokenEndpoint: 'ok' | 'refused' | 'unreachable';
   accessToken: boolean;
+  bearerToken: boolean;
   idToken: boolean;
   idTokenCheck: 'valid' | IdTokenProblem | 'absent';
   scopeGranted: 'all' | 'partial' | 'not-stated';
   refreshToken: boolean;
+  matchesSignedInSubject: boolean | null;
+  userInfoSubjectMatches: boolean | null;
   restVerifyCredentials: boolean;
   restHome: boolean;
   graphqlMe: boolean;
   sameAccountByUsername: boolean | null;
-  subIsAccountId: boolean | null;
+  subMatchesRestAccountId: boolean | null;
+  subMatchesGraphqlAccountId: boolean | null;
+  restAndGraphqlSameId: boolean | null;
   matchesConnectedAccount: boolean | null;
   emailInIdToken: boolean;
   emailVerified: boolean | null;
   revoked: boolean;
-  sessionMinted: boolean | null;
 };
 
-const localName = (v: unknown) => (typeof v === 'string' ? v.replace(/^@/, '').split('@')[0].toLowerCase() : null);
+const localName = (v: unknown) => typeof v === 'string'
+  ? /^@?([a-z0-9_.-]{1,64})(?:@fedizen\.net)?$/i.exec(v)?.[1]?.toLowerCase() ?? null : null;
+const token = (v: unknown): string | null => typeof v === 'string' && v.length > 0 && v.length <= 8192 && !/[\x00-\x20\x7f]/.test(v) ? v : null;
+const id = (v: unknown): string | null => typeof v === 'string' && v.length > 0 && v.length <= 256 && !/[\x00-\x20\x7f]/.test(v) ? v : null;
+
+async function revokeCheckToken(value: string, kind: 'access_token' | 'refresh_token', app: App): Promise<boolean> {
+  try {
+    const r = await checkDeps.fetch(`${FEDIZEN}/oauth/revoke`, {
+      method: 'POST', redirect: 'manual', cache: 'no-store', signal: AbortSignal.timeout(8000),
+      headers: { 'content-type': 'application/x-www-form-urlencoded', accept: 'application/json', 'user-agent': FEDIZEN_USER_AGENT },
+      body: new URLSearchParams({ token: value, token_type_hint: kind, client_id: app.client_id, client_secret: app.client_secret }),
+    });
+    await r.body?.cancel().catch(() => undefined);
+    return r.ok;
+  } catch { return false; }
+}
 
 export async function finishSigninCheck(
-  userId: string, email: string | null, code: string, state: string,
-): Promise<{ ok: true; answers: SigninCheckAnswers } | { ok: false; error: 'expired' | 'client' }> {
+  userId: string, sessionId: unknown, code: string, state: string,
+): Promise<{ ok: true; answers: SigninCheckAnswers } | { ok: false; error: 'expired' | 'client' | 'identity' }> {
   const db = await checkDeps.db();
-  const { data: st, error } = await db.from('fedizen_oauth_states').delete().eq('state', state).eq('user_id', userId).select('*').maybeSingle();
+  const st = await consumeOAuthState(db, userId, sessionId, state, 'check').catch(() => null);
   const age = st ? Date.now() - new Date(st.created_at).getTime() : NaN;
-  if (error || !st || !String(st.redirect_uri).endsWith(SIGNIN_CHECK_PATH) || !Number.isFinite(age) || age < 0 || age > MAX_AGE_MS) return { ok: false, error: 'expired' };
-  const client = await clientFor(st.redirect_uri).catch(() => null);
-  if (!client) return { ok: false, error: 'client' };
-  const { app } = client;
+  if (!st || !Number.isFinite(age) || age < 0 || age > MAX_AGE_MS) return { ok: false, error: 'expired' };
+  const expected = await checkDeps.expectedSubject(userId).catch(() => null);
+  if (!expected) return { ok: false, error: 'identity' };
+  // A callback never registers a replacement app; that couldn't be the code's issuer.
+  const app = await storedClient(st.redirect_uri).catch(() => null);
+  if (!app) return { ok: false, error: 'client' };
 
   const answers: SigninCheckAnswers = {
-    tokenEndpoint: 'unreachable', accessToken: false, idToken: false, idTokenCheck: 'absent', scopeGranted: 'not-stated', refreshToken: false,
-    restVerifyCredentials: false, restHome: false, graphqlMe: false, sameAccountByUsername: null, subIsAccountId: null,
-    matchesConnectedAccount: null, emailInIdToken: false, emailVerified: null, revoked: false, sessionMinted: null,
+    tokenEndpoint: 'unreachable', accessToken: false, bearerToken: false, idToken: false, idTokenCheck: 'absent',
+    scopeGranted: 'not-stated', refreshToken: false, matchesSignedInSubject: null, userInfoSubjectMatches: null,
+    restVerifyCredentials: false, restHome: false, graphqlMe: false, sameAccountByUsername: null,
+    subMatchesRestAccountId: null, subMatchesGraphqlAccountId: null, restAndGraphqlSameId: null,
+    matchesConnectedAccount: null, emailInIdToken: false, emailVerified: null, revoked: false,
   };
   const r = await checkDeps.fetch(FEDIZEN_OIDC.token, {
     method: 'POST', redirect: 'manual', cache: 'no-store', signal: AbortSignal.timeout(10_000),
@@ -141,74 +189,79 @@ export async function finishSigninCheck(
     body: new URLSearchParams({ grant_type: 'authorization_code', code, redirect_uri: st.redirect_uri, code_verifier: st.code_verifier, client_id: app.client_id, client_secret: app.client_secret }),
   }).catch(() => null);
   if (!r) return { ok: true, answers };
-  const grant = r.ok ? await json(r) : (await r.body?.cancel().catch(() => undefined), null);
+  const grant = await json(r);
   answers.tokenEndpoint = grant ? 'ok' : 'refused';
   if (!grant) return { ok: true, answers };
 
-  const access = typeof grant.access_token === 'string' && grant.access_token.length < 8192 ? grant.access_token : null;
-  const idToken = typeof grant.id_token === 'string' ? grant.id_token : null;
+  const access = token(grant.access_token), refresh = token(grant.refresh_token);
+  const jwt = typeof grant.id_token === 'string' ? grant.id_token : null;
   answers.accessToken = !!access;
-  answers.idToken = !!idToken;
-  answers.refreshToken = typeof grant.refresh_token === 'string' && !!grant.refresh_token;
-  if (typeof grant.scope === 'string') {
+  answers.bearerToken = !!access && typeof grant.token_type === 'string' && grant.token_type.toLowerCase() === 'bearer';
+  answers.idToken = !!jwt;
+  answers.refreshToken = !!refresh;
+  if (typeof grant.scope === 'string' && grant.scope.length <= 512) {
     const got = new Set(grant.scope.split(/\s+/));
-    answers.scopeGranted = ['openid', 'read', 'write', 'follow'].every(s => got.has(s)) ? 'all' : 'partial';
+    answers.scopeGranted = SINGLE_SIGNIN_SCOPE.split(' ').every(s => got.has(s)) ? 'all' : 'partial';
   }
-  let claims: { sub: string; preferred_username?: string; email?: string; email_verified?: boolean } | null = null;
-  if (idToken) {
-    const v = await verifyIdToken(idToken, { clientId: app.client_id, nonce: await nonceFor(st.code_verifier) });
+  try {
+    if (!jwt) return { ok: true, answers };
+    const v = await verifyIdToken(jwt, { clientId: app.client_id, nonce: await nonceFor(st.code_verifier), accessToken: access });
     answers.idTokenCheck = v.ok ? 'valid' : v.problem;
-    if (v.ok) claims = v.claims;
-  }
-  if (claims) {
+    if (!v.ok) return { ok: true, answers };
+    const claims = v.claims;
+    answers.matchesSignedInSubject = claims.sub === expected;
     answers.emailInIdToken = typeof claims.email === 'string' && !!claims.email;
     answers.emailVerified = typeof claims.email_verified === 'boolean' ? claims.email_verified : null;
-  }
+    // Do not fetch private Home for a different provider subject or an invalid
+    // or unrecognized access token. Identity metadata is checked before Home.
+    if (!answers.matchesSignedInSubject || !access || !answers.bearerToken) return { ok: true, answers };
 
-  if (access) {
     const bearer = { authorization: `Bearer ${access}`, accept: 'application/json', 'user-agent': FEDIZEN_USER_AGENT };
     const get = (path: string) => checkDeps.fetch(`${FEDIZEN}${path}`, { headers: bearer, redirect: 'manual', cache: 'no-store', signal: AbortSignal.timeout(10_000) }).catch(() => null);
-    const [me, homeOk, gql] = await Promise.all([
+    const [info, me, gql] = await Promise.all([
+      get('/openid/userinfo'),
       get('/api/v1/accounts/verify_credentials'),
-      checkDeps.readHome(access).catch(() => false),
       checkDeps.fetch(`${FEDIZEN}/api/graphql`, {
         method: 'POST', redirect: 'manual', cache: 'no-store', signal: AbortSignal.timeout(10_000),
         headers: { ...bearer, 'content-type': 'application/json' }, body: JSON.stringify({ query: 'query AtlasSigninCheck { me { accountId } }' }),
       }).catch(() => null),
     ]);
-    const account = me?.ok ? await json(me, 65_536) : null;
-    answers.restVerifyCredentials = !!account && typeof account.id === 'string';
-    answers.restHome = homeOk;
-    const g = gql?.ok ? await json(gql) : null;
-    const meData = g && typeof g.data === 'object' && g.data ? (g.data as { me?: { accountId?: unknown } }).me : null;
-    answers.graphqlMe = typeof meData?.accountId === 'string' && !!meData.accountId;
-    if (account && claims) {
-      answers.sameAccountByUsername = !!claims.preferred_username && localName(claims.preferred_username) === localName(account.username ?? account.acct);
-      answers.subIsAccountId = claims.sub === account.id || (typeof meData?.accountId === 'string' && claims.sub === meData.accountId);
+    const [userInfo, account, g] = await Promise.all([info ? json(info) : null, me ? json(me) : null, gql ? json(gql) : null]);
+    const infoSub = id(userInfo?.sub);
+    const restId = id(account?.id);
+    const gqlData = g && !g.errors && typeof g.data === 'object' && g.data ? (g.data as { me?: { accountId?: unknown } }).me : null;
+    const gqlId = id(gqlData?.accountId);
+    answers.userInfoSubjectMatches = infoSub === null ? null : infoSub === claims.sub;
+    answers.restVerifyCredentials = restId !== null;
+    answers.graphqlMe = gqlId !== null;
+    answers.subMatchesRestAccountId = restId === null ? null : restId === claims.sub;
+    answers.subMatchesGraphqlAccountId = gqlId === null ? null : gqlId === claims.sub;
+    answers.restAndGraphqlSameId = restId && gqlId ? restId === gqlId : null;
+    const apiName = localName(account?.acct ?? account?.username), oidcName = localName(claims.preferred_username);
+    answers.sameAccountByUsername = apiName && oidcName ? apiName === oidcName : null;
+    if (restId) {
+      const { data: conn, error } = await db.from('fedizen_connections').select('account_handle').eq('user_id', userId).maybeSingle();
+      const linked = error ? null : localName(conn?.account_handle);
+      answers.matchesConnectedAccount = linked && apiName ? linked === apiName : null;
     }
-    if (account) {
-      const { data: conn } = await db.from('fedizen_connections').select('account_handle').eq('user_id', userId).maybeSingle();
-      answers.matchesConnectedAccount = conn?.account_handle ? localName(conn.account_handle) === localName(account.acct ?? account.username) : null;
+    // The same-signed-in subject must also be bound to the resource bearer
+    // by UserInfo or the REST account ID itself. GraphQL accountId alone may
+    // identify an account with several personas, so it is not REST Home proof.
+    if (restId && answers.userInfoSubjectMatches !== false &&
+        (answers.userInfoSubjectMatches === true || answers.subMatchesRestAccountId === true)) {
+      answers.restHome = await checkDeps.readHome(access).catch(() => false);
     }
-    // Never keep the check's grant: revoke it now (RFC 7009).
-    const revoke = await checkDeps.fetch(`${FEDIZEN}/oauth/revoke`, {
-      method: 'POST', redirect: 'manual', cache: 'no-store', signal: AbortSignal.timeout(8000),
-      headers: { 'content-type': 'application/x-www-form-urlencoded', accept: 'application/json', 'user-agent': FEDIZEN_USER_AGENT },
-      body: new URLSearchParams({ token: access, token_type_hint: 'access_token', client_id: app.client_id, client_secret: app.client_secret }),
-    }).catch(() => null);
-    answers.revoked = !!revoke?.ok;
-    await revoke?.body?.cancel().catch(() => undefined);
-    if (typeof grant.refresh_token === 'string' && grant.refresh_token) {
-      const again = await checkDeps.fetch(`${FEDIZEN}/oauth/revoke`, {
-        method: 'POST', redirect: 'manual', cache: 'no-store', signal: AbortSignal.timeout(8000),
-        headers: { 'content-type': 'application/x-www-form-urlencoded', accept: 'application/json', 'user-agent': FEDIZEN_USER_AGENT },
-        body: new URLSearchParams({ token: grant.refresh_token, token_type_hint: 'refresh_token', client_id: app.client_id, client_secret: app.client_secret }),
-      }).catch(() => null);
-      answers.revoked = answers.revoked && !!again?.ok;
-      await again?.body?.cancel().catch(() => undefined);
-    }
+    return { ok: true, answers };
+  } catch {
+    return { ok: true, answers };
+  } finally {
+    // Always attempt cleanup, independently for both returned tokens, even
+    // on malformed ID tokens, wrong identity, or later probe/storage failure.
+    const revoked = await Promise.all([
+      access ? revokeCheckToken(access, 'access_token', app) : null,
+      refresh ? revokeCheckToken(refresh, 'refresh_token', app) : null,
+    ]);
+    answers.revoked = (!!access || !!refresh) && revoked.every(v => v !== false);
+    console.info('Fedizen single sign-in check', answers);
   }
-  if (email) answers.sessionMinted = await checkDeps.mintSession(email).catch(() => false);
-  console.info('Fedizen single sign-in check', answers);
-  return { ok: true, answers };
 }

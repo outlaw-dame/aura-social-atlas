@@ -22,7 +22,7 @@ export const startSigninCheck = createServerFn({ method: 'POST' }).middleware([r
     if (!callback) return { url: null, error: 'origin' as const };
     const mod = await import('./fedizen-signin-check.server');
     const redirect = callback.replace(/\/fedizen\/callback$/, mod.SIGNIN_CHECK_PATH);
-    return mod.startSigninCheck(context.userId, redirect);
+    return mod.startSigninCheck(context.userId, redirect, context.claims.session_id);
   });
 
 export const finishSigninCheck = createServerFn({ method: 'POST' }).middleware([requireSupabaseAuth])
@@ -30,9 +30,7 @@ export const finishSigninCheck = createServerFn({ method: 'POST' }).middleware([
   .handler(async ({ data, context }) => {
     assertFedizenSessionIntent(data.expectedAtlasUserId, context.userId);
     if (!enabled()) return { ok: false as const, error: 'disabled' as const };
-    const claims = (context as { claims?: { email?: unknown } }).claims;
-    const email = typeof claims?.email === 'string' && claims.email ? claims.email : null;
     const { finishSigninCheck: finish } = await import('./fedizen-signin-check.server');
-    try { return await finish(context.userId, email, data.code, data.state); }
+    try { return await finish(context.userId, context.claims.session_id, data.code, data.state); }
     catch { return { ok: false as const, error: 'client' as const }; }
   });

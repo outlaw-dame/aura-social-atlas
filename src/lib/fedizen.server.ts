@@ -12,6 +12,8 @@ import { accountKey, accountReadEpoch, accountGrantEpoch, isCurrentReadEpoch, is
 import { forgetModeration } from './moderation-cache.server';
 import { localOwnerConnectionChanged } from './owner-connection-change.server';
 import { z } from 'zod';
+import { fedizenOAuthStateKey, fedizenOAuthStatePattern, validFedizenOAuthCallback, type FedizenOAuthPurpose } from './fedizen-oauth-state';
+import { capturedRequestSession } from '@/integrations/supabase/request-session.server';
 
 const b64url = (buf: ArrayBuffer | Uint8Array) => btoa(String.fromCharCode(...new Uint8Array(buf))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 const random = (n = 32) => b64url(crypto.getRandomValues(new Uint8Array(n)));
@@ -34,38 +36,8 @@ export class FedizenConnectError extends Error {
 }
 
 
-/**
- * Bounded JSON for the existing Fedizen REST and OAuth transports. All callers
- * use a trusted fixed endpoint; response data is untrusted until validated.
- * This implementation cancels both declared and streamed oversized bodies.
- */
-export async function readBoundedFedizenJson(response: Response, maxBytes: number): Promise<unknown> {
-  const length = response.headers.get('content-length');
-  if (length !== null && Number(length) > maxBytes) {
-    await response.body?.cancel().catch(() => {});
-    throw new Error('Fedizen response too large.');
-  }
-  if (!response.body) throw new Error('Missing Fedizen response body.');
-  const reader = response.body.getReader();
-  const chunks: Uint8Array[] = [];
-  let size = 0;
-  try {
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      size += value.byteLength;
-      if (size > maxBytes) throw new Error('Fedizen response too large.');
-      chunks.push(value);
-    }
-  } finally {
-    await reader.cancel().catch(() => {});
-    reader.releaseLock();
-  }
-  const bytes = new Uint8Array(size);
-  let offset = 0;
-  for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.byteLength; }
-  return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes)) as unknown;
-}
+import { readBoundedFedizenJson } from './fedizen-bounded-json';
+export { readBoundedFedizenJson } from './fedizen-bounded-json';
 
 export function parseFedizenOAuthApp(payload: unknown): { client_id: string; client_secret: string } | null {
   if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return null;
@@ -133,16 +105,18 @@ async function appFor(redirectUri: string) {
   return registered;
 }
 
-export async function startConnect(userId: string, redirectUri: string) {
+export async function startConnect(userId: string, redirectUri: string, sessionId: unknown) {
   const scope = requestedIngestionScope(ingestionConsentFor(userId, process.env));
   if (!scope) throw new FedizenConnectError('storage');
-  const app = await appFor(redirectUri);
   const state = random(24); const verifier = random(48);
+  const stateKey = await fedizenOAuthStateKey('connect', userId, sessionId, state);
+  if (!stateKey || !validFedizenOAuthCallback(redirectUri, 'connect')) throw new FedizenConnectError('storage');
+  const app = await appFor(redirectUri);
   const challenge = b64url(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(verifier)));
   const db = await admin().catch(() => { throw new FedizenConnectError('storage'); });
-  const { error: clearError } = await db.from('fedizen_oauth_states').delete().eq('user_id', userId);
+  const { error: clearError } = await db.from('fedizen_oauth_states').delete().eq('user_id', userId).like('redirect_uri', fedizenOAuthStatePattern('connect'));
   if (clearError) throw new FedizenConnectError('storage');
-  const { error: insertError } = await db.from('fedizen_oauth_states').insert({ state, user_id: userId, code_verifier: verifier, redirect_uri: redirectUri });
+  const { error: insertError } = await db.from('fedizen_oauth_states').insert({ state: stateKey, user_id: userId, code_verifier: verifier, redirect_uri: redirectUri });
   if (insertError) throw new FedizenConnectError('storage');
   const q = new URLSearchParams({ client_id: app.client_id, redirect_uri: redirectUri, response_type: 'code', scope, state, code_challenge: challenge, code_challenge_method: 'S256' });
   return `${FEDIZEN}/oauth/authorize?${q}`;
@@ -151,11 +125,16 @@ export async function startConnect(userId: string, redirectUri: string) {
 /** Consume exactly one authorization state belonging to the authenticated user.
  * The DELETE + RETURNING is a single database operation: no cross-user
  * deletion (IDOR) and no replay race between two callbacks. */
-export async function consumeOAuthState(db: Awaited<ReturnType<typeof admin>>, userId: string, state: string) {
+export async function consumeOAuthState(
+  db: Awaited<ReturnType<typeof admin>>, userId: string, sessionId: unknown, state: string, purpose: FedizenOAuthPurpose = 'connect',
+) {
+  const stateKey = await fedizenOAuthStateKey(purpose, userId, sessionId, state);
+  if (!stateKey) return null;
   const { data, error } = await db.from('fedizen_oauth_states')
-    .delete().eq('state', state).eq('user_id', userId).select('*').maybeSingle();
+    .delete().eq('state', stateKey).eq('user_id', userId)
+    .like('redirect_uri', fedizenOAuthStatePattern(purpose)).select('*').maybeSingle();
   if (error) throw new Error('Could not atomically consume Fedizen authorization state.');
-  return data;
+  return data && validFedizenOAuthCallback(data.redirect_uri, purpose) ? data : null;
 }
 
 
@@ -301,9 +280,9 @@ export async function redeemFedizenReadCode(
   }
 }
 
-export async function finishConnect(userId: string, code: string, state: string) {
+export async function finishConnect(userId: string, code: string, state: string, sessionId: unknown) {
   const db = await admin();
-  const st = await consumeOAuthState(db, userId, state);
+  const st = await consumeOAuthState(db, userId, sessionId, state);
   const age = st ? Date.now() - new Date(st.created_at).getTime() : NaN;
   if (!st || !Number.isFinite(age) || age < 0 || age > 15 * 60_000) return { ok: false as const, error: 'This connection link expired. Please try again.' };
   const app = await appFor(st.redirect_uri);
@@ -321,6 +300,11 @@ export async function finishConnect(userId: string, code: string, state: string)
   if (!handle) return { ok: false as const, error: 'Fedizen could not verify the connected account. Connect again.' };
   if (!ingestionConsentMatches(ingestionConsentFor(userId, process.env), handle, grant.scope))
     return { ok: false as const, error: 'The designated ingestion connection requires the configured account and an explicitly read-only grant.' };
+  // A delayed callback must not commit after its verified Atlas session has ended.
+  // This is a fresh request-session check, not cross-database linearizability.
+  const requestSession = capturedRequestSession(userId);
+  if (!requestSession || !(await requestSession()))
+    return { ok: false as const, error: 'Your sign-in session changed. Start again.' };
   // Lock this owner's grant before any storage lookup or upsert. Previous
   // handlers may hold an old bearer even after their 15-second cache entry
   // expired. They must not dispatch while we replace the connection.
@@ -460,6 +444,22 @@ export async function tokenFor(userId: string) {
   // A failed read isn't cached. Failed lookups never authorize a session.
   value.catch(() => { if (connections.get(userId) === entry) connections.delete(userId); });
   return value;
+}
+/** Only an actual settled, current database absence may be presented as disconnected.
+ * tokenFor intentionally also returns null during eviction, retirement and an
+ * in-flight connection change. These unknown states cannot authorize a read,
+ * but neither do they prove the durable grant has disappeared. */
+export function confirmedFedizenConnectionAbsence(entry: Pick<ConnectionEntry, 'until' | 'resolved'> | undefined, changing: boolean, now = Date.now()): boolean {
+  return !changing && !!entry && entry.until > now && entry.resolved === null;
+}
+export function fedizenConnectionUnavailable(): never {
+  throw new Error('Fedizen connection temporarily unavailable.');
+}
+export async function tokenForObservedConnection(userId: string): Promise<ConnectionValue> {
+  const conn = await tokenFor(userId);
+  if (conn) return conn;
+  if (confirmedFedizenConnectionAbsence(connections.get(userId), changingConnections.has(userId))) return null;
+  return fedizenConnectionUnavailable();
 }
 /** The Fedizen handle linked to this access token, from the connections read lately (tokenFor); null when unknown.
  *  For checks that an answer is this account's own (bonfire-status-batch.server.ts). Never the token itself. */
