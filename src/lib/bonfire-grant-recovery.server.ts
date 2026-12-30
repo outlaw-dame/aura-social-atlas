@@ -11,7 +11,7 @@ import { withOwnerReadDispatch } from './owner-read-dispatch.server';
 import { capturedRequestSession } from '@/integrations/supabase/request-session.server';
 import { accountKey, grantSha256, noteRateLimited, waitLeft } from './fedizen-rate-limit';
 import { fedizenInstanceBudget } from './fedizen-instance-budget';
-import { spendFedizenBudget, noteSharedFedizenRateLimited } from './fedizen-shared-budget.server';
+import { reserveFedizenBudget, spendFedizenBudget, noteSharedFedizenRateLimited } from './fedizen-shared-budget.server';
 
 const row = z.object({
   id: z.string().uuid(), created_at: z.string().datetime({offset:true}), scope: z.string().max(512),
@@ -53,13 +53,19 @@ export async function inspectTemporaryGrant(owner: string, sessionId: unknown, p
   return withOwnerReadDispatch(owner, grant, batch, async () => {
     if (!await batch.mayPublish() || !await verifyFedizenReadGrant(token, fetch, subject)) return 'unavailable';
     async function request(target?: string): Promise<ReturnType<typeof recoveryMatch> | 'missing' | 'denied' | 'unavailable'> {
-      if (!client || !batch || !await spendFedizenBudget('rest', fedizenInstanceBudget) ||
-          !await (target ? batch.mayWrite() : batch.mayPublish()) ||
-          waitLeft(key) > 0 || fedizenInstanceBudget.isCoolingDown()) throw Error('Unavailable');
-      const response = await fetch(FEDIZEN + '/api/v1/tokens' + (target ? '/' + target + '/invalidate' : '?limit=40'), {
-        method: target ? 'POST' : 'GET', redirect: 'manual', cache: 'no-store', signal: AbortSignal.timeout(6000),
-        headers: { authorization: 'Bearer ' + token, accept: 'application/json', 'user-agent': FEDIZEN_USER_AGENT },
-      });
+      if (!client || !batch) throw Error('Unavailable');
+      const slot = target ? null : await reserveFedizenBudget('rest', 'ordinary', fedizenInstanceBudget);
+      if (target ? !await spendFedizenBudget('rest', fedizenInstanceBudget) : !slot) return 'unavailable';
+      let response: Response;
+      try {
+        if (!await (target ? batch.mayWrite() : batch.mayPublish()) ||
+            waitLeft(key) > 0 || fedizenInstanceBudget.isCoolingDown()) throw Error('Unavailable');
+        slot?.commit();
+        response = await fetch(FEDIZEN + '/api/v1/tokens' + (target ? '/' + target + '/invalidate' : '?limit=40'), {
+          method: target ? 'POST' : 'GET', redirect: 'manual', cache: 'no-store', signal: AbortSignal.timeout(6000),
+          headers: { authorization: 'Bearer ' + token, accept: 'application/json', 'user-agent': FEDIZEN_USER_AGENT },
+        });
+      } finally { slot?.cancel(); }
       if (response.status === 429) await noteSharedFedizenRateLimited('rest', noteRateLimited(key, response.headers.get('retry-after')), fedizenInstanceBudget);
       if (response.status !== 200 || !response.headers.get('content-type')?.includes('application/json')) {
         await response.body?.cancel().catch(() => {});
