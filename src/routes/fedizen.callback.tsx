@@ -18,12 +18,12 @@ function Callback() {
   const [msg, setMsg] = useState('Connecting your Fedizen account…');
   useEffect(() => {
     if (loading || ran.current) return;
+    ran.current = true;
     const p = new URLSearchParams(window.location.search);
     const code = p.get('code'), state = p.get('state');
     window.history.replaceState(null, '', '/fedizen/callback');
     if (!user) { setMsg('Please sign in to Atlas first, then connect Fedizen again.'); return; }
     if (!code || !state) { setMsg(p.get('error') ? 'Fedizen access wasn’t allowed.' : 'This connection link is incomplete.'); return; }
-    ran.current = true;
     let back = '/feeds';
     try { back = safeReturnPath(sessionStorage.getItem(RETURN_KEY)); sessionStorage.removeItem(RETURN_KEY); } catch { /* storage unavailable */ }
     finish({ data: { code, state, expectedAtlasUserId: user.id } }).then(r => r.ok ? window.location.assign(back) : setMsg(r.error)).catch(() => setMsg('Something went wrong. Please try again.'));

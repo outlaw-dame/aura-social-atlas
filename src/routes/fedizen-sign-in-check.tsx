@@ -2,6 +2,7 @@ import { createFileRoute, notFound } from '@tanstack/react-router';
 import { useServerFn } from '@tanstack/react-start';
 import { useEffect, useRef, useState } from 'react';
 import { useAtlasAuth } from '@/components/social/AuthState';
+import { semanticSessionMarker } from '@/lib/semantic/session-fence';
 import { Button } from '@/components/ui/button';
 import { finishSigninCheck, getSigninCheckEnabled, startSigninCheck } from '@/lib/fedizen-signin-check.functions';
 import type { SigninCheckAnswers } from '@/lib/fedizen-signin-check.server';
@@ -19,17 +20,21 @@ const ROWS: { label: string; read: (a: SigninCheckAnswers) => [string, boolean |
   { label: 'Fedizen accepted identity and API scopes in one request', read: a => [a.tokenEndpoint === 'ok' ? 'yes' : a.tokenEndpoint, a.tokenEndpoint === 'ok'] },
   { label: 'One reply carried an access token and an ID token', read: a => [`access ${a.accessToken ? 'yes' : 'no'} · ID ${a.idToken ? 'yes' : 'no'}`, a.accessToken && a.idToken] },
   { label: 'ID token signature, issuer, audience, nonce and expiry', read: a => [a.idTokenCheck, a.idTokenCheck === 'valid'] },
-  { label: 'Scopes granted (openid, read, write, follow)', read: a => [a.scopeGranted, a.scopeGranted === 'all' ? true : a.scopeGranted === 'partial' ? false : null] },
+  { label: 'Scopes granted (openid, profile, email, read, write, follow)', read: a => [a.scopeGranted, a.scopeGranted === 'all' ? true : a.scopeGranted === 'partial' ? false : null] },
+  { label: 'Access token type is Bearer', read: a => [a.bearerToken ? 'yes' : 'no', a.bearerToken] },
+  { label: 'ID token subject matches the current Bonfire sign-in', read: a => [a.matchesSignedInSubject === null ? 'not checked' : a.matchesSignedInSubject ? 'yes' : 'no', a.matchesSignedInSubject] },
+  { label: 'UserInfo subject matches the ID token subject', read: a => [a.userInfoSubjectMatches === null ? 'not checked' : a.userInfoSubjectMatches ? 'yes' : 'no', a.userInfoSubjectMatches] },
   { label: 'The access token works on the Mastodon API (verify_credentials)', read: a => [a.restVerifyCredentials ? 'yes' : 'no', a.restVerifyCredentials] },
   { label: 'The access token reads Home (timelines/home)', read: a => [a.restHome ? 'yes' : 'no', a.restHome] },
   { label: 'The access token works on GraphQL (me)', read: a => [a.graphqlMe ? 'yes' : 'no', a.graphqlMe] },
   { label: 'ID token username = the API account', read: a => [a.sameAccountByUsername === null ? 'not checked' : a.sameAccountByUsername ? 'yes' : 'no', a.sameAccountByUsername] },
-  { label: 'ID token subject = the account id', read: a => [a.subIsAccountId === null ? 'not checked' : a.subIsAccountId ? 'yes' : 'no', a.subIsAccountId] },
+  { label: 'ID token subject = REST account ID', read: a => [a.subMatchesRestAccountId === null ? 'not checked' : a.subMatchesRestAccountId ? 'yes' : 'no', a.subMatchesRestAccountId] },
+  { label: 'ID token subject = GraphQL account ID', read: a => [a.subMatchesGraphqlAccountId === null ? 'not checked' : a.subMatchesGraphqlAccountId ? 'yes' : 'no', a.subMatchesGraphqlAccountId] },
+  { label: 'REST and GraphQL account IDs are equal', read: a => [a.restAndGraphqlSameId === null ? 'not checked' : a.restAndGraphqlSameId ? 'yes' : 'no', a.restAndGraphqlSameId] },
   { label: 'Same account as your current Fedizen connection', read: a => [a.matchesConnectedAccount === null ? 'no connection' : a.matchesConnectedAccount ? 'yes' : 'no', a.matchesConnectedAccount] },
   { label: 'Email in the ID token (verified)', read: a => [`${a.emailInIdToken ? 'yes' : 'no'}${a.emailVerified === null ? '' : a.emailVerified ? ' · verified' : ' · not verified'}`, a.emailInIdToken] },
   { label: 'Refresh token issued', read: a => [a.refreshToken ? 'yes' : 'no', a.refreshToken] },
   { label: 'Check grant revoked afterwards', read: a => [a.revoked ? 'yes' : 'no', a.revoked] },
-  { label: 'Atlas can mint a session on the server', read: a => [a.sessionMinted === null ? 'not checked' : a.sessionMinted ? 'yes' : 'no', a.sessionMinted] },
 ];
 
 const START_ERROR: Record<string, string> = {
@@ -37,41 +42,45 @@ const START_ERROR: Record<string, string> = {
   origin: 'This address can’t run the check.',
   registration: 'Fedizen didn’t register Atlas’s check client (neither /api/v1/apps nor /openid/register).',
   storage: 'Atlas couldn’t save the check’s sign-in state.',
+  identity: 'Sign in using the disposable Bonfire account before running this check.',
 };
 const FINISH_ERROR: Record<string, string> = {
   disabled: 'This check is switched off on this server.',
   expired: 'This check expired or was already used. Start again.',
   client: 'Atlas couldn’t finish the check.',
+  identity: 'The Bonfire sign-in identity could not be verified. Start again.',
 };
 
 function SigninCheckPage() {
-  const { user, loading } = useAtlasAuth();
+  const { user, session, loading } = useAtlasAuth();
+  const marker = user && session ? semanticSessionMarker(user.id, session.access_token) : null;
   const start = useServerFn(startSigninCheck);
   const finish = useServerFn(finishSigninCheck);
   const ran = useRef(false);
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState<string | null>(null);
-  const [answers, setAnswers] = useState<SigninCheckAnswers | null>(null);
+  const [result, setResult] = useState<{ owner: string; marker: string; answers: SigninCheckAnswers } | null>(null);
+  const answers = result && result.owner === user?.id && result.marker === marker ? result.answers : null;
 
   useEffect(() => {
-    if (loading || ran.current || !user) return;
+    if (loading || ran.current || !user || !marker) return;
     const p = new URLSearchParams(window.location.search);
     const code = p.get('code'), state = p.get('state'), err = p.get('error');
     if (!code && !err) return;
     ran.current = true;
     window.history.replaceState(null, '', '/fedizen-sign-in-check');
-    // Fedizen's own error words (e.g. invalid_scope) are what the check is for; they carry no secrets.
-    if (err) { setNote(`Fedizen answered: ${err.slice(0, 60)}${p.get('error_description') ? ` (${p.get('error_description')!.slice(0, 160)})` : ''}`); return; }
+    // Only allowlisted OAuth error codes are shown; never echo a provider's arbitrary description.
+    if (err) { setNote(['access_denied', 'invalid_scope', 'invalid_request', 'unauthorized_client', 'unsupported_response_type', 'server_error', 'temporarily_unavailable'].includes(err) ? `Fedizen answered: ${err}` : 'Fedizen refused the check.'); return; }
     setBusy(true);
     finish({ data: { code: code!, state: state ?? '', expectedAtlasUserId: user.id } })
-      .then(r => (r.ok ? setAnswers(r.answers) : setNote(FINISH_ERROR[r.error] ?? FINISH_ERROR.client)))
+      .then(r => (r.ok ? setResult({ owner: user.id, marker, answers: r.answers }) : setNote(FINISH_ERROR[r.error] ?? FINISH_ERROR.client)))
       .catch(() => setNote(FINISH_ERROR.client))
       .finally(() => setBusy(false));
-  }, [loading, user, finish]);
+  }, [loading, user, marker, finish]);
 
   const begin = async () => {
-    if (!user) return;
-    setBusy(true); setNote(null);
+    if (!user || !marker) return;
+    setBusy(true); setNote(null); setResult(null);
     try {
       const r = await start({ data: { origin: window.location.origin, expectedAtlasUserId: user.id } });
       if ('error' in r) { setNote(START_ERROR[r.error] ?? START_ERROR.storage); setBusy(false); } else window.location.assign(r.url);
@@ -81,7 +90,7 @@ function SigninCheckPage() {
   return (
     <main className="mx-auto max-w-2xl p-6 text-foreground">
       <h1 className="font-serif text-3xl">Single-step sign-in check</h1>
-      <p className="mt-2 text-sm text-muted-foreground">Staging only. Asks Fedizen once for both who you are and API access, answers yes or no, then revokes that grant. Nothing it receives is kept or shown.</p>
+      <p className="mt-2 text-sm text-muted-foreground">Staging only. Use a disposable Bonfire test account. This checks one consent for identity and API access, compares the provider subject with your current Bonfire sign-in, then attempts to revoke the temporary grant. No token or personal information is kept or shown.</p>
       {!loading && !user && <p className="mt-6 text-sm">Sign in to Atlas first.</p>}
       {user && <Button className="mt-6" disabled={busy} onClick={begin}>{busy ? 'Working…' : answers ? 'Run again' : 'Start the check'}</Button>}
       {note && <p role="alert" className="mt-4 text-sm">{note}</p>}
@@ -97,7 +106,7 @@ function SigninCheckPage() {
           </tbody>
         </table>
       )}
-      {answers && <p className="mt-4 text-xs text-muted-foreground">Run it a second time to see whether Fedizen remembers your consent (no consent screen the second time).</p>}
+      {answers && <p className="mt-4 text-xs text-muted-foreground">Run it a second time to test repeat consent. Refresh-token issuance is reported, not refresh rotation. A failed revocation means the temporary grant may still exist at Fedizen.</p>}
     </main>
   );
 }

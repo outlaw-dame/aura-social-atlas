@@ -4,7 +4,7 @@ import { useQueryClient } from '@tanstack/react-query';
 import { clearKeptFeeds } from '@/lib/kept-feeds';
 import { clearHomeCache } from '@/lib/home-timeline';
 import { supabase } from '@/integrations/supabase/client';
-import { readOAuthError } from '@/lib/bonfire-auth';
+import { shouldRouteBonfireSignInError } from '@/lib/bonfire-auth';
 import { observeSession } from '@/lib/auth-session';
 import { setSemanticSessionOwner,semanticSessionEpoch,semanticSessionMarker,semanticSessionCurrent } from '@/lib/semantic/session-fence';
 import {retireDiscoveryJournal} from './discovery-journal-fence';
@@ -48,7 +48,7 @@ export function AtlasAuthProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     // A failed OAuth round trip returns to the app origin with error params; show it on /auth.
-    if (window.location.pathname !== '/auth' && readOAuthError(window.location.href)) {
+    if (shouldRouteBonfireSignInError(window.location.href)) {
       window.location.replace(`/auth${window.location.search}${window.location.hash}`);
       return;
     }

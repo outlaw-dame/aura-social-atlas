@@ -6,6 +6,7 @@
  * Server only. Nothing here logs or returns a token or a claim value; callers get booleans and fixed reasons.
  */
 import { FEDIZEN } from './fedizen-feed';
+import { readBoundedFedizenJson } from './fedizen-bounded-json';
 
 export const FEDIZEN_OIDC = {
   issuer: FEDIZEN,
@@ -36,8 +37,8 @@ export async function nonceFor(verifier: string): Promise<string> {
 export type Jwk = { kty?: string; kid?: string; alg?: string; crv?: string; n?: string; e?: string; x?: string; y?: string; use?: string };
 export type IdTokenProblem =
   | 'malformed' | 'unsupported-alg' | 'unknown-key' | 'bad-signature'
-  | 'issuer' | 'audience' | 'azp' | 'expired' | 'issued-in-future' | 'nonce' | 'no-subject';
-export type IdTokenClaims = { sub: string; preferred_username?: string; email?: string; email_verified?: boolean; iss: string; aud: string | string[]; exp: number; iat?: number; nonce?: string; azp?: string };
+  | 'issuer' | 'audience' | 'azp' | 'expired' | 'issued-in-future' | 'issued-at' | 'not-yet-valid' | 'nonce' | 'no-subject' | 'access-token-hash';
+export type IdTokenClaims = { sub: string; preferred_username?: string; email?: string; email_verified?: boolean; iss: string; aud: string | string[]; exp: number; iat?: number; nbf?: number; nonce?: string; azp?: string; at_hash?: string };
 
 const ALGS = {
   RS256: { kty: 'RSA', importAs: { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' }, verifyAs: { name: 'RSASSA-PKCS1-v1_5' } },
@@ -51,10 +52,10 @@ export const oidcDeps = { fetch: (u: string, i?: RequestInit) => fetch(u, i), no
 async function fedizenKeys(force = false): Promise<Jwk[]> {
   if (!force && jwksCache && oidcDeps.now() - jwksCache.at < 600_000) return jwksCache.keys;
   const r = await oidcDeps.fetch(FEDIZEN_OIDC.jwks, { headers: { accept: 'application/json' }, redirect: 'manual', cache: 'no-store', signal: AbortSignal.timeout(8000) });
-  if (!r.ok) throw new Error('jwks unavailable');
-  const text = await r.text();
-  if (text.length > 262_144) throw new Error('jwks too large');
-  const body = JSON.parse(text) as { keys?: unknown };
+  if (!r.ok) { await r.body?.cancel().catch(() => undefined); throw new Error('jwks unavailable'); }
+  const value = await readBoundedFedizenJson(r, 262_144);
+  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('invalid jwks');
+  const body = value as { keys?: unknown };
   const keys = Array.isArray(body.keys) ? (body.keys.filter(k => k && typeof k === 'object') as Jwk[]).slice(0, 200) : [];
   jwksCache = { at: oidcDeps.now(), keys };
   return keys;
@@ -67,16 +68,17 @@ export const forgetFedizenKeys = () => { jwksCache = null; };
  */
 export async function verifyIdToken(
   idToken: string,
-  expected: { clientId: string; nonce: string },
+  expected: { clientId: string; nonce: string; accessToken?: string | null },
 ): Promise<{ ok: true; claims: IdTokenClaims } | { ok: false; problem: IdTokenProblem }> {
   const parts = typeof idToken === 'string' && idToken.length < 16_384 ? idToken.split('.') : [];
   if (parts.length !== 3) return { ok: false, problem: 'malformed' };
-  let header: { alg?: string; kid?: string; typ?: string }, claims: IdTokenClaims;
+  let header: { alg?: string; kid?: string; typ?: string; crit?: unknown; b64?: unknown }, claims: IdTokenClaims;
   try {
     header = JSON.parse(new TextDecoder().decode(fromB64url(parts[0])));
     claims = JSON.parse(new TextDecoder().decode(fromB64url(parts[1])));
   } catch { return { ok: false, problem: 'malformed' }; }
   if (!header || typeof header !== 'object' || !claims || typeof claims !== 'object') return { ok: false, problem: 'malformed' };
+  if (Array.isArray(header) || Array.isArray(claims) || header.crit !== undefined || header.b64 !== undefined) return { ok: false, problem: 'malformed' };
   const alg = header.alg === 'RS256' || header.alg === 'ES256' ? ALGS[header.alg] : null;
   if (!alg) return { ok: false, problem: 'unsupported-alg' };
 
@@ -103,12 +105,22 @@ export async function verifyIdToken(
 
   if (claims.iss !== FEDIZEN_OIDC.issuer) return { ok: false, problem: 'issuer' };
   const aud = Array.isArray(claims.aud) ? claims.aud : [claims.aud];
-  if (!aud.includes(expected.clientId)) return { ok: false, problem: 'audience' };
-  if (aud.length > 1 && claims.azp !== expected.clientId) return { ok: false, problem: 'azp' };
+  if (!aud.length || aud.some(a => typeof a !== 'string' || !a) || !aud.includes(expected.clientId)) return { ok: false, problem: 'audience' };
+  if ((aud.length > 1 || claims.azp !== undefined) && claims.azp !== expected.clientId) return { ok: false, problem: 'azp' };
   const now = oidcDeps.now() / 1000;
-  if (typeof claims.exp !== 'number' || claims.exp + 60 < now) return { ok: false, problem: 'expired' };
-  if (typeof claims.iat === 'number' && claims.iat > now + 300) return { ok: false, problem: 'issued-in-future' };
+  if (typeof claims.exp !== 'number' || !Number.isFinite(claims.exp) || claims.exp + 60 <= now) return { ok: false, problem: 'expired' };
+  if (typeof claims.iat !== 'number' || !Number.isFinite(claims.iat)) return { ok: false, problem: 'issued-at' };
+  if (claims.iat > now + 300) return { ok: false, problem: 'issued-in-future' };
+  if (claims.iat > claims.exp) return { ok: false, problem: 'issued-at' };
+  if (claims.nbf !== undefined && (typeof claims.nbf !== 'number' || !Number.isFinite(claims.nbf) || claims.nbf > now + 60)) return { ok: false, problem: 'not-yet-valid' };
   if (claims.nonce !== expected.nonce) return { ok: false, problem: 'nonce' };
-  if (typeof claims.sub !== 'string' || !claims.sub || claims.sub.length > 256) return { ok: false, problem: 'no-subject' };
+  if (typeof claims.sub !== 'string' || !claims.sub || claims.sub.length > 256 || /[\x00-\x1f\x7f]/.test(claims.sub)) return { ok: false, problem: 'no-subject' };
+  // In code flow at_hash is optional; if supplied, both supported JWS
+  // algorithms use the first 128 bits of SHA-256 of the access token.
+  if (claims.at_hash !== undefined) {
+    if (!expected.accessToken || typeof claims.at_hash !== 'string') return { ok: false, problem: 'access-token-hash' };
+    const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', enc.encode(expected.accessToken)));
+    if (claims.at_hash !== b64url(digest.slice(0, digest.length / 2))) return { ok: false, problem: 'access-token-hash' };
+  }
   return { ok: true, claims };
 }

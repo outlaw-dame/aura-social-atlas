@@ -45,8 +45,8 @@ export function useIsMe(acct: string | undefined) {
   const { user } = useAtlasAuth();
   const statusFn = useServerFn(getFedizenStatus);
   // Same query (key and function) as the rest of Atlas reads Fedizen's connection status with.
-  const status = useQuery({ queryKey: ['fedizen-status', user?.id], queryFn: () => statusFn(), enabled: !!user, staleTime: 60_000 });
-  const mine = fullAcct(status.data?.handle), theirs = fullAcct(acct);
+  const status = useQuery({ queryKey: ['fedizen-status', user?.id], queryFn: () => { if (!user) throw new Error('Atlas session unavailable'); return statusFn({ data: { expectedAtlasUserId: user.id } }); }, enabled: !!user, staleTime: 60_000 });
+  const mine = fullAcct(status.isSuccess ? status.data?.handle : undefined), theirs = fullAcct(acct);
   return !!mine && !!theirs && mine.toLowerCase() === theirs.toLowerCase();
 }
 

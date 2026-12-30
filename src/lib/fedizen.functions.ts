@@ -16,8 +16,8 @@ export const getFedizenViewer = createServerFn({ method: 'GET' })
   .inputValidator(d => z.object({ expectedAtlasUserId: z.string().uuid() }).parse(d))
   .handler(async ({ data, context }) => {
     assertFedizenSessionIntent(data.expectedAtlasUserId, context.userId);
-    const { tokenFor, readVerifiedFedizenViewer } = await import('./fedizen.server');
-    const connected = await tokenFor(context.userId);
+    const { tokenForObservedConnection, readVerifiedFedizenViewer } = await import('./fedizen.server');
+    const connected = await tokenForObservedConnection(context.userId);
     if (!connected) return { connected: false as const, viewer: null };
     const { ownerPersonalRead } = await import('./owner-personal-read.server');
     const authorized = await ownerPersonalRead(context.userId, connected, async () => {
@@ -45,16 +45,19 @@ export const getFedizenViewer = createServerFn({ method: 'GET' })
     return authorized.ok ? authorized.value : { connected: true as const, viewer: null };
   });
 
-export const getFedizenStatus = createServerFn({ method: 'GET' }).middleware([requireSupabaseAuth]).handler(async ({ context }) => {
-  const { tokenFor } = await import('./fedizen.server');
-  const t = await tokenFor(context.userId);
+export const getFedizenStatus = createServerFn({ method: 'GET' }).middleware([requireSupabaseAuth])
+  .inputValidator(d => z.object({ expectedAtlasUserId: z.string().uuid() }).strict().parse(d))
+  .handler(async ({ data, context }) => {
+  assertFedizenSessionIntent(data.expectedAtlasUserId, context.userId);
+  const { tokenForObservedConnection, fedizenConnectionUnavailable } = await import('./fedizen.server');
+  const t = await tokenForObservedConnection(context.userId);
   if (!t) return { connected: false, handle: null, canWrite: false, nativeReadEnabled: false };
   const { ownerPersonalRead } = await import('./owner-personal-read.server');
   const authorized = await ownerPersonalRead(context.userId, t, async () => ({
     connected: true, handle: t.account_handle ?? null, canWrite: hasScope(t.scope, 'write'),
     nativeReadEnabled: process.env['ATLAS_BONFIRE_NATIVE_GRAPHQL_READS'] === 'verified',
   }));
-  return authorized.ok ? authorized.value : { connected: false, handle: null, canWrite: false, nativeReadEnabled: false };
+  return authorized.ok ? authorized.value : fedizenConnectionUnavailable();
 });
 
 export const startFedizenConnect = createServerFn({ method: 'POST' }).middleware([requireSupabaseAuth])
@@ -73,7 +76,7 @@ export const startFedizenConnect = createServerFn({ method: 'POST' }).middleware
     );
     if (!redirect) return { url: null, error: 'This address can’t connect to Fedizen.' };
     const { startConnect, FedizenConnectError } = await import('./fedizen.server');
-    try { return { url: await startConnect(context.userId, redirect), error: null }; }
+    try { return { url: await startConnect(context.userId, redirect, context.claims.session_id), error: null }; }
     catch (e) {
       const known = e instanceof FedizenConnectError;
       // No raw Error.message, URL, client secret, grant or remote response.
@@ -100,7 +103,7 @@ export const finishFedizenConnect = createServerFn({ method: 'POST' }).middlewar
   .handler(async ({ data, context }) => {
     assertFedizenSessionIntent(data.expectedAtlasUserId, context.userId);
     const { finishConnect } = await import('./fedizen.server');
-    return finishConnect(context.userId, data.code, data.state);
+    return finishConnect(context.userId, data.code, data.state, context.claims.session_id);
   });
 
 export const disconnectFedizen = createServerFn({ method: 'POST' }).middleware([requireSupabaseAuth])
@@ -173,8 +176,8 @@ export const getFedizenHome = createServerFn({ method: 'GET' }).middleware([requ
   .inputValidator(d => z.object({ expectedAtlasUserId: z.string().uuid() }).parse(d))
   .handler(async ({ data, context }): Promise<FedizenHome> => {
   assertFedizenSessionIntent(data.expectedAtlasUserId, context.userId);
-  const { tokenFor, fedizenGet } = await import('./fedizen.server');
-  const t = await tokenFor(context.userId);
+  const { tokenForObservedConnection, fedizenGet } = await import('./fedizen.server');
+  const t = await tokenForObservedConnection(context.userId);
   if (!t) return { connected: false, accountHandle: null, nativeReadEnabled: false, posts: [], notices: [] };
   const { beginOwnerReadBatch } = await import('./fedizen-owner-batch-witness.server');
   const ownerBatch = await beginOwnerReadBatch(context.userId, t);

@@ -44,7 +44,7 @@ export function useThread(statusId: string | null, _seed?: FedizenPost) {
   const originFn = useServerFn(getOriginReplies);
   const statusFn = useServerFn(getFedizenStatus);
   // Same query as the rest of Atlas reads the connection with (useIsMe).
-  const status = useQuery({ queryKey: ['fedizen-status', user?.id], queryFn: () => statusFn(), enabled: !!user, staleTime: 60_000 });
+  const status = useQuery({ queryKey: ['fedizen-status', user?.id], queryFn: () => { if (!user) throw new Error('Atlas session unavailable'); return statusFn({ data: { expectedAtlasUserId: user.id } }); }, enabled: !!user, staleTime: 60_000 });
   const id = user?.id;
   // Reads in a row that didn't come back whole (Fedizen slow or refusing), for the retry pace.
   const failures = useRef(0);
@@ -71,7 +71,7 @@ export function useThread(statusId: string | null, _seed?: FedizenPost) {
   });
   const [sort, setSortState] = useState<ReplySort>(savedSort);
   const setSort = (s: ReplySort) => { setSortState(s); try { localStorage.setItem(SORT_KEY, s); } catch { /* per-device convenience only */ } };
-  const me = fullAcct(status.data?.handle)?.toLowerCase();
+  const me = fullAcct(status.isSuccess ? status.data?.handle : undefined)?.toLowerCase();
   const isMe = useCallback((p: FedizenPost) => !!me && fullAcct(p.acct ?? p.handle)?.toLowerCase() === me, [me]);
   const deleted = useSyncExternalStore(deletedPosts.subscribe, deletedPosts.snapshot, deletedPosts.snapshot);
 

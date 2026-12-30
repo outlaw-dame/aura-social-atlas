@@ -96,7 +96,7 @@ export function ComposeSheet({ opened, onClose, replyTo, onClosed }: {
       </Navbar>
       {!p.canPost ? <>
         <List strong inset><ListInput type="textarea" placeholder="What’s on your mind?" value={draft} onInput={(e: { target: HTMLTextAreaElement }) => setDraft(e.target.value)} resizable /></List>
-        <Block><p style={{ margin: 0, fontSize: 13, opacity: 0.6 }}>{p.connected ? 'Reconnect Fedizen so Atlas can post for you.' : 'Connect Fedizen to post. Until then this is a private draft.'}</p></Block>
+        <Block><p style={{ margin: 0, fontSize: 13, opacity: 0.6 }}>{p.connectionUnavailable ? 'Publishing is temporarily unavailable. Your draft remains private.' : p.connected ? 'Reconnect Fedizen so Atlas can post for you.' : 'Connect Fedizen to post. Until then this is a private draft.'}</p></Block>
       </> : <>
         {p.replyTo && <ReplyContext post={p.replyTo} phone />}
         {p.checkingAudience && <p className="px-4 text-xs text-muted-foreground" role="status">Checking who can see this post…</p>}

@@ -185,6 +185,7 @@ export function membershipLabel(g: Pick<Group, 'announcements' | 'joinMode'>, st
     case 'not-connected': return 'Connect Fedizen';
     case 'needs-permission': case 'expired': return 'Reconnect Fedizen';
     case 'loading': return g.announcements ? 'Follow' : 'Join';
+    case 'failed': return 'Try again';
     case 'member': return g.announcements ? 'Following' : 'Joined';
     case 'requested': return 'Requested';
     default:
