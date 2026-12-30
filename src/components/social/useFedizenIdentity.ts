@@ -4,7 +4,7 @@ import { useEffect } from 'react';
 import { semanticSessionMarker } from '@/lib/semantic/session-fence';
 import { useServerFn } from '@tanstack/react-start';
 import { getFedizenViewer, getRelayFollows } from '@/lib/fedizen.functions';
-import { fedizenIdentityPresentation, fedizenPortraitCacheKey, matchingFedizenPortrait, signedInThroughFedizen } from '@/lib/fedizen-viewer';
+import { fedizenIdentityPresentation, fedizenPortraitCacheKey, fedizenPortraitQueryOptions, matchingFedizenPortrait, signedInThroughFedizen } from '@/lib/fedizen-viewer';
 import { useAtlasAuth } from './AuthState';
 
 /**
@@ -38,13 +38,16 @@ export function useFedizenIdentity() {
   // the exact session and issuer subject. It never becomes a verified viewer.
   const marker = user && session ? semanticSessionMarker(user.id, session.access_token) : null;
   const portraitKey = fedizenPortraitCacheKey(user?.id, marker, user?.identities);
+  const portraitQuery = useQuery(fedizenPortraitQueryOptions(portraitKey));
   const portraitOwner = portraitKey?.[1], portraitSession = portraitKey?.[2], portraitSubject = portraitKey?.[3], portraitHandle = portraitKey?.[4];
   const disconnected = status === 'not-connected' || query.data?.connected === false;
   const portrait = viewer ? matchingFedizenPortrait(viewer, portraitKey) : null;
   useEffect(() => {
     if (!portraitOwner || !portraitSession || !portraitSubject || !portraitHandle) return;
     const key = ['fedizen-signin-portrait', portraitOwner, portraitSession, portraitSubject, portraitHandle] as const;
-    if (disconnected || (viewer && !portrait)) qc.removeQueries({ queryKey: key, exact: true });
+    if (disconnected || (viewer && !portrait)) {
+      if (qc.getQueryData(key) !== null) qc.setQueryData(key, null);
+    }
     else if (portrait) {
       // A scheduled observer effect must not repopulate a cache withdrawn
       // by disconnect or account replacement before it ran.
@@ -54,7 +57,8 @@ export function useFedizenIdentity() {
     }
   }, [qc, portraitOwner, portraitSession, portraitSubject, portraitHandle, disconnected, viewer, portrait]);
   const presentation = fedizenIdentityPresentation(viewer, user?.identities);
-  const rememberedPortrait = !viewer && !disconnected && portraitKey ? qc.getQueryData<string>(portraitKey) ?? null : null;
+  const rememberedPortrait = !viewer && !disconnected && portraitKey && portraitQuery.data
+    ? qc.getQueryData<string | null>(portraitKey) ?? null : null;
   // FediBuzz relays the account follows (hashtags' relays, followed behind the scenes): plumbing, not people, so the
   // following count Atlas shows leaves them out (src/lib/fedibuzz-follows.server.ts).
   const relaysFn = useServerFn(getRelayFollows);

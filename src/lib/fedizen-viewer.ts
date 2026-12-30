@@ -81,6 +81,17 @@ export function fedizenPortraitCacheKey(
   return ['fedizen-signin-portrait', owner, sessionMarker, sub, identity.handle.toLowerCase()];
 }
 
+/** A disabled observer keeps this memory alive while the account UI is mounted,
+ * without any provider request, focus refetch, retry, or polling. */
+export function fedizenPortraitQueryOptions(key: ReturnType<typeof fedizenPortraitCacheKey>) {
+  return {
+    queryKey: key ?? ['fedizen-signin-portrait', 'no-session'] as const,
+    queryFn: async (): Promise<string | null> => null,
+    enabled: false as const,
+    staleTime: Infinity,
+  };
+}
+
 /** Only a public avatar from the exact matching grant-verified actor may be
  * kept as the sign-in portrait. A current missing avatar is authoritative. */
 export function matchingFedizenPortrait(

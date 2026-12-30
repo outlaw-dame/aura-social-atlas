@@ -1,6 +1,7 @@
 import { describe, expect, test, beforeEach, afterEach } from 'bun:test';
 import { readFileSync } from 'node:fs';
-import { avatarFromVerifiedFedizenActor, fedizenIdentityPresentation, fedizenPortraitCacheKey, matchingFedizenPortrait, fedizenSignInIdentity, parseFedizenViewer, signedInThroughFedizen } from '../src/lib/fedizen-viewer';
+import { QueryClient, QueryObserver } from '@tanstack/react-query';
+import { avatarFromVerifiedFedizenActor, fedizenIdentityPresentation, fedizenPortraitCacheKey, fedizenPortraitQueryOptions, matchingFedizenPortrait, fedizenSignInIdentity, parseFedizenViewer, signedInThroughFedizen } from '../src/lib/fedizen-viewer';
 import { readVerifiedFedizenViewer, verifyFedizenReadGrant } from '../src/lib/fedizen.server';
 
 import { resetRateLimitState } from '../src/lib/fedizen-rate-limit';
@@ -115,6 +116,29 @@ describe('verified social identity presentation', () => {
     expect(fedizenPortraitCacheKey('owner-a', null, [identity])).toBeNull();
     expect(fedizenPortraitCacheKey('owner-a', 'session-a', [{ ...identity, identity_data: { ...identity.identity_data, sub: '' } }])).toBeNull();
     expect(fedizenPortraitCacheKey('owner-a', 'session-a', [identity, identity])).toBeNull();
+  });
+
+  test('disabled portrait observer holds memory across cache GC, never fetches, and retires on withdrawal', async () => {
+    const qc = new QueryClient({ defaultOptions: { queries: { gcTime: 10, retry: false } } });
+    const key = fedizenPortraitCacheKey('owner-a', 'session-a', [{ provider: 'custom:app-oidc', identity_data: {
+      iss: 'https://fedizen.net', sub: 'subject-a', preferred_username: 'reader',
+    } }])!;
+    let calls = 0;
+    const options = fedizenPortraitQueryOptions(key);
+    const observer = new QueryObserver(qc, { ...options, queryFn: async () => { calls++; return options.queryFn(); } });
+    const unsubscribe = observer.subscribe(() => {});
+    try {
+      qc.setQueryData(key, account.avatar);
+      await new Promise(resolve => setTimeout(resolve, 50));
+      expect(qc.getQueryData(key)).toBe(account.avatar);
+      expect(observer.getCurrentResult().data).toBe(account.avatar);
+      expect(calls).toBe(0);
+      qc.setQueryData(key, null);
+      expect(observer.getCurrentResult().data).toBeNull();
+      qc.removeQueries({ queryKey: ['fedizen-signin-portrait', 'owner-a'] });
+      expect(qc.getQueryData(key)).toBeUndefined();
+      expect(calls).toBe(0);
+    } finally { unsubscribe(); qc.clear(); }
   });
 
   test('account and profile surfaces never substitute Atlas-local social details', () => {
