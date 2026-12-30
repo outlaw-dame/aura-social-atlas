@@ -70,6 +70,7 @@ export function AtlasAuthProvider({ children }: { children: ReactNode }) {
         // remove the old optional query without starting any provider read.
         if(uid&&prior!==null&&semanticSessionEpoch(uid)!==prior){
           retireDiscoveryJournal(queryClient,uid);
+          queryClient.removeQueries({queryKey:['fedizen-signin-portrait',uid]});
           const key={queryKey:['spotlight-viewer',uid,'ingestion']};
           void queryClient.cancelQueries(key).catch(()=>undefined);
           queryClient.setQueriesData(key,{items:[],moderation:null});

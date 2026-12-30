@@ -1,6 +1,6 @@
 import { describe, expect, test, beforeEach, afterEach } from 'bun:test';
 import { readFileSync } from 'node:fs';
-import { avatarFromVerifiedFedizenActor, fedizenIdentityPresentation, fedizenSignInIdentity, parseFedizenViewer, signedInThroughFedizen } from '../src/lib/fedizen-viewer';
+import { avatarFromVerifiedFedizenActor, fedizenIdentityPresentation, fedizenPortraitCacheKey, matchingFedizenPortrait, fedizenSignInIdentity, parseFedizenViewer, signedInThroughFedizen } from '../src/lib/fedizen-viewer';
 import { readVerifiedFedizenViewer, verifyFedizenReadGrant } from '../src/lib/fedizen.server';
 
 import { resetRateLimitState } from '../src/lib/fedizen-rate-limit';
@@ -101,6 +101,22 @@ describe('verified social identity presentation', () => {
     expect(fedizenIdentityPresentation({ ...viewer, avatar: null }, [identity]).avatar).toBeNull();
   });
 
+  test('presentation portrait is isolated by session, OIDC stable subject, and matching handle', () => {
+    const identity = { provider: 'custom:app-oidc', identity_data: { iss: 'https://fedizen.net', sub: 'subject-a', preferred_username: 'reader' } };
+    const key = fedizenPortraitCacheKey('owner-a', 'session-a', [identity]);
+    expect(key).not.toBeNull();
+    const viewer = parseFedizenViewer(account)!;
+    expect(matchingFedizenPortrait(viewer, key)).toBe(account.avatar);
+    expect(matchingFedizenPortrait({ ...viewer, handle: '@other@fedizen.net' }, key)).toBeNull();
+    expect(matchingFedizenPortrait({ ...viewer, avatar: null }, key)).toBeNull();
+    expect(fedizenPortraitCacheKey('owner-b', 'session-a', [identity])).not.toEqual(key);
+    expect(fedizenPortraitCacheKey('owner-a', 'session-b', [identity])).not.toEqual(key);
+    expect(fedizenPortraitCacheKey('owner-a', 'session-a', [{ ...identity, identity_data: { ...identity.identity_data, sub: 'subject-b' } }])).not.toEqual(key);
+    expect(fedizenPortraitCacheKey('owner-a', null, [identity])).toBeNull();
+    expect(fedizenPortraitCacheKey('owner-a', 'session-a', [{ ...identity, identity_data: { ...identity.identity_data, sub: '' } }])).toBeNull();
+    expect(fedizenPortraitCacheKey('owner-a', 'session-a', [identity, identity])).toBeNull();
+  });
+
   test('account and profile surfaces never substitute Atlas-local social details', () => {
     const auth = readFileSync('src/components/social/AuthState.tsx', 'utf8');
     expect(auth).toContain(".select('featured_hashtags')");
@@ -109,6 +125,7 @@ describe('verified social identity presentation', () => {
     expect(auth).not.toContain('created_at');
     const hook = readFileSync('src/components/social/useFedizenIdentity.ts', 'utf8');
     expect(hook).toContain('fedizenIdentityPresentation(viewer, user?.identities)');
+    expect(hook).toContain('!viewer && !disconnected && portraitKey');
     expect(hook).not.toContain('profile?.display_name');
     expect(hook).not.toContain('avatarPreset');
     expect(hook).not.toContain('user?.email');
@@ -199,5 +216,7 @@ describe('verified social identity presentation', () => {
     const source = readFileSync('src/components/social/useFedizen.ts', 'utf8');
     expect(source).toContain("qc.cancelQueries({ queryKey: ['fedizen-viewer', id], exact: true })");
     expect(source).toContain("qc.setQueryData(['fedizen-viewer', id], { connected: false, viewer: null })");
+    expect(source).toContain("['fedizen-signin-portrait', id]");
+    expect(source).toContain("['fedizen-my-profile', id]");
   });
 });

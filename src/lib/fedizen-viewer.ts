@@ -65,6 +65,30 @@ export function parseFedizenViewer(payload: unknown): FedizenViewer | null {
 
 type ProviderIdentity = { provider: string; identity_data?: Record<string, unknown> };
 
+/** Memory-only portrait cache key: exact active Atlas session, Fedizen issuer
+ * subject, and canonical sign-in handle. Nothing here confers API access. */
+export function fedizenPortraitCacheKey(
+  owner: string | undefined, sessionMarker: string | null, identities: readonly ProviderIdentity[] | null | undefined,
+): readonly ['fedizen-signin-portrait', string, string, string, string] | null {
+  if (!owner || !sessionMarker) return null;
+  const matches = identities?.filter(i => i.provider === 'custom:app-oidc');
+  if (matches?.length !== 1) return null;
+  const claims = matches[0]?.identity_data;
+  const identity = fedizenSignInIdentity(identities);
+  const sub = claims?.sub;
+  if (!identity || claims?.iss !== 'https://fedizen.net' ||
+      typeof sub !== 'string' || !sub || sub.length > 256 || /[\x00-\x1f]/.test(sub)) return null;
+  return ['fedizen-signin-portrait', owner, sessionMarker, sub, identity.handle.toLowerCase()];
+}
+
+/** Only a public avatar from the exact matching grant-verified actor may be
+ * kept as the sign-in portrait. A current missing avatar is authoritative. */
+export function matchingFedizenPortrait(
+  viewer: Pick<FedizenViewer, 'handle' | 'avatar'>, key: ReturnType<typeof fedizenPortraitCacheKey>,
+): string | null {
+  return key && viewer.handle.toLowerCase() === key[4] ? httpsUrl(viewer.avatar) : null;
+}
+
 /**
  * Presentation only: use the one Fedizen OIDC identity supplied by Supabase,
  * never editable user_metadata, email, an Atlas profile, or a generated avatar.
