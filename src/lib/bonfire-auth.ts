@@ -1,6 +1,7 @@
 // Bonfire (Fedizen.net) sign-in helpers. Browser-safe, no secrets.
 // Identity sign-in only: the backend exchanges the code with Fedizen and
 // issues an Atlas session. Fedizen API tokens never reach the browser.
+import { fedizenOAuthStatePath } from './fedizen-oauth-state';
 
 /** Configured Supabase custom OIDC provider id (the "custom:" prefix is required). */
 export const BONFIRE_PROVIDER = 'custom:app-oidc' as const;
@@ -20,6 +21,14 @@ export function readOAuthError(href: string): OAuthError | null {
   const code = params.get('error_code') || params.get('error');
   if (!code) return null;
   return { code, description: params.get('error_description') || '' };
+}
+
+/** The two explicit delegated-consent callbacks own their OAuth errors.
+ * Do not turn a declined API consent into an apparent login failure. */
+export function shouldRouteBonfireSignInError(href: string): boolean {
+  const path = new URL(href).pathname;
+  return path !== '/auth' && path !== fedizenOAuthStatePath('connect') &&
+    path !== fedizenOAuthStatePath('check') && !!readOAuthError(href);
 }
 
 /** Plain-language message for sign-in failures; never echoes tokens. */

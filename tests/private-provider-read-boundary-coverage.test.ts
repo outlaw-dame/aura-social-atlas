@@ -103,7 +103,7 @@ describe('owner-private endpoint drift prevention', () => {
       for (const [idx, match] of routes.entries()) {
         const body=routeOf(source,match[1]);
         if (!body.includes('requireSupabaseAuth')) continue;
-        if (!/(?:tokenFor\(|connection\(context\.userId|fedizenGet\()/.test(body)) continue;
+        if (!/(?:tokenFor(?:ObservedConnection)?\(|connection\(context\.userId|fedizenGet\()/.test(body)) continue;
         expect(
           /ownerPersonalRead(?:<[^\n]*>)?\(context\.userId|beginOwnerReadBatch\(|verifiedNativeBonfireConnection\(/.test(body)
         ).toBe(true);
