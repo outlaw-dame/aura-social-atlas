@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from 'react';
 import { useAtlasAuth } from '@/components/social/AuthState';
 import { semanticSessionMarker } from '@/lib/semantic/session-fence';
 import { Button } from '@/components/ui/button';
-import { finishSigninCheck, getSigninCheckEnabled, startSigninCheck } from '@/lib/fedizen-signin-check.functions';
+import { recoverSigninCheck, finishSigninCheck, getSigninCheckEnabled, startSigninCheck } from '@/lib/fedizen-signin-check.functions';
 import type { SigninCheckAnswers } from '@/lib/fedizen-signin-check.server';
 
 const TITLE = 'Single-step sign-in check (staging) — Atlas';
@@ -53,9 +53,25 @@ const FINISH_ERROR: Record<string, string> = {
   identity: 'The Bonfire sign-in identity could not be verified. Start again.',
 };
 
+const recoveryMessage: Record<string, string> = {
+  missing: 'Fedizen returned 404 for the token list. Support is unconfirmed.',
+  denied: 'Fedizen denied token listing with this connection.',
+  unavailable: 'Unable to verify the connection or read the token list.',
+  connection: 'This check requires the original Bonfire connection.',
+  ambiguous: 'The grant does not match the incident uniquely. Nothing changed.',
+  incomplete: 'The list is incomplete. Nothing changed.',
+  unsupported: 'Fedizen returned an unfamiliar token list. Nothing changed.',
+  absent: 'No active access token for the diagnostic client was listed.',
+  removed: 'Fedizen accepted invalidation and the access token disappeared from the list.',
+  uncertain: 'Cleanup is unconfirmed. Inspect again before taking further action.',
+};
+
 function SigninCheckPage() {
   const { user, session, loading } = useAtlasAuth();
   const marker = user && session ? semanticSessionMarker(user.id, session.access_token) : null;
+  const recover = useServerFn(recoverSigninCheck);
+  const [inspection, setInspection] = useState<{ marker: string; owner: string; message: string; proof?: string } | null>(null);
+  const current = inspection && marker === inspection.marker && user?.id === inspection.owner ? inspection : null;
   const start = useServerFn(startSigninCheck);
   const finish = useServerFn(finishSigninCheck);
   const ran = useRef(false);
@@ -80,6 +96,19 @@ function SigninCheckPage() {
       .finally(() => setBusy(false));
   }, [loading, user, marker, finish]);
 
+  const inspect = async (proof?: string) => {
+    if (!user || !marker || busy) return;
+    setBusy(true); setInspection(null);
+    const scope = { marker, owner: user.id };
+    try {
+      const r = await recover({ data: { expectedAtlasUserId: user.id, proof } });
+      setInspection(typeof r === 'string'
+        ? { ...scope, message: recoveryMessage[r] ?? recoveryMessage.unavailable }
+        : { ...scope, proof: r.proof, message: 'One active access token matches the December 30 repeat check. Only this temporary token can be invalidated.' });
+    } catch { setInspection({ ...scope, message: recoveryMessage.uncertain }); }
+    finally { setBusy(false); }
+  };
+
   const begin = async () => {
     if (!user || !marker) return;
     setBusy(true); setNote(null); setResult(null);
@@ -94,6 +123,13 @@ function SigninCheckPage() {
       <h1 className="font-serif text-3xl">Single-step sign-in check</h1>
       <p className="mt-2 text-sm text-muted-foreground">Staging only. Use a disposable Bonfire test account. This checks one consent for identity and API access, compares the provider subject with your current Bonfire sign-in, then attempts to revoke the temporary grant. No token or personal information is kept or shown.</p>
       {!loading && !user && <p className="mt-6 text-sm">Sign in to Atlas first.</p>}
+      {user && marker && <section className="my-6 space-y-3 rounded-lg border p-4">
+        <h2 className="font-medium">December 30 temporary grant</h2>
+        <p className="text-sm">Inspect the existing connection without starting another consent. The list covers active access tokens only. Refresh token status remains unknown.</p>
+        <Button variant="outline" disabled={busy} onClick={() => void inspect()}>Inspect temporary grant</Button>
+        {current && <p role="status" className="text-sm">{current.message}</p>}
+        {current?.proof && <Button disabled={busy} onClick={() => void inspect(current.proof)}>Invalidate temporary access token</Button>}
+      </section>}
       {user && <Button className="mt-6" disabled={busy || answers?.revoked === false} onClick={begin}>{busy ? 'Working…' : answers ? 'Run again' : 'Start the check'}</Button>}
       {note && <p role="alert" className="mt-4 text-sm">{note}</p>}
       {answers && (
@@ -110,7 +146,7 @@ function SigninCheckPage() {
       )}
       {answers && (answers.revoked
         ? <p className="mt-4 text-xs text-muted-foreground">You can now test repeat consent. This check does not test refresh rotation.</p>
-        : <p role="alert" className="mt-4 text-sm">Stop testing. Cleanup is unconfirmed. Check the disposable account’s authorized apps on Fedizen for “Atlas sign-in check” before trying again.</p>)}
+        : <p role="alert" className="mt-4 text-sm">Stop testing. Cleanup is unconfirmed. Do not start another consent until the temporary grant is reviewed.</p>)}
     </main>
   );
 }
