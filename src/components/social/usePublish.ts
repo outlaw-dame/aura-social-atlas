@@ -81,8 +81,10 @@ export function usePublish() {
   const upload = useServerFn(uploadFedizenMedia), post = useServerFn(postOnFedizen), createFn = useServerFn(createPostOnFedizen), circleFn = useServerFn(createCirclePostOnFedizen), attachGif = useServerFn(attachGifOnFedizen);
   const gifsFn = useServerFn(getGifsEnabled);
   const audienceOf = usePostAudience();
-  const status = useQuery({ queryKey: ['fedizen-status', user?.id], queryFn: () => statusFn(), enabled: !!user, staleTime: 60_000 });
-  const canPost = !!status.data?.connected && !!status.data?.canWrite;
+  const status = useQuery({ queryKey: ['fedizen-status', user?.id], queryFn: () => { if (!user) throw new Error('Atlas session unavailable'); return statusFn({ data: { expectedAtlasUserId: user.id } }); }, enabled: !!user, staleTime: 60_000 });
+  const canPost = status.isSuccess && !!status.data?.connected && !!status.data?.canWrite;
+  const connectionUnavailable = !!user && !status.isSuccess;
+  const currentHandle = status.isSuccess ? status.data?.handle : undefined;
   const limitsQ = useQuery({ queryKey: ['fedizen-compose-limits', user?.id], queryFn: () => limitsFn({ data: { expectedAtlasUserId: user!.id } }), enabled: !!user && canPost, staleTime: 3_600_000 });
   const limits = limitsQ.data ?? DEFAULT_LIMITS;
   const gifsQ = useQuery({ queryKey: ['gifs-enabled'], queryFn: () => gifsFn(), enabled: !!user && canPost, staleTime: 3_600_000 });
@@ -191,7 +193,7 @@ export function usePublish() {
   const broken = media.some(m => m.state === 'failed');
   const length = [...text].length;
   // A reply that's only the handles it starts with says nothing yet.
-  const replyLead = replyTo ? replyMentions(replyTo, status.data?.handle).trim() : '';
+  const replyLead = replyTo ? replyMentions(replyTo, currentHandle).trim() : '';
   const hasText = text.trim().length > 0 && (!replyTo || text.trim() !== replyLead);
   const ready = canPost && !sending && !checkingAudience && !busy && !broken && (hasText || media.length > 0 || !!poll) && pollValid && length <= limits.maxChars && (!cwOn || warning.length > 0);
   const startPoll = () => { if (media.length || quote || GRAPH_ONLY.has(audience)) return; setPollRaw({ options: ['', ''], expiresIn: POLL_DURATIONS[5].seconds, multiple: false }); };
@@ -203,7 +205,7 @@ export function usePublish() {
   const startReply = (p: FedizenPost) => {
     reset();
     setReplyToRaw(p);
-    setText(replyMentions(p, status.data?.handle));
+    setText(replyMentions(p, currentHandle));
     if (p.cw?.trim()) { setCw(p.cw.trim().slice(0, MAX_CW)); setCwOn(true); }
     if (canReplyToPost(p)) { replyAudience(p); return; }
     // A card that came without its audience: the composer opens at once, and Fedizen is asked who can see the post.
@@ -288,7 +290,7 @@ export function usePublish() {
   };
 
   return {
-    signedIn: !!user, canPost, connected: !!status.data?.connected, limits,
+    signedIn: !!user, canPost, connected: status.isSuccess && !!status.data?.connected, connectionUnavailable, limits,
     text, setText, cw, setCw, cwOn, setCwOn, audience, setAudience, quote, setQuote, replyTo, startReply, checkingAudience,
     audiences: AUDIENCES.filter(a => (!replyTo || canReplyTo(a.id)) && (!quote || QUOTABLE.has(a.id)) && !(poll && GRAPH_ONLY.has(a.id)) && (a.id !== 'circle' || circles.length > 0 || audience === 'circle') && (a.id !== 'saved' || savedAudiences.length > 0 || audience === 'saved')),
     circles, circleId, setCircleId, savedAudiences, savedAudienceId, setSavedAudienceId,

@@ -45,7 +45,10 @@ export const getFedizenViewer = createServerFn({ method: 'GET' })
     return authorized.ok ? authorized.value : { connected: true as const, viewer: null };
   });
 
-export const getFedizenStatus = createServerFn({ method: 'GET' }).middleware([requireSupabaseAuth]).handler(async ({ context }) => {
+export const getFedizenStatus = createServerFn({ method: 'GET' }).middleware([requireSupabaseAuth])
+  .inputValidator(d => z.object({ expectedAtlasUserId: z.string().uuid() }).strict().parse(d))
+  .handler(async ({ data, context }) => {
+  assertFedizenSessionIntent(data.expectedAtlasUserId, context.userId);
   const { tokenForObservedConnection, fedizenConnectionUnavailable } = await import('./fedizen.server');
   const t = await tokenForObservedConnection(context.userId);
   if (!t) return { connected: false, handle: null, canWrite: false, nativeReadEnabled: false };

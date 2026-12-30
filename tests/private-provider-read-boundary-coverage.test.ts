@@ -30,7 +30,7 @@ const confidential = {
   'src/lib/intelligence.functions.ts': ['followingAmong'],
 };
 const noBrowserIntent = new Set([
-  'getFedizenViewer','getFedizenStatus','getInstanceTranslationSupport',
+  'getInstanceTranslationSupport',
 ]);
 const sessionBoundRoutes = new Set(['verifyPublicTranslationPost','translateWithInstance','followingAmong']);
 
@@ -123,6 +123,22 @@ describe('owner-private endpoint drift prevention', () => {
     for (const key of ['fedizen-my-activity', 'fedizen-my-groups']) {
       expect(disconnect).toContain(`['${key}', id]`);
     }
+  });
+
+  test('connection-status requests carry the initiating owner and stale error data cannot authorize client controls', () => {
+    const server=readFileSync('src/lib/fedizen.functions.ts','utf8');
+    const body=routeOf(server,'getFedizenStatus');
+    expect(body).toContain('expectedAtlasUserId: z.string().uuid()');
+    expect(body).toContain('assertFedizenSessionIntent(data.expectedAtlasUserId, context.userId)');
+    expect(body).toContain('fedizenConnectionUnavailable()');
+    for (const file of ['useGroups.ts','useThread.ts','usePublish.ts','useFediProfile.ts','useIntelligence.tsx','ConversationParts.tsx']) {
+      const source=readFileSync('src/components/social/'+file,'utf8');
+      expect(source).toContain('statusFn({ data: { expectedAtlasUserId: user.id } })');
+    }
+    expect(readFileSync('src/components/social/usePublish.ts','utf8')).toContain('const canPost = status.isSuccess &&');
+    const disconnect=readFileSync('src/components/social/useFedizen.ts','utf8');
+    expect(disconnect).toContain("qc.cancelQueries({ queryKey: ['fedizen-status', id], exact: true })");
+    expect(disconnect).toContain("qc.setQueryData(['fedizen-status', id], { connected: false");
   });
 
   test('provider-wide revision contract is present on main but never falsely marked implemented', () => {

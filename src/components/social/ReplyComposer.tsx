@@ -38,7 +38,7 @@ export function ReplyComposer({ post, onClose, aboveArticle = false }: { post: F
         </DialogHeader>
         {publish.canPost
           ? <ElevatedComposerLayer.Provider value={aboveArticle}><PostComposer publish={publish} inputRef={field} onPosted={() => onClose()} /></ElevatedComposerLayer.Provider>
-          : <p className="p-4 text-sm text-muted-foreground">{publish.connected ? 'Reconnect Fedizen so Atlas can reply for you.' : 'Connect Fedizen to reply.'}</p>}
+          : <p className="p-4 text-sm text-muted-foreground">{publish.connectionUnavailable ? 'Replying is temporarily unavailable.' : publish.connected ? 'Reconnect Fedizen so Atlas can reply for you.' : 'Connect Fedizen to reply.'}</p>}
       </>}
     </DialogContent>
   </Dialog>;

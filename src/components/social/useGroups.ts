@@ -46,9 +46,9 @@ export function useGroupMembership(g: Group | null | undefined) {
   const qc = useQueryClient();
   const statusFn = useServerFn(getFedizenStatus), getFn = useServerFn(getMemberships), setFn = useServerFn(setGroupMembership), startFn = useServerFn(startFedizenConnect);
   const [error, setError] = useState<string | null>(null);
-  const status = useQuery({ queryKey: ['fedizen-status', user?.id], queryFn: () => statusFn(), enabled: !!user, staleTime: 60_000 });
+  const status = useQuery({ queryKey: ['fedizen-status', user?.id], queryFn: () => { if (!user) throw new Error('Atlas session unavailable'); return statusFn({ data: { expectedAtlasUserId: user.id } }); }, enabled: !!user, staleTime: 60_000 });
   const key = ['group-membership', user?.id, g?.id];
-  const m = useQuery({ queryKey: key, queryFn: () => getFn({ data: { ids: [g!.id], expectedAtlasUserId: user!.id } }), enabled: !!user && !!g && !!status.data?.connected, staleTime: 30_000 });
+  const m = useQuery({ queryKey: key, queryFn: () => getFn({ data: { ids: [g!.id], expectedAtlasUserId: user!.id } }), enabled: !!user && !!g && status.isSuccess && !!status.data?.connected, staleTime: 30_000 });
   const toggle = useMutation({
     mutationFn: (on: boolean) => setFn({ data: { id: g!.id, action: actionFor(g!), on, expectedAtlasUserId: user!.id } }),
     onMutate: () => setError(null),
@@ -72,10 +72,11 @@ export function useGroupMembership(g: Group | null | undefined) {
   const membership: Membership | undefined = m.data?.ok ? m.data.memberships[g?.id ?? ''] ?? 'none' : undefined;
   const state: MembershipProblem | Membership | 'loading' =
     !user ? 'signed-out'
+      : status.isError ? 'failed'
       : status.isLoading ? 'loading'
       : !status.data?.connected ? 'not-connected'
       : !status.data.canWrite ? 'needs-permission'
       : m.data && !m.data.ok ? (m.data.reason === 'failed' ? 'none' : m.data.reason)
       : membership ?? 'loading';
-  return { state, busy: toggle.isPending, error, join: () => toggle.mutate(true), leave: () => toggle.mutate(false), connect };
+  return { state, busy: toggle.isPending, error: status.isError ? 'Bonfire group access is temporarily unavailable.' : error, retryStatus: () => void status.refetch({ cancelRefetch: false }), join: () => toggle.mutate(true), leave: () => toggle.mutate(false), connect };
 }

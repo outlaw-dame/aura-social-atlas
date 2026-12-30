@@ -112,7 +112,7 @@ function FedizenAcceptancePage() {
     const data = { expectedAtlasUserId: userId };
     try {
       const evidence = await auditPrivateReads([
-        { label: 'Fedizen connection', run: () => readStatus() },
+        { label: 'Fedizen connection', run: () => readStatus({ data }) },
         { label: 'Following / Home', run: () => readHome({ data }) },
         { label: 'Home refresh', run: () => readHomeLatest({ data }) },
         { label: 'Direct conversations', run: () => readMessages({ data }) },
@@ -141,7 +141,7 @@ function FedizenAcceptancePage() {
 
     try {
       // Prove this *specific token* is authorized before signing it out.
-      const baseline = await readStatus({ headers });
+      const baseline = await readStatus({ data, headers });
       if (!baseline.connected) {
         setError({ userId, value: 'Connect a Fedizen test account before checking sign-out revocation.' });
         return;
@@ -163,7 +163,7 @@ function FedizenAcceptancePage() {
         // These are eight distinct, existing private reads. A returned result
         // counts as a failure; its contents are immediately discarded.
         checks: [
-          { label: 'Connection status', run: () => readStatus({ headers }) },
+          { label: 'Connection status', run: () => readStatus({ data, headers }) },
           { label: 'Following and activity', run: () => readHome({ data, headers }) },
           { label: 'Home refresh', run: () => readHomeLatest({ data, headers }) },
           { label: 'Messages', run: () => readMessages({ data, headers }) },

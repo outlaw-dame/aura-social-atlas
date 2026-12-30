@@ -472,7 +472,7 @@ export function ContentFilterProvider({ children }: { children: ReactNode }) {
   const semantic = useSemantic();
   const similar = useMemo(() => (user ? makeSimilar(user.id, semantic) : undefined), [user, semantic]);
   const statusFn = useServerFn(getFedizenStatus);
-  const fedizen = useQuery({ queryKey: ['fedizen-status', user?.id], queryFn: () => statusFn(), enabled: !!user, staleTime: 60_000 });
+  const fedizen = useQuery({ queryKey: ['fedizen-status', user?.id], queryFn: () => { if (!user) throw new Error('Atlas session unavailable'); return statusFn({ data: { expectedAtlasUserId: user.id } }); }, enabled: !!user, staleTime: 60_000 });
   // With Intelligence on, who the person blocks, so posts boosting or answering them are noted for Suggestions.
   const blocks = useFedizenBlocks(runner.ready);
   const blocked = useMemo(() => new Set((blocks.data?.people ?? []).map(p => acctKey(p.handle)).filter((a): a is string => !!a)), [blocks.data]);
@@ -482,8 +482,9 @@ export function ContentFilterProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     engine.configure({ filters: list, ai: runner.ready, deep: !!ai?.deepMatching, scope: `${user?.id}:${runner.judgeModel ?? runner.where}:${semantic.model ?? ''}`, judge: runner.judge(list), similar, following });
   }, [engine, list, runner, ai?.deepMatching, user?.id, following, similar, semantic.model]);
-  const env = useMemo(() => ({ engine, me: fedizen.data?.handle ?? null, product: ai?.active ? PROVIDERS[ai.active.provider].product : null, following, account: user?.id ?? null,
-    signals: runner.ready && user ? { account: user.id, blocked } : null, servers }), [engine, fedizen.data?.handle, ai?.active, following, user, runner.ready, blocked, servers]);
+  const currentHandle = fedizen.isSuccess ? fedizen.data?.handle ?? null : null;
+  const env = useMemo(() => ({ engine, me: currentHandle, product: ai?.active ? PROVIDERS[ai.active.provider].product : null, following, account: user?.id ?? null,
+    signals: runner.ready && user ? { account: user.id, blocked } : null, servers }), [engine, currentHandle, ai?.active, following, user, runner.ready, blocked, servers]);
   return <EngineContext.Provider value={env}>{children}</EngineContext.Provider>;
 }
 

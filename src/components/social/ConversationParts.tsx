@@ -54,8 +54,8 @@ export function ParticipantsStrip({ thread }: { thread: Thread }) {
 export function useMyAcct(): string | undefined {
   const { user } = useAtlasAuth();
   const statusFn = useServerFn(getFedizenStatus);
-  const status = useQuery({ queryKey: ['fedizen-status', user?.id], queryFn: () => statusFn(), enabled: !!user, staleTime: 60_000 });
-  return fullAcct(status.data?.handle)?.toLowerCase();
+  const status = useQuery({ queryKey: ['fedizen-status', user?.id], queryFn: () => { if (!user) throw new Error('Atlas session unavailable'); return statusFn({ data: { expectedAtlasUserId: user.id } }); }, enabled: !!user, staleTime: 60_000 });
+  return fullAcct(status.isSuccess ? status.data?.handle : undefined)?.toLowerCase();
 }
 
 export function useIsMePost() {

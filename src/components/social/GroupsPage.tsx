@@ -61,6 +61,7 @@ function MembershipButton({ g }: { g: Group }) {
   const label = membershipLabel(g, m.state);
   const inGroup = m.state === 'member' || m.state === 'requested';
   const onClick = () => {
+    if (m.state === 'failed') { m.retryStatus(); return; }
     if (m.state === 'signed-out') { window.location.assign('/auth'); return; }
     if (m.state === 'not-connected' || m.state === 'needs-permission' || m.state === 'expired') { void m.connect(); return; }
     if (inGroup) setConfirming(true); else m.join();
