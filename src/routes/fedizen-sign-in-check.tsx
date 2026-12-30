@@ -34,7 +34,9 @@ const ROWS: { label: string; read: (a: SigninCheckAnswers) => [string, boolean |
   { label: 'Same account as your current Fedizen connection', read: a => [a.matchesConnectedAccount === null ? 'no connection' : a.matchesConnectedAccount ? 'yes' : 'no', a.matchesConnectedAccount] },
   { label: 'Email in the ID token (verified)', read: a => [`${a.emailInIdToken ? 'yes' : 'no'}${a.emailVerified === null ? '' : a.emailVerified ? ' · verified' : ' · not verified'}`, a.emailInIdToken] },
   { label: 'Refresh token issued', read: a => [a.refreshToken ? 'yes' : 'no', a.refreshToken] },
-  { label: 'Check grant revoked afterwards', read: a => [a.revoked ? 'yes' : 'no', a.revoked] },
+  { label: 'Refresh token cleanup', read: a => [a.refreshCleanup, null] },
+  { label: 'Access token cleanup', read: a => [a.accessCleanup, null] },
+  { label: 'All token revocation requests accepted', read: a => [a.revoked ? 'yes' : 'no', a.revoked] },
 ];
 
 const START_ERROR: Record<string, string> = {
@@ -92,7 +94,7 @@ function SigninCheckPage() {
       <h1 className="font-serif text-3xl">Single-step sign-in check</h1>
       <p className="mt-2 text-sm text-muted-foreground">Staging only. Use a disposable Bonfire test account. This checks one consent for identity and API access, compares the provider subject with your current Bonfire sign-in, then attempts to revoke the temporary grant. No token or personal information is kept or shown.</p>
       {!loading && !user && <p className="mt-6 text-sm">Sign in to Atlas first.</p>}
-      {user && <Button className="mt-6" disabled={busy} onClick={begin}>{busy ? 'Working…' : answers ? 'Run again' : 'Start the check'}</Button>}
+      {user && <Button className="mt-6" disabled={busy || answers?.revoked === false} onClick={begin}>{busy ? 'Working…' : answers ? 'Run again' : 'Start the check'}</Button>}
       {note && <p role="alert" className="mt-4 text-sm">{note}</p>}
       {answers && (
         <table className="mt-6 w-full text-sm">
@@ -106,7 +108,9 @@ function SigninCheckPage() {
           </tbody>
         </table>
       )}
-      {answers && <p className="mt-4 text-xs text-muted-foreground">Run it a second time to test repeat consent. Refresh-token issuance is reported, not refresh rotation. A failed revocation means the temporary grant may still exist at Fedizen.</p>}
+      {answers && (answers.revoked
+        ? <p className="mt-4 text-xs text-muted-foreground">You can now test repeat consent. This check does not test refresh rotation.</p>
+        : <p role="alert" className="mt-4 text-sm">Stop testing. Cleanup is unconfirmed. Check the disposable account’s authorized apps on Fedizen for “Atlas sign-in check” before trying again.</p>)}
     </main>
   );
 }
